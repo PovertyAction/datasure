@@ -906,18 +906,19 @@ class TestLoadLock:
         """Stale widgets from the last run go before the load starts."""
         calls = MagicMock()
         with (
-            patch.object(_st, "empty", calls.page_slot),
+            patch.object(_st, "title", calls.title),
             patch.object(_st, "sidebar", calls.sidebar),
             _reloaded_with(loading=True),
         ):
-            pass
+            # Read here: the cleanup reload on exit calls the container mock.
+            opened_a_block = _st.container.called
 
         _st.session_state.pop(_LOAD_OUTCOME_KEY)
         names = [c[0] for c in calls.mock_calls]
-        # The slot is the page's first element, and the load runs inside it.
-        assert names[0] == "page_slot"
-        assert "page_slot().container" in names
-        assert "sidebar.empty" in names
+        # A plain element, not a new block, lands where each block was:
+        # opening a block there would keep the old block's widgets.
+        assert names[:2] == ["sidebar.empty", "title"]
+        assert not opened_a_block
 
     def _locked_load(self, **load_kwargs):
         """Run _run_locked_load with load_raw_datasets mocked; return the outcome."""
