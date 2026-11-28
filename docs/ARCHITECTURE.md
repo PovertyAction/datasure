@@ -628,9 +628,12 @@ project is selected. If cross-page state looks corrupted, check `app.py` first.
 `st_import_running` is True while the Import page's **Load data** runs. Any
 click starts a new script run, which would stop the load partway through a
 dataset, so the button only sets the flag (in its `on_click` callback). While
-it is set, `app.py` builds the menu with `position="hidden"` and skips the
-sidebar's reviewer widget, and the Import page renders only the load
-progress. The load clears the flag in a `finally` block, keeps its outcome in
+it is set (and a project is open), `app.py` registers only the Import page,
+with `position="hidden"`: no other page can be opened, and the sidebar logo,
+which Streamlit makes a link to the home page only when the app has several
+pages, is a plain image. As the only page it is also the default, so the
+browser URL shows `/` until the load ends. The sidebar's reviewer widget is
+skipped, and the Import page renders only the load progress. The load clears the flag in a `finally` block, keeps its outcome in
 session state, and calls `st.rerun()` to bring the full page back.
 
 Hiding widgets is not enough on its own: Streamlit keeps the previous run's

@@ -13,8 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `app.py`, #490): opening another page during a load started a new script
   run and stopped the load partway through a dataset, sometimes before its
   prep and corrections were reapplied. **Load data** now sets
-  `st_import_running`; while it is set the page menu is hidden and the
-  Import page shows only the load progress. The flag is always cleared, even
+  `st_import_running`; while it is set the app has only the Import page,
+  with its menu hidden (so the sidebar logo is no longer a link home either),
+  and the Import page shows only the load progress. The flag is always cleared, even
   when the load raises, and the outcome shows once the full page returns.
 - **Load data progress** (`views/import_view.py`,
   `utils/dataset_list.py`): one `st.status` for the whole load, whose label
