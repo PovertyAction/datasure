@@ -563,7 +563,7 @@ class TestProcessSingleImport:
         assert result.problems == ("prep and corrections not rebuilt: disk full",)
         assert failures == []
 
-    def test_an_unreadable_row_count_is_left_blank(self):
+    def test_an_unreadable_row_count_is_flagged_unavailable(self):
         row = {"refresh": False, "alias": "survey", "source": "local storage"}
         with (
             patch.object(import_view, "_add_to_session_state"),
@@ -574,6 +574,18 @@ class TestProcessSingleImport:
             result, _ = import_view._process_single_import("test_project", row)
 
         assert result.rows is None
+        assert result.rows_unavailable is True
+
+    def test_a_missing_raw_table_is_not_flagged_unavailable(self):
+        row = {"refresh": False, "alias": "survey", "source": "local storage"}
+        with (
+            patch.object(import_view, "_add_to_session_state"),
+            patch.object(import_view, "duckdb_row_counts", return_value={}),
+        ):
+            result, _ = import_view._process_single_import("test_project", row)
+
+        assert result.rows is None
+        assert result.rows_unavailable is False
 
     def test_surveycto_result_counts_new_rows(self):
         row = {"refresh": True, "alias": "survey", "source": "SurveyCTO"}
@@ -890,6 +902,23 @@ class TestLoadLock:
         assert [r.alias for r in outcome.results] == ["survey"]
         assert _st.session_state[_LOAD_RUNNING_KEY] is False
 
+    def test_locked_run_replaces_the_whole_page_and_demo_help(self):
+        """Stale widgets from the last run go before the load starts."""
+        calls = MagicMock()
+        with (
+            patch.object(_st, "empty", calls.page_slot),
+            patch.object(_st, "sidebar", calls.sidebar),
+            _reloaded_with(loading=True),
+        ):
+            pass
+
+        _st.session_state.pop(_LOAD_OUTCOME_KEY)
+        names = [c[0] for c in calls.mock_calls]
+        # The slot is the page's first element, and the load runs inside it.
+        assert names[0] == "page_slot"
+        assert "page_slot().container" in names
+        assert "sidebar.empty" in names
+
     def _locked_load(self, **load_kwargs):
         """Run _run_locked_load with load_raw_datasets mocked; return the outcome."""
         _st.session_state[_LOAD_RUNNING_KEY] = True
@@ -917,6 +946,20 @@ class TestLoadLock:
         outcome = self._locked_load(side_effect=RuntimeError("disk full"))
         assert outcome.error == "disk full"
         assert outcome.results == []
+
+    def test_an_unreadable_project_name_still_loads_and_unlocks(self):
+        """A locked registry only costs the header its name, not the load."""
+        with (
+            patch.object(
+                import_view, "project_name", side_effect=OSError("registry locked")
+            ),
+            patch.object(import_view, "page_header") as header,
+        ):
+            outcome = self._locked_load(return_value=([_load_result("a")], []))
+
+        assert header.call_args.args[1] == "test_project"
+        assert outcome.error is None
+        assert [r.alias for r in outcome.results] == ["a"]
 
     def test_unlocks_when_the_run_is_interrupted(self):
         """A rerun started elsewhere (e.g. the URL) still releases the lock."""

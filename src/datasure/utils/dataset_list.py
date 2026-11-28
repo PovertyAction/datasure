@@ -195,8 +195,10 @@ class LoadResult:
     """What happened to one dataset when Load data ran.
 
     ``error`` is ``None`` when the dataset loaded. ``rows`` is its imported
-    row count afterwards; ``new_rows`` is how many a SurveyCTO download added,
-    ``None`` for a file or a dataset that wasn't refreshed.
+    row count afterwards, ``None`` when there is none; ``rows_unavailable``
+    says the count failed, so ``None`` doesn't mean there is no imported
+    data. ``new_rows`` is how many a SurveyCTO download added, ``None`` for a
+    file or a dataset that wasn't refreshed.
     ``reapply_failures`` counts prep and correction steps that couldn't be
     applied again to the new data. ``problems`` describes steps after the
     raw import that failed outright (a form definition not saved, prep and
@@ -208,6 +210,7 @@ class LoadResult:
     refreshed: bool
     error: str | None = None
     rows: int | None = None
+    rows_unavailable: bool = False
     new_rows: int | None = None
     seconds: float = 0.0
     reapply_failures: int = 0
@@ -230,9 +233,12 @@ def _duration(seconds: float) -> str:
 
 
 def _rows_text(result: LoadResult) -> str:
-    if result.rows is None:
+    if result.rows_unavailable:
+        rows = "row count unavailable"
+    elif result.rows is None:
         return "no imported data"
-    rows = _plural(result.rows, "row").replace(str(result.rows), f"{result.rows:,}")
+    else:
+        rows = _plural(result.rows, "row").replace(str(result.rows), f"{result.rows:,}")
     if not result.refreshed:
         return f"{rows}, kept the imported copy (Refresh is off)"
     if result.source == SURVEYCTO_SOURCE:

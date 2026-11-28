@@ -169,7 +169,11 @@ try:
 except PackageNotFoundError:
     _app_version = "dev"
 
-with st.sidebar:
+# One sidebar block, opened with st.empty() so a run that renders less (no
+# reviewer setting during a load) replaces all of the previous run's footer
+# instead of leaving its widget on screen. Being one block also keeps the
+# page's own sidebar content at the same position on every run.
+with st.sidebar.empty().container():
     st.divider()
     # A widget here would also start a new run and stop a load in progress.
     if not _import_running:
