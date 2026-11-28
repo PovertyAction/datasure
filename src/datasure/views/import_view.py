@@ -513,23 +513,20 @@ def _render_preview(preview_options: list[str]) -> None:
         st.info("No dictionary yet.", icon=":material/menu_book:")
 
 
-# --- Page slot --- #
-# Streamlit keeps the previous run's elements on screen, and clickable,
-# until the new run ends. So the page renders into one slot: a load
-# replaces it first thing, which removes every stale widget at once.
-_page = st.empty()
-
 # --- Load data in progress --- #
 # Only the progress renders: any other widget could start a new run.
+# Streamlit keeps the previous run's elements on screen, and clickable, until
+# the new run ends. So the full page below is one block, and so is the demo
+# help in the sidebar. The load writes a plain element (the page title, an
+# st.empty()) where each block was, which drops the block and every widget in
+# it. Opening a block there instead would keep the old widgets.
 if _load_running():
-    # The demo help is one sidebar block after the app's footer: clear it.
     st.sidebar.empty()
-    with _page.container():
-        _run_locked_load(project_id)
+    _run_locked_load(project_id)
 
 demo_sidebar_help()
 
-with _page.container():
+with st.container():
     # --- Header --- #
     import_log = duckdb_get_table(project_id, alias="import_log", db_name="logs")
     dataset_count = 0 if import_log.is_empty() else import_log.height

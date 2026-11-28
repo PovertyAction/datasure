@@ -169,14 +169,15 @@ try:
 except PackageNotFoundError:
     _app_version = "dev"
 
-# One sidebar block, opened with st.empty() so a run that renders less (no
-# reviewer setting during a load) replaces all of the previous run's footer
-# instead of leaving its widget on screen. Being one block also keeps the
-# page's own sidebar content at the same position on every run.
-with st.sidebar.empty().container():
+with st.sidebar:
     st.divider()
     # A widget here would also start a new run and stop a load in progress.
-    if not _import_running:
+    # During a load an st.empty() takes its place: it replaces the widget
+    # left from the previous run, and keeps the footer the same length so
+    # the page's own sidebar content (the demo help) stays in its slot.
+    if _import_running:
+        st.empty()
+    else:
         render_reviewer_setting()
     _horizontal_logo = _assets_dir / "datasure-horizontal.svg"
     if _horizontal_logo.exists():
