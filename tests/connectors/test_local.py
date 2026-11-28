@@ -714,7 +714,8 @@ class TestImportLocalFile:
 
     @pytest.fixture(autouse=True)
     def project_dirs(self, isolated_cache):
-        (isolated_cache / "proj" / "data").mkdir(parents=True)
+        for folder in ("data", "settings"):
+            (isolated_cache / "proj" / folder).mkdir(parents=True)
 
     def test_saves_the_file_to_raw_and_returns_its_rows(self, tmp_path):
         from datasure.connectors.local import import_local_file

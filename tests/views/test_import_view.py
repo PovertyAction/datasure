@@ -221,11 +221,17 @@ _st.session_state["st_project_id"] = None
 _st.stop = _orig_stop
 
 
-# import_view imports utils/import_ui and utils/import_log. Imported here,
-# they bind this file's mock streamlit (import_ui's @st.dialog runs at import)
-# and the patched DuckDB helpers. Drop them so the AppTest and DuckDB tests in
-# tests/utils import them again with the real ones.
-_PAGE_HELPERS = ("datasure.utils.import_ui", "datasure.utils.import_log")
+# import_view imports utils/import_ui, utils/dictionary_ui, utils/import_log
+# and processing/data_dictionary. Imported here, they bind this file's mock
+# streamlit (import_ui's and dictionary_ui's @st.dialog run at import) and the
+# patched DuckDB helpers. Drop them so the AppTest and DuckDB tests in tests/utils
+# import them again with the real ones.
+_PAGE_HELPERS = (
+    "datasure.utils.import_ui",
+    "datasure.utils.dictionary_ui",
+    "datasure.utils.import_log",
+    "datasure.processing.data_dictionary",
+)
 
 
 def _forget_page_helpers():

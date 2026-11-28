@@ -1,3 +1,4 @@
+import json
 import logging
 import re
 from datetime import datetime
@@ -612,6 +613,54 @@ def load_form_definition(
             [alias],
         ).fetchall()
     return rows[0] if rows else None
+
+
+# --- Stata labels of local .dta files ---#
+
+STATA_LABELS_TABLE = "stata_labels"
+
+
+def save_stata_labels(project_id: str, alias: str, labels: dict | None) -> None:
+    """Keep a local .dta file's variable and value labels in ``logs``.
+
+    ``labels`` maps each column to its ``label``, value-label ``list`` name
+    and ``values`` (code to label); ``None`` deletes what the alias had.
+    """
+    if labels is None:
+        delete_stata_labels(project_id, alias)
+        return
+    with duckdb.connect(database_path(project_id, "logs")) as conn:
+        conn.execute(
+            f"CREATE TABLE IF NOT EXISTS {STATA_LABELS_TABLE} "
+            "(alias VARCHAR PRIMARY KEY, labels VARCHAR)"
+        )
+        conn.execute(
+            f"INSERT OR REPLACE INTO {STATA_LABELS_TABLE} VALUES (?, ?)",
+            [alias, json.dumps(labels)],
+        )
+
+
+def load_stata_labels(project_id: str, alias: str) -> dict | None:
+    """Return the labels kept for an alias's .dta file, or ``None``."""
+    if not duckdb_table_exists(project_id, STATA_LABELS_TABLE, "logs"):
+        return None
+    with duckdb.connect(database_path(project_id, "logs")) as conn:
+        row = conn.execute(
+            f"SELECT labels FROM {STATA_LABELS_TABLE} WHERE alias = ?", [alias]
+        ).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def delete_stata_labels(project_id: str, alias: str) -> None:
+    """Delete the labels kept for an alias, if any."""
+    if duckdb_table_exists(project_id, STATA_LABELS_TABLE, "logs"):
+        duckdb_delete_rows(
+            project_id=project_id,
+            alias=STATA_LABELS_TABLE,
+            db_name="logs",
+            column="alias",
+            value=alias,
+        )
 
 
 DATASET_LOADS_TABLE = "dataset_loads"
