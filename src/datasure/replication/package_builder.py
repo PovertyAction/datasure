@@ -16,10 +16,10 @@ from datasure.processing.correction_log import (
     Action,
     ensure_log_columns,
 )
-from datasure.processing.form_dictionary import (
-    FormDictionary,
-    build_form_dictionary,
-    dictionary_xlsx,
+from datasure.processing.data_dictionary import (
+    DataDictionary,
+    dataset_dictionary,
+    dictionary_workbook,
 )
 from datasure.replication.codebook import final_columns, generate_codebook
 from datasure.replication.prep_script_generator import (
@@ -182,42 +182,43 @@ def _with_stata_names(df: pl.DataFrame, name_map: Mapping[str, str]) -> pl.DataF
 
 
 def _codebook_files(
-    form_dictionary: FormDictionary | None,
+    dictionary: DataDictionary | None,
     corrected_df: pl.DataFrame,
     name_map: Mapping[str, str],
     safe_survey: str,
 ) -> dict[str, str | bytes]:
     """Return the package's one codebook, by file name in ``1_docs/2_codebooks``.
 
-    With a data dictionary, its workbook carries codebook.csv's final-data
-    columns (Stata name, missing rate, distinct values; no sample values) and
-    there is no CSV. Other datasets get the CSV.
+    With a data dictionary (any mode but None, template values applied), its
+    workbook carries codebook.csv's final-data columns (Stata name, missing
+    rate, distinct values; no sample values) and there is no CSV. Other
+    datasets get the CSV.
     """
-    if form_dictionary is not None:
+    if dictionary is not None:
         final = final_columns(corrected_df, name_map)
         return {
-            f"{safe_survey}_dictionary.xlsx": dictionary_xlsx(form_dictionary, final)
+            f"{safe_survey}_dictionary.xlsx": dictionary_workbook(dictionary, final)
         }
     return {
         "codebook.csv": generate_codebook(_with_stata_names(corrected_df, name_map))
     }
 
 
-def _form_dictionary(
+def _dictionary(
     project_id: str,
     alias: str,
     raw_df: pl.DataFrame,
     form_id: str,
     on_warning: Callable[[str], None] | None,
-) -> FormDictionary | None:
-    """Return a SurveyCTO alias's data dictionary, or ``None`` with a note why.
+) -> DataDictionary | None:
+    """Return an alias's data dictionary in its mode, or ``None`` with a note why.
 
     The dictionary is optional: a form it cannot read leaves it out of the
     package instead of stopping the build. Datasets that are not SurveyCTO
     imports (no ``form_id``) get no note.
     """
     try:
-        form_dictionary = build_form_dictionary(
+        dictionary = dataset_dictionary(
             project_id, alias, raw_df, load_missing_codes_from_db(project_id)
         )
     except (ValueError, KeyError, pa.ArrowException) as e:
@@ -225,9 +226,9 @@ def _form_dictionary(
         if on_warning is not None:
             on_warning(f"{NO_FORM_DICTIONARY_BUILD} ({e})")
         return None
-    if form_dictionary is None and form_id and on_warning is not None:
+    if dictionary is None and form_id and on_warning is not None:
         on_warning(NO_FORM_DICTIONARY)
-    return form_dictionary
+    return dictionary
 
 
 def _serialize_prep_args(x: object) -> str | None:
@@ -390,8 +391,8 @@ def build_replication_package(
     )
     _step("`0_main.do` generated")
 
-    form_dictionary = _form_dictionary(project_id, alias, raw_df, form_id, on_warning)
-    if form_dictionary is not None:
+    dictionary = _dictionary(project_id, alias, raw_df, form_id, on_warning)
+    if dictionary is not None:
         _step("Data dictionary generated")
 
     readme = generate_readme(
@@ -405,11 +406,11 @@ def build_replication_package(
         corrected_rows=corrected_df.height if not corrected_df.is_empty() else 0,
         n_corrections_by_action=n_by_action,
         include_scto_form=scto_form_xlsx is not None,
-        include_form_dictionary=form_dictionary is not None,
+        include_form_dictionary=dictionary is not None,
     )
     _step("README generated")
 
-    codebooks = _codebook_files(form_dictionary, corrected_df, name_map, safe_survey)
+    codebooks = _codebook_files(dictionary, corrected_df, name_map, safe_survey)
     _step("Codebook generated")
 
     # Raw CSV (input for import_data.do)

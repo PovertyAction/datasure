@@ -9,6 +9,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Data dictionaries on the Import page** (#462,
+  `processing/data_dictionary.py`, `utils/dictionary_ui.py`): each dataset
+  has a dictionary mode, stored in the import log's `dictionary` column:
+  Auto (SurveyCTO default, #398's `build_form_dictionary`), Auto + template,
+  Template (uploads) or None (upload default). Templates are Excel workbooks
+  (Variables: `variable`, `label`, `type`, `choices`, `relevance`, `pii`;
+  Choices: `list_name`, `value`, `label`); their rows are kept by alias in
+  the new `dictionary_overlays` table in `logs.duckdb` and deleted with the
+  dataset. `check_template` reports every error (missing `variable`
+  column, duplicate variables, undefined lists, repeated codes, non-numeric
+  codes on numeric variables) and warning (variables not in the data or
+  form, unknown types, unreadable relevance) with its sheet and row. Auto +
+  template merges per cell, a template list replaces the auto list of the
+  same name, and the overlay is reapplied by name after a new form version.
+  Template `relevance` feeds the skip-aware stats and template `pii`
+  overrides the rule-based flag (`contains_pii` / `cleared_by_template`).
+  Rows show a dictionary badge (with **Add one** for None) and a
+  **Dictionary** menu item opening a dialog with the mode, **Download
+  pre-filled template**, the upload, the check report, a preview and Save
+  (disabled on errors); the add dialog has a Dictionary step between
+  Connection and Review; the preview's Dictionary tab shows the dictionary
+  with template values marked and **Download dictionary (.xlsx)**, built
+  only while the tab is open. Local `.dta` imports keep their variable and
+  value labels (`stata_labels` in `logs.duckdb`, from
+  `polars_readstat.ScanReadstat`) for the pre-filled template. The
+  replication package writes the dictionary workbook for every alias with a
+  dictionary, uploads included (`dictionary_workbook`); `codebook.csv` is
+  unchanged for the others. `FormDictionary` now keeps its cast `table` and
+  `sentinels` so stats can be recounted, and `surveycto.codebook` exposes
+  `choice_list_name`, `choice_rows` and `add_sheet`
+
 - **Load data keeps the app on the Import page** (`views/import_view.py`,
   `app.py`, #490): opening another page during a load started a new script
   run and stopped the load partway through a dataset, sometimes before its

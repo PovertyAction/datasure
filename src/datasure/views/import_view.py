@@ -24,6 +24,10 @@ from datasure.utils.dataset_list import (
     load_outcome,
     result_line,
 )
+from datasure.utils.dictionary_ui import (
+    open_dictionary_dialog,
+    render_dictionary_tab,
+)
 from datasure.utils.duckdb_utils import (
     duckdb_get_aliases,
     duckdb_get_imported_datasets,
@@ -58,6 +62,7 @@ from datasure.utils.reapply_utils import ReapplyFailure, warn_reapply_failures
 from datasure.utils.ui_utils import (
     metric_row,
     page_header,
+    queue_notice,
     section_header,
     show_queued_notices,
 )
@@ -465,6 +470,14 @@ def _remove_dataset(alias: str) -> None:
     open_remove_dialog(project_id, alias, on_removed=_after_remove)
 
 
+def _after_dictionary_saved(alias: str) -> None:
+    queue_notice(NOTICE_SCOPE, "toast", f"Saved the dictionary of {alias}")
+
+
+def _open_dictionary(alias: str) -> None:
+    open_dictionary_dialog(project_id, alias, on_saved=_after_dictionary_saved)
+
+
 def _render_preview(preview_options: list[str]) -> None:
     """Preview one imported dataset: its metrics, its data and its dictionary."""
     section_header("Preview", icon=":material/table_view:")
@@ -500,7 +513,10 @@ def _render_preview(preview_options: list[str]) -> None:
         ]
     )
 
-    data_tab, dictionary_tab = st.tabs(["Data", "Dictionary"])
+    # Tracked, so the dictionary is only built while its tab is open.
+    data_tab, dictionary_tab = st.tabs(
+        ["Data", "Dictionary"], key="import_preview_tab", on_change="rerun"
+    )
     with data_tab:
         if preview_data.is_empty():
             st.info(
@@ -509,8 +525,9 @@ def _render_preview(preview_options: list[str]) -> None:
             )
         else:
             st.dataframe(preview_data, width="stretch")
-    with dictionary_tab:
-        st.info("No dictionary yet.", icon=":material/menu_book:")
+    if dictionary_tab.open:
+        with dictionary_tab:
+            render_dictionary_tab(project_id, selected_dataset)
 
 
 # --- Load data in progress --- #
@@ -603,7 +620,11 @@ with st.container():
                 rows = filter_rows(rows, source_filter)
             for row in rows:
                 render_dataset_row(
-                    project_id, row, on_edit=_edit_dataset, on_remove=_remove_dataset
+                    project_id,
+                    row,
+                    on_edit=_edit_dataset,
+                    on_remove=_remove_dataset,
+                    on_dictionary=_open_dictionary,
                 )
 
         # --- Preview imported data --- #

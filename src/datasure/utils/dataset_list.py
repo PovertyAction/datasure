@@ -59,6 +59,9 @@ class DatasetRow:
     load: bool
     media: bool
     media_disabled_reason: str | None
+    # The stored dictionary mode; ``data_dictionary.dataset_mode`` resolves
+    # it, with the source's default for ``None``.
+    dictionary_mode: str | None = None
 
     @property
     def is_surveycto(self) -> bool:
@@ -123,6 +126,7 @@ def _row(entry: dict, info: LoadInfo | None) -> DatasetRow:
         load=bool(entry.get("load")),
         media=bool(entry.get("attachments")) and reason is None,
         media_disabled_reason=reason,
+        dictionary_mode=entry.get("dictionary") or None,
     )
 
 

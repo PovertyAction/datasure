@@ -137,6 +137,8 @@ class TestAddDialog:
         _text_input(at, "Alias").input("survey").run()
         _text_input(at, "File path").input(csv_file).run()
         assert any("File found" in s.value for s in at.get("success"))
+        _click(at, "Next")
+        assert _step(at) == "dictionary"
         _click(at, "Next: review")
 
         assert _step(at) == "review"
@@ -158,7 +160,7 @@ class TestAddDialog:
         _text_input(at, "File path").input(str(tmp_path / "nope.csv")).run()
 
         assert any("no file" in e.value for e in at.get("error"))
-        assert _button(at, "Next: review").disabled
+        assert _button(at, "Next").disabled
 
     def test_unsupported_type_is_reported(self, tmp_path):
         path = tmp_path / "notes.txt"
@@ -177,7 +179,7 @@ class TestAddDialog:
         _click(at, "Next")
         _text_input(at, "Alias").input("survey").run()
         _text_input(at, "File path").input(csv_file).run()
-        _click(at, "Next: review")
+        _click(at, "Next")
 
         _click(at, "Back")
         assert _step(at) == "connection"
@@ -210,7 +212,7 @@ class TestAddDialog:
         _click(at, "Next")
         _text_input(at, "Alias").input("survey").run()
         _text_input(at, "File path").input(csv_file).run()
-        _click(at, "Next: review")
+        _click(at, "Next")
         _click(at, "Back")
 
         _text_input(at, "Alias").input("survey_r2").run()
@@ -254,7 +256,7 @@ class TestAddDialog:
         _text_input(at, "Alias").input("Survey").run()
         _text_input(at, "File path").input(csv_file).run()
 
-        _click(at, "Next: review")
+        _click(at, "Next")
 
         assert _step(at) == "connection"
         assert at.get("error")
@@ -267,6 +269,8 @@ class TestAddDialog:
 
         _selectbox(at, "Form").set_value("hh_main").run()
         assert _text_input(at, "Alias").value == "Household survey"
+        _click(at, "Next")
+        assert _step(at) == "dictionary"
         _click(at, "Next: review")
         assert any("hh_main (Household survey)" in m.value for m in at.get("markdown"))
         assert _log().is_empty()
@@ -290,7 +294,7 @@ class TestAddDialog:
         _click(at, "Next")
 
         assert any("Connections" in w.value for w in at.get("warning"))
-        assert _button(at, "Next: review").disabled
+        assert _button(at, "Next").disabled
 
 
 class TestEditDialog:
@@ -487,7 +491,9 @@ def _rows_app(project_id):
 
     log = duckdb_get_table(project_id, "import_log", "logs")
     for row in build_dataset_list(log, {}).rows:
-        render_dataset_row(project_id, row, on_edit=print, on_remove=print)
+        render_dataset_row(
+            project_id, row, on_edit=print, on_remove=print, on_dictionary=print
+        )
 
 
 class TestDatasetRow:
