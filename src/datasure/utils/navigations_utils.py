@@ -181,7 +181,8 @@ def demo_sidebar_help():
     if not is_demo_project():
         return
 
-    with st.sidebar:
+    # One block, so a page can clear it with a single st.sidebar.empty().
+    with st.sidebar.container():
         st.markdown("### Demo Help")
 
         current_step = get_onboarding_step()

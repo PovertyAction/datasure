@@ -64,6 +64,8 @@ from datasure.utils.ui_utils import (
 
 logger = logging.getLogger(__name__)
 
+_PAGE_TITLE = "Import Data"
+
 # --- CONFIGURE PAGE --- #
 # Page title and layout are set globally in app.py via st.set_page_config; the
 # per-page title is supplied by st.Page(title=...) in the navigation menu.
@@ -75,7 +77,7 @@ add_demo_navigation("import_view.py", step=2)
 project_id = st.session_state.st_project_id
 
 if not project_id:
-    page_header("Import Data", divider=False)
+    page_header(_PAGE_TITLE, divider=False)
     st.info(
         "Please select a project from the Start page to import data. "
         "You can also create a new project from the Start page."
@@ -190,9 +192,17 @@ def _run_locked_load(project_id: str) -> None:
     """Run Load data, then always unlock and rerun to bring the page back.
 
     An unexpected error is logged and reported after the rerun rather than
-    raised, so the app is never left on a page without its menu.
+    raised, so the app is never left on a page without its menu. The header
+    renders inside the guard too: it reads the project registry, which can
+    fail.
     """
     try:
+        page_header(_PAGE_TITLE, _loading_title(project_id), divider=False)
+        st.info(
+            "Loading data. Stay on this page: the menu comes back when the "
+            "load finishes.",
+            icon=":material/hourglass_top:",
+        )
         results, failures = load_raw_datasets(project_id)
         st.session_state.st_prep_dataset_list = duckdb_get_imported_datasets(project_id)
         outcome = _LoadOutcome(results=results, failures=failures)
@@ -204,6 +214,18 @@ def _run_locked_load(project_id: str) -> None:
         st.session_state[_LOAD_RUNNING_KEY] = False
     st.session_state[_LOAD_OUTCOME_KEY] = outcome
     st.rerun()
+
+
+def _loading_title(project_id: str) -> str:
+    """Return the project's name, or its ID when the registry can't be read.
+
+    A locked registry must not stop the load: only the header needs it.
+    """
+    try:
+        return project_name(project_id)
+    except OSError:
+        logger.exception("Could not read the project name for %s", project_id)
+        return project_id
 
 
 def _show_load_outcome() -> None:
@@ -280,12 +302,14 @@ def _process_single_import(
                 problems.append(rebuild_problem)
 
     _add_to_session_state(alias)
+    rows, rows_unavailable = _raw_row_count(project_id, alias)
     result = LoadResult(
         alias=alias,
         source=row["source"],
         refreshed=refreshed,
         error=error,
-        rows=_raw_row_count(project_id, alias),
+        rows=rows,
+        rows_unavailable=rows_unavailable,
         new_rows=new_rows if row["source"] == SURVEYCTO_SOURCE else None,
         seconds=time.monotonic() - started,
         reapply_failures=len(failures),
@@ -313,14 +337,18 @@ def _after_raw_import(
         return [], f"prep and corrections not rebuilt: {detail}"
 
 
-def _raw_row_count(project_id: str, alias: str) -> int | None:
-    """Return a dataset's imported row count, or ``None`` if it can't be read."""
+def _raw_row_count(project_id: str, alias: str) -> tuple[int | None, bool]:
+    """Return a dataset's imported row count, and whether it couldn't be read.
+
+    The count is ``None`` both when there is no imported table and when the
+    count failed; the flag tells the two apart.
+    """
     try:
-        return duckdb_row_counts(project_id, [alias], "raw").get(alias)
+        return duckdb_row_counts(project_id, [alias], "raw").get(alias), False
     except Exception:
         # UI boundary: a count is only shown, never worth stopping the batch.
         logger.exception("Could not count the rows of %s", alias)
-        return None
+        return None, True
 
 
 def _record_load(project_id: str, alias: str) -> None:
@@ -485,109 +513,116 @@ def _render_preview(preview_options: list[str]) -> None:
         st.info("No dictionary yet.", icon=":material/menu_book:")
 
 
+# --- Page slot --- #
+# Streamlit keeps the previous run's elements on screen, and clickable,
+# until the new run ends. So the page renders into one slot: a load
+# replaces it first thing, which removes every stale widget at once.
+_page = st.empty()
+
 # --- Load data in progress --- #
 # Only the progress renders: any other widget could start a new run.
 if _load_running():
-    page_header("Import Data", project_name(project_id), divider=False)
-    st.info(
-        "Loading data. Stay on this page: the menu comes back when the load finishes.",
-        icon=":material/hourglass_top:",
-    )
-    _run_locked_load(project_id)
+    # The demo help is one sidebar block after the app's footer: clear it.
+    st.sidebar.empty()
+    with _page.container():
+        _run_locked_load(project_id)
 
 demo_sidebar_help()
 
-# --- Header --- #
-import_log = duckdb_get_table(project_id, alias="import_log", db_name="logs")
-dataset_count = 0 if import_log.is_empty() else import_log.height
+with _page.container():
+    # --- Header --- #
+    import_log = duckdb_get_table(project_id, alias="import_log", db_name="logs")
+    dataset_count = 0 if import_log.is_empty() else import_log.height
 
-with st.container(horizontal=True, vertical_alignment="bottom"):
-    with st.container(gap=None):
-        page_header(
-            "Import Data",
-            f"{project_name(project_id)} · {_datasets_caption(dataset_count)}",
-            divider=False,
-        )
-    if st.button(
-        "Add dataset",
-        type="primary",
-        icon=":material/add:",
-        key="add_dataset_button",
-    ):
-        open_add_dialog(project_id)
-
-show_queued_notices(NOTICE_SCOPE)
-
-# --- Connections --- #
-if is_demo_project():
-    demo_callout(ImportDemoInfo.get_info_message("surveycto_info"))
-render_connections(project_id)
-
-if import_log.is_empty():
-    st.info(
-        "This project has no datasets yet. If your data is on SurveyCTO, "
-        "connect a server under **Connections** first. Then click "
-        "**Add dataset** to add a form or a file on this computer.",
-        icon=":material/info:",
-    )
-else:
-    # --- Dataset rows --- #
-    # Filled after Load data runs below, so rows show the new load times.
-    rows_area = st.container()
-
-    if is_demo_project():
-        demo_callout(
-            "Your demo data is already loaded. You do not need to click "
-            "**Load data**. Scroll down to **Preview** to continue."
-        )
-    with st.container(horizontal=True, vertical_alignment="center"):
-        st.button(
-            "Load data",
+    with st.container(horizontal=True, vertical_alignment="bottom"):
+        with st.container(gap=None):
+            page_header(
+                _PAGE_TITLE,
+                f"{project_name(project_id)} · {_datasets_caption(dataset_count)}",
+                divider=False,
+            )
+        if st.button(
+            "Add dataset",
             type="primary",
-            icon=":material/download:",
-            key="load_data_key",
-            on_click=_start_load,
-            # With nothing marked Load, the summary beside it says so.
-            disabled=not import_log["load"].any(),
+            icon=":material/add:",
+            key="add_dataset_button",
+        ):
+            open_add_dialog(project_id)
+
+    show_queued_notices(NOTICE_SCOPE)
+
+    # --- Connections --- #
+    if is_demo_project():
+        demo_callout(ImportDemoInfo.get_info_message("surveycto_info"))
+    render_connections(project_id)
+
+    if import_log.is_empty():
+        st.info(
+            "This project has no datasets yet. If your data is on SurveyCTO, "
+            "connect a server under **Connections** first. Then click "
+            "**Add dataset** to add a form or a file on this computer.",
+            icon=":material/info:",
         )
-        summary_slot = st.empty()
-
-    _show_load_outcome()
-
-    aliases = import_log["alias"].to_list()
-    dataset_list = build_dataset_list(import_log, get_load_info(project_id, aliases))
-    summary_slot.caption(dataset_list.load_summary)
-
-    with rows_area:
-        rows = dataset_list.rows
-        if dataset_list.show_source_filter:
-            source_filter = st.segmented_control(
-                "Source",
-                options=SOURCE_FILTERS,
-                default=SOURCE_FILTERS[0],
-                key="import_source_filter",
-                label_visibility="collapsed",
-            )
-            rows = filter_rows(rows, source_filter)
-        for row in rows:
-            render_dataset_row(
-                project_id, row, on_edit=_edit_dataset, on_remove=_remove_dataset
-            )
-
-    # --- Preview imported data --- #
-    preview_options = duckdb_get_imported_datasets(project_id)
-    if preview_options:
-        _render_preview(preview_options)
+    else:
+        # --- Dataset rows --- #
+        # Filled after Load data runs below, so rows show the new load times.
+        rows_area = st.container()
 
         if is_demo_project():
-            st.divider()
-            show_demo_next_action(2, "st_prep_data_page", "Prepare Your Data")
+            demo_callout(
+                "Your demo data is already loaded. You do not need to click "
+                "**Load data**. Scroll down to **Preview** to continue."
+            )
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.button(
+                "Load data",
+                type="primary",
+                icon=":material/download:",
+                key="load_data_key",
+                on_click=_start_load,
+                # With nothing marked Load, the summary beside it says so.
+                disabled=not import_log["load"].any(),
+            )
+            summary_slot = st.empty()
 
-# Previous and next pages (import, prep) - only for non-demo projects
-if not is_demo_project():
-    page_navigation(
-        next={
-            "page_name": st.session_state.st_prep_data_page,
-            "label": "Next: Prepare Data →",
-        }
-    )
+        _show_load_outcome()
+
+        aliases = import_log["alias"].to_list()
+        dataset_list = build_dataset_list(
+            import_log, get_load_info(project_id, aliases)
+        )
+        summary_slot.caption(dataset_list.load_summary)
+
+        with rows_area:
+            rows = dataset_list.rows
+            if dataset_list.show_source_filter:
+                source_filter = st.segmented_control(
+                    "Source",
+                    options=SOURCE_FILTERS,
+                    default=SOURCE_FILTERS[0],
+                    key="import_source_filter",
+                    label_visibility="collapsed",
+                )
+                rows = filter_rows(rows, source_filter)
+            for row in rows:
+                render_dataset_row(
+                    project_id, row, on_edit=_edit_dataset, on_remove=_remove_dataset
+                )
+
+        # --- Preview imported data --- #
+        preview_options = duckdb_get_imported_datasets(project_id)
+        if preview_options:
+            _render_preview(preview_options)
+
+            if is_demo_project():
+                st.divider()
+                show_demo_next_action(2, "st_prep_data_page", "Prepare Your Data")
+
+    # Previous and next pages (import, prep) - only for non-demo projects
+    if not is_demo_project():
+        page_navigation(
+            next={
+                "page_name": st.session_state.st_prep_data_page,
+                "label": "Next: Prepare Data →",
+            }
+        )

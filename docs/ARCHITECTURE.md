@@ -633,6 +633,15 @@ sidebar's reviewer widget, and the Import page renders only the load
 progress. The load clears the flag in a `finally` block, keeps its outcome in
 session state, and calls `st.rerun()` to bring the full page back.
 
+Hiding widgets is not enough on its own: Streamlit keeps the previous run's
+elements on screen, still clickable, until the new run ends. So the Import
+page renders into one `st.empty()` slot, the sidebar footer in `app.py` is
+one `st.sidebar.empty()` block, and the demo help is one sidebar container
+after it. The locked run's first elements land on those slots, and a new
+element replaces a block with all its children, so no stale widget survives
+into the load. (A plain container would not do: when a block replaces a
+block of the same type, Streamlit keeps the old children.)
+
 The demo project (`demoproject`) is started, restarted and exited through
 `utils/demo_lifecycle.py`. `reset_demo_project()` deletes everything under
 `cache/demoproject/` and reloads the bundled demo data; both Restart actions

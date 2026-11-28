@@ -214,6 +214,23 @@ def test_line_for_a_dataset_not_refreshed_says_the_copy_was_kept():
     assert "Refresh is off" in line
 
 
+def test_line_without_imported_data_says_so():
+    from datasure.utils.dataset_list import result_line
+
+    line = result_line(_result(rows=None))
+
+    assert "no imported data" in line
+
+
+def test_line_with_an_unreadable_count_does_not_claim_no_data():
+    from datasure.utils.dataset_list import result_line
+
+    line = result_line(_result(rows=None, rows_unavailable=True))
+
+    assert "row count unavailable (38 new)" in line
+    assert "no imported data" not in line
+
+
 def test_failed_line_gives_the_error():
     from datasure.utils.dataset_list import result_line
 
