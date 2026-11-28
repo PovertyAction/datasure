@@ -625,6 +625,30 @@ travel.
 on every rerun and guard on `st_project_id`, calling `st.stop()` when no
 project is selected. If cross-page state looks corrupted, check `app.py` first.
 
+`st_import_running` is True while the Import page's **Load data** runs. Any
+click starts a new script run, which would stop the load partway through a
+dataset, so the button only sets the flag (in its `on_click` callback). While
+it is set (and a project is open), `app.py` registers only the Import page,
+with `position="hidden"`: no other page can be opened, and the sidebar logo,
+which Streamlit makes a link to the home page only when the app has several
+pages, is a plain image. As the only page it is also the default, so the
+browser URL shows `/` until the load ends. The sidebar's reviewer widget is
+skipped, and the Import page renders only the load progress. The load clears the flag in a `finally` block, keeps its outcome in
+session state, and calls `st.rerun()` to bring the full page back.
+
+Hiding widgets is not enough on its own: Streamlit keeps the previous run's
+elements on screen, still clickable, until the new run ends. So the full
+Import page is one `st.container()`, and the demo help is one sidebar
+container right after the `app.py` footer. The locked run writes a plain
+element where each block was (the page title; an `st.sidebar.empty()`), and
+an element replaces a block together with all its children. It must not open
+a block there instead: a block that replaces a block of the same type keeps
+the old children, and Streamlit's message queue merges an `st.empty()` with a
+block sent to the same position after it, so `st.empty().container()` doesn't
+reliably clear them either. During a load the footer puts an `st.empty()` in
+place of the reviewer widget, which replaces it and keeps the footer the same
+length, so the demo help stays in its slot.
+
 The demo project (`demoproject`) is started, restarted and exited through
 `utils/demo_lifecycle.py`. `reset_demo_project()` deletes everything under
 `cache/demoproject/` and reloads the bundled demo data; both Restart actions
