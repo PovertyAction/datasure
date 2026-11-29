@@ -513,18 +513,20 @@ def _render_preview(preview_options: list[str]) -> None:
         ]
     )
 
-    # Tracked, so the dictionary is only built while its tab is open.
+    # Tracked, so only the open tab renders: the table isn't sent while the
+    # dictionary shows, and the dictionary is only built while its tab is open.
     data_tab, dictionary_tab = st.tabs(
         ["Data", "Dictionary"], key="import_preview_tab", on_change="rerun"
     )
-    with data_tab:
-        if preview_data.is_empty():
-            st.info(
-                f"**{selected_dataset}** has no rows yet. If it comes from "
-                "SurveyCTO, the form may have no submissions."
-            )
-        else:
-            st.dataframe(preview_data, width="stretch")
+    if data_tab.open:
+        with data_tab:
+            if preview_data.is_empty():
+                st.info(
+                    f"**{selected_dataset}** has no rows yet. If it comes from "
+                    "SurveyCTO, the form may have no submissions."
+                )
+            else:
+                st.dataframe(preview_data, width="stretch")
     if dictionary_tab.open:
         with dictionary_tab:
             render_dictionary_tab(project_id, selected_dataset)

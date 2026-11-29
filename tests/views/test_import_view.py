@@ -237,6 +237,11 @@ _PAGE_HELPERS = (
 def _forget_page_helpers():
     for name in _PAGE_HELPERS:
         sys.modules.pop(name, None)
+        # `from datasure.processing import data_dictionary` reads the package
+        # attribute, not sys.modules, so drop that binding too.
+        parent, _, child = name.rpartition(".")
+        if parent in sys.modules:
+            sys.modules[parent].__dict__.pop(child, None)
 
 
 _forget_page_helpers()
