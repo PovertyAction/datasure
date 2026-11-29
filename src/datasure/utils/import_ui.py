@@ -8,9 +8,11 @@ it; "Load data" on the page does the import.
 
 import logging
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 import duckdb
+import polars as pl
 import streamlit as st
 from pydantic import ValidationError
 
@@ -42,6 +44,7 @@ from datasure.utils.dictionary_ui import (
     render_controls,
     start_state,
 )
+from datasure.utils.duckdb_utils import database_path, duckdb_get_table
 from datasure.utils.import_log import (
     alias_clash_message,
     remove_dataset,
@@ -102,6 +105,54 @@ LOCAL_REFRESH_HINT = (
 REGISTER_ONLY_NOTE = (
     "Saving adds the dataset to the list. Click **Load data** on the page to import it."
 )
+
+
+# --- Preview ---------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class PreviewTable:
+    """An imported dataset as the preview shows it."""
+
+    data: pl.DataFrame
+    percent_missing: float
+
+
+def percent_missing(data: pl.DataFrame) -> float:
+    """Return the share of cells in `data` that are null, as a percentage.
+
+    A dataset with no rows or no columns has no cells, so it reports 0%
+    rather than dividing by zero.
+    """
+    total_cells = data.height * data.width
+    if total_cells == 0:
+        return 0.0
+    return data.null_count().sum_horizontal().item() / total_cells * 100
+
+
+# cache_resource, not cache_data: a hit returns the same frame instead of
+# unpickling a copy, which for a large survey costs nearly as much as the read.
+# Polars frames are immutable, so sharing one across reruns is safe.
+@st.cache_resource(max_entries=4, show_spinner=False)
+def _read_preview(path: str, version: tuple[int, int], project_id: str, alias: str):
+    data = duckdb_get_table(project_id, alias=alias, db_name="raw")
+    return PreviewTable(data, percent_missing(data))
+
+
+def preview_table(project_id: str, alias: str) -> PreviewTable:
+    """Return an imported dataset and its Missing Data share for the preview.
+
+    Read once per write to ``raw.duckdb``: every write (Load data, the demo,
+    a configuration bundle) closes its connection, which checkpoints the
+    file and changes its modification time and size, the cache key.
+    """
+    path = database_path(project_id, "raw")
+    try:
+        stat = path.stat()
+        version = (stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        version = (0, 0)
+    return _read_preview(str(path), version, project_id, alias)
 
 
 # --- Project ---------------------------------------------------------------
