@@ -535,3 +535,64 @@ class TestDatasetRow:
         assert log[column] is (column == "attachments")
         # The other dataset is untouched.
         assert survey["refresh"] is True
+
+
+class TestPercentMissing:
+    """The Missing Data percentage on the import preview."""
+
+    def test_counts_null_cells(self):
+        from datasure.utils.import_ui import percent_missing
+
+        data = pl.DataFrame({"a": [1, None], "b": [None, None]})
+        assert percent_missing(data) == 75.0
+
+    def test_no_nulls_is_zero(self):
+        from datasure.utils.import_ui import percent_missing
+
+        assert percent_missing(pl.DataFrame({"a": [1, 2]})) == 0.0
+
+    def test_no_rows_is_zero_not_division_error(self):
+        from datasure.utils.import_ui import percent_missing
+
+        data = pl.DataFrame(schema={"a": pl.Int64, "b": pl.String})
+        assert percent_missing(data) == 0.0
+
+    def test_no_columns_is_zero(self):
+        from datasure.utils.import_ui import percent_missing
+
+        assert percent_missing(pl.DataFrame()) == 0.0
+
+
+class TestPreviewTable:
+    """The preview's table and Missing Data are read once per raw-data write."""
+
+    def test_returns_the_table_and_its_missing_share(self):
+        from datasure.utils.import_ui import preview_table
+
+        duckdb_save_table(PROJECT, pl.DataFrame({"a": [1, None]}), "hh", "raw")
+        preview = preview_table(PROJECT, "hh")
+        assert preview.data.to_dicts() == [{"a": 1}, {"a": None}]
+        assert preview.percent_missing == 50.0
+
+    def test_a_rerun_reuses_the_table_without_reading_it_again(self, monkeypatch):
+        from datasure.utils import import_ui
+
+        duckdb_save_table(PROJECT, pl.DataFrame({"a": [1, 2]}), "hh", "raw")
+        first = import_ui.preview_table(PROJECT, "hh")
+
+        def no_read(*_a, **_k):
+            raise AssertionError("read the table again")
+
+        monkeypatch.setattr(import_ui, "duckdb_get_table", no_read)
+        assert import_ui.preview_table(PROJECT, "hh") is first
+
+    def test_new_data_is_read_after_a_load(self):
+        from datasure.utils.import_ui import preview_table
+
+        duckdb_save_table(PROJECT, pl.DataFrame({"a": [1, 2]}), "hh", "raw")
+        preview_table(PROJECT, "hh")
+        duckdb_save_table(PROJECT, pl.DataFrame({"a": [None, 2, 3]}), "hh", "raw")
+
+        preview = preview_table(PROJECT, "hh")
+        assert preview.data.height == 3
+        assert preview.percent_missing == pytest.approx(100 / 3)

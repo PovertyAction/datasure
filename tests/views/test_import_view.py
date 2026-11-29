@@ -3,6 +3,7 @@
 import importlib
 import sys
 from contextlib import contextmanager
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import polars as pl
@@ -76,6 +77,11 @@ def _module_patches(overrides: dict | None = None):
         _p("datasure.utils.import_log.record_load"),
         # Connections, rows and dialogs are covered by AppTest in
         # tests/utils/test_import_ui.py; here they only need to be called.
+        # The cached read is covered in tests/utils/test_import_ui.py.
+        _p(
+            "datasure.utils.import_ui.preview_table",
+            return_value=SimpleNamespace(data=pl.DataFrame(), percent_missing=0.0),
+        ),
         _p("datasure.utils.import_ui.render_connections"),
         _p("datasure.utils.import_ui.render_dataset_row"),
         _p("datasure.utils.import_ui.project_name", return_value="Test project"),
@@ -768,26 +774,6 @@ class TestLoadFromLocalStorage:
         assert mock_load.call_args.kwargs["sheet_name"] is None
 
 
-class TestPercentMissing:
-    """Test the Missing Data percentage on the import preview."""
-
-    def test_counts_null_cells(self):
-        data = pl.DataFrame({"a": [1, None], "b": [None, None]})
-
-        assert import_view._percent_missing(data) == 75.0
-
-    def test_no_nulls_is_zero(self):
-        assert import_view._percent_missing(pl.DataFrame({"a": [1, 2]})) == 0.0
-
-    def test_no_rows_is_zero_not_division_error(self):
-        data = pl.DataFrame(schema={"a": pl.Int64, "b": pl.String})
-
-        assert import_view._percent_missing(data) == 0.0
-
-    def test_no_columns_is_zero(self):
-        assert import_view._percent_missing(pl.DataFrame()) == 0.0
-
-
 class TestAddToSessionState:
     """Test session-state dataset registration."""
 
@@ -1109,10 +1095,15 @@ class TestLoadAndPreviewFlow:
                 "datasure.utils.duckdb_utils.duckdb_get_imported_datasets": {
                     "return_value": ["survey"]
                 },
+                "datasure.utils.import_ui.preview_table": {
+                    "return_value": SimpleNamespace(
+                        data=preview_df, percent_missing=100 / 3
+                    )
+                },
             },
             selectbox_map={"Dataset": "survey"},
         ):
-            assert _st.dataframe.called
+            assert _st.dataframe.call_args.args[0] is preview_df
 
 
 if __name__ == "__main__":

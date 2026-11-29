@@ -114,7 +114,10 @@ The `archived/` directory holds legacy code and is gitignored.
    editing skips Dictionary) only writes its row through
    `utils/import_log.py`; **Load data** imports the rows marked
    Load, downloading those marked Refresh, and records each refreshed
-   dataset's load time in `dataset_loads`
+   dataset's load time in `dataset_loads`. The preview reads a dataset
+   through `import_ui.preview_table`, cached with `st.cache_resource` on
+   `raw.duckdb`'s modification time and size, so a rerun doesn't read the
+   table again until something writes raw data
 2. **Storage**: per-project DuckDB databases via `utils/duckdb_utils.py`
 3. **Preparation** (`views/prep_view.py` + `processing/prep.py`): Polars
    operations recorded in a prep log for reproducibility

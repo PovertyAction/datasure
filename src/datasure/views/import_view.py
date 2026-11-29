@@ -41,6 +41,7 @@ from datasure.utils.import_ui import (
     open_add_dialog,
     open_edit_dialog,
     open_remove_dialog,
+    preview_table,
     project_name,
     render_connections,
     render_dataset_row,
@@ -444,18 +445,6 @@ def _add_to_session_state(alias: str) -> None:
             demo_callout(ImportDemoInfo.get_info_message("add_to_session_info"))
 
 
-def _percent_missing(data: pl.DataFrame) -> float:
-    """Return the share of cells in `data` that are null, as a percentage.
-
-    A dataset with no rows or no columns has no cells, so it reports 0%
-    rather than dividing by zero.
-    """
-    total_cells = data.height * data.width
-    if total_cells == 0:
-        return 0.0
-    return data.null_count().sum_horizontal().item() / total_cells * 100
-
-
 def _edit_dataset(alias: str) -> None:
     entry = dataset_entry(project_id, alias)
     if entry:
@@ -491,7 +480,8 @@ def _render_preview(preview_options: list[str]) -> None:
         key="imported_data_select",
         width=320,
     )
-    preview_data = duckdb_get_table(project_id, alias=selected_dataset, db_name="raw")
+    preview = preview_table(project_id, selected_dataset)
+    preview_data = preview.data
 
     metric_row(
         [
@@ -507,7 +497,7 @@ def _render_preview(preview_options: list[str]) -> None:
             ),
             (
                 "Missing Data",
-                f"{_percent_missing(preview_data):.2f}%",
+                f"{preview.percent_missing:.2f}%",
                 "Percentage of missing data in the imported dataset.",
             ),
         ]
