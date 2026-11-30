@@ -279,7 +279,10 @@ any field added to it must keep to that.
 - **Settings.** `overview/settings.py`: `SummaryReportSettings` (enable
   toggle, title, description, `included_pages`) saved as
   `settings/summary_report_settings.json` and edited in the Summary Report
-  section of Configure Checks (`config_view._render_summary_report`). Pages
+  section of Configure Checks: `config_view._render_summary_report` shows
+  the status (`_summary_report_status`) and a Set up / Edit button opening
+  `summary_report_dialog`, whose body (`_summary_report_dialog_body`) starts
+  from the saved settings, so it both sets them up and edits them. Pages
   are included by `page_name_id`, the ID their settings files and check
   tables use, so removing a page never moves an include onto another; an
   include for a page that no longer exists is kept but ignored.

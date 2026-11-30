@@ -30,8 +30,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with the reason only logged. Aggregates only: no rows, IDs, GPS points,
   free text, column names or reviewer names.
 - **Summary Report settings** (#432): a Summary Report section on Configure
-  Checks (`config_view._render_summary_report`) with the enable toggle,
-  project title and description, and an include toggle per page, keyed on
+  Checks (`config_view._render_summary_report`) showing whether Project
+  Overview is on and which pages it includes, with a Set up / Edit button
+  opening a dialog (`summary_report_dialog`) prefilled with the saved
+  enable toggle, project title and description, and an include toggle per
+  page, keyed on
   `page_name_id` so removing a page moves no include. Saved as
   `settings/summary_report_settings.json` (`SummaryReportSettings`); an
   unreadable file reads as the defaults (off). `ProjectConfigBundle` gains

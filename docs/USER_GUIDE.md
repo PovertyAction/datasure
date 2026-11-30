@@ -780,7 +780,9 @@ DataSure automatically creates a comprehensive quality analysis page with:
 
 The **Summary Report** section, below the check configurations, sets up the
 **Project Overview** page: a summary of the whole project for principal
-investigators and donors. In it you can:
+investigators and donors. It says whether Project Overview is on and which
+pages it includes. Click **Set Up Project Overview** (or **Edit Project
+Overview** once it has been saved) to open the setup dialog, where you can:
 
 - Turn on **Show Project Overview**.
 - Give the project a title and a short description, which the page shows at
@@ -788,7 +790,9 @@ investigators and donors. In it you can:
 - Choose the pages to include, with one toggle per check page. A new page
   starts left out.
 
-Click **Save Summary Report** to save. Project Overview then appears at the
+The dialog opens with what you saved last, so you can change any of it.
+Click **Save** to save, or **Cancel** to close without saving. Project
+Overview then appears at the
 top of **DQA Reports** in the sidebar, as long as it is turned on and at
 least one page is included. Removing a check page doesn't change which other
 pages are included.
