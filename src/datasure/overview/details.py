@@ -12,6 +12,7 @@ free text or reviewer names. No Streamlit.
 """
 
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date
 
@@ -28,6 +29,7 @@ from datasure.overview.activity import (
     corrections_by_check,
     page_logs,
 )
+from datasure.overview.breakdowns import allowed_columns
 from datasure.overview.builder import (
     BACKCHECKS,
     PAGE_ERROR,
@@ -156,6 +158,9 @@ class PageDetails:
     logs_unavailable : bool
         Whether the page's logs could not be read, so the effort figures are
         empty.
+    breakdown_columns : tuple[str, ...]
+        The saved breakdown columns still allowed (`allowed_columns`), for
+        the "Break down by" selector.
     """
 
     page: PageRef
@@ -170,6 +175,7 @@ class PageDetails:
     since: str | None = None
     error: str = ""
     logs_unavailable: bool = False
+    breakdown_columns: tuple[str, ...] = ()
 
     @property
     def counts_submissions(self) -> bool:
@@ -267,7 +273,12 @@ def _safe_page_logs(project_id: str, page: PageRef) -> PageLogs | None:
         return None
 
 
-def page_details(project_id: str, page: PageRef, comparison: Comparison) -> PageDetails:
+def page_details(
+    project_id: str,
+    page: PageRef,
+    comparison: Comparison,
+    breakdowns: Sequence[str] = (),
+) -> PageDetails:
     """Return one page's details for the Survey details section.
 
     Parameters
@@ -278,6 +289,8 @@ def page_details(project_id: str, page: PageRef, comparison: Comparison) -> Page
         The page, from `overview_pages`.
     comparison : Comparison
         The comparison period.
+    breakdowns : Sequence[str]
+        The page's saved breakdown columns.
 
     Raises
     ------
@@ -312,15 +325,19 @@ def page_details(project_id: str, page: PageRef, comparison: Comparison) -> Page
         corrections_by_check=by_check,
         actions=actions,
         logs_unavailable=logs is None,
+        breakdown_columns=allowed_columns(loaded.ctx, breakdowns),
     )
 
 
 def safe_page_details(
-    project_id: str, page: PageRef, comparison: Comparison
+    project_id: str,
+    page: PageRef,
+    comparison: Comparison,
+    breakdowns: Sequence[str] = (),
 ) -> PageDetails:
     """Return `page_details`, or details holding `PAGE_ERROR` if it raises."""
     try:
-        return page_details(project_id, page, comparison)
+        return page_details(project_id, page, comparison, breakdowns)
     # UI boundary: the error is shown in the Survey details section by the
     # Project Overview view (deferred display, see CONTRIBUTING "Error
     # Handling Conventions"); the details are only logged, since the page is

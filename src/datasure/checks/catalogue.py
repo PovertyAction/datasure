@@ -10,7 +10,7 @@ to appear.
 """
 
 import logging
-from collections.abc import Callable, Hashable, Iterable
+from collections.abc import Callable, Collection, Hashable, Iterable
 from dataclasses import dataclass
 from datetime import date
 from functools import partial
@@ -342,10 +342,17 @@ def _render_enumerator(ctx: CheckContext) -> None:
     )
 
 
-def enumerator_other_checks(ctx: CheckContext, scope: EnumeratorScope) -> OtherChecks:
+def enumerator_other_checks(
+    ctx: CheckContext,
+    scope: EnumeratorScope,
+    slugs: Collection[str] | None = None,
+) -> OtherChecks:
     """Return the other checks' outstanding issues by enumerator.
 
-    Counted in the scope's team, when one is chosen.
+    Counted in the scope's team, when one is chosen. Project Overview's
+    breakdowns count by another column the same way, with that column as
+    the scope's enumerator, and ask only the checks in `slugs` (None asks
+    every check that counts by enumerator).
 
     Only checks that are ready (set up, with data) are asked, in catalogue
     order. A check whose numbers cannot be computed is left out and named
@@ -356,7 +363,9 @@ def enumerator_other_checks(ctx: CheckContext, scope: EnumeratorScope) -> OtherC
     counts: list[IssueCounts] = []
     errors: list[LeftOut] = []
     for entry in CHECK_CATALOGUE:
-        if entry.by_enumerator is None:
+        if entry.by_enumerator is None or (
+            slugs is not None and entry.slug not in slugs
+        ):
             continue
         hint = f"Open {entry.label} to review its settings."
         status, reason = guarded_status(entry.slug, lambda e=entry: e.status(ctx))

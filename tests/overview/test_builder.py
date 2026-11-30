@@ -23,6 +23,12 @@ from datasure.checks.health_deltas import comparison_window
 from datasure.checks.health_period import ComparisonPeriod
 from datasure.checks.page_loading import load_check_data, load_page_config
 from datasure.checks.progress import resolve_progress
+from datasure.overview.breakdowns import (
+    NO_VALUE,
+    Hidden,
+    breakdown_choices,
+    page_breakdown,
+)
 from datasure.overview.builder import (
     PAGE_ERROR,
     Comparison,
@@ -774,3 +780,170 @@ class TestPageDetails:
         assert not details.error
         assert details.progress.achieved == 3
         assert [check.label for check in details.checks][-1] == "Duplicates"
+
+
+# Household by district: h2 (k2, k3 in A) and h5 (k6, k7 in B) are duplicated.
+DISTRICTS = pl.DataFrame(
+    {
+        "key": [f"k{i}" for i in range(1, 10)],
+        "hhid": ["h1", "h2", "h2", "h3", "h4", "h5", "h5", "h6", "h7"],
+        "district": ["A", "A", "A", "A", "A", "B", "B", None, "C"],
+        "enum": ["e1"] * 9,
+        "team": ["t1"] * 9,
+        "lat": [6.6] * 9,
+        "lon": [-0.2] * 9,
+        "income": [1.0, 2.0, 3.0, 2.0, 1.0, 100.0, 2.0, 3.0, 1.0],
+    }
+)
+GPS_COLUMNS = pl.DataFrame(
+    {
+        "alias": ["home"],
+        "format_type": ["Separate Columns"],
+        "delimiter": [None],
+        "gps_column": [None],
+        "latitude_column": ["lat"],
+        "longitude_column": ["lon"],
+        "altitude_column": [None],
+        "accuracy_column": [None],
+    },
+    schema_overrides={
+        "delimiter": pl.String,
+        "gps_column": pl.String,
+        "altitude_column": pl.String,
+        "accuracy_column": pl.String,
+    },
+)
+# income's 100 (k6, district B) is an IQR outlier and above the soft maximum.
+OUTLIER_COLUMNS = pl.DataFrame(
+    {
+        "search_type": ["exact"],
+        "pattern": [None],
+        "column_name": [["income"]],
+        "grouped_columns": [False],
+        "locked": [False],
+        "outlier_enabled": [True],
+        "outlier_method": ["Interquartile Range (IQR)"],
+        "outlier_multiplier": [1.5],
+        "outlier_threshold": [3],
+        "hard_min": [None],
+        "soft_min": [0.0],
+        "soft_max": [50.0],
+        "hard_max": [None],
+    }
+)
+
+
+@pytest.fixture
+def districts():
+    _save_pages(
+        _page(
+            "Household",
+            "household",
+            survey_target=10,
+            enumerator="enum",
+            team="team",
+        )
+    )
+    duckdb_save_table(PROJECT_ID, DISTRICTS, "household", "raw")
+    duckdb_save_table(PROJECT_ID, GPS_COLUMNS, "gps_columns_household", "logs")
+
+
+class TestBreakdownChoices:
+    def test_identifier_and_gps_columns_are_never_offered(self, districts):
+        names = [choice.name for choice in breakdown_choices(PROJECT_ID, HOUSEHOLD_REF)]
+
+        assert names == ["district", "income"]
+
+    def test_a_column_with_more_than_50_values_is_flagged(self, districts):
+        survey = pl.DataFrame(
+            {
+                "key": [f"k{i}" for i in range(60)],
+                "hhid": [f"h{i}" for i in range(60)],
+                "village": [f"v{i % 51}" for i in range(60)],
+                "arm": [f"a{i % 50}" for i in range(60)],
+            }
+        )
+        duckdb_save_table(PROJECT_ID, survey, "household", "raw")
+
+        choices = {c.name: c for c in breakdown_choices(PROJECT_ID, HOUSEHOLD_REF)}
+
+        assert (choices["village"].distinct, choices["village"].many_values) == (
+            51,
+            True,
+        )
+        assert (choices["arm"].distinct, choices["arm"].many_values) == (50, False)
+
+    def test_a_page_with_no_data_offers_nothing(self, districts):
+        _save_pages(_page("Household", "endline"))
+
+        assert breakdown_choices(PROJECT_ID, HOUSEHOLD_REF) == ()
+
+    def test_details_offer_only_saved_columns_still_allowed(self, districts):
+        details = page_details(
+            PROJECT_ID,
+            HOUSEHOLD_REF,
+            COMPARISON,
+            breakdowns=["hhid", "gone", "district", "lat"],
+        )
+
+        assert details.breakdown_columns == ("district",)
+
+
+class TestPageBreakdown:
+    def test_interviews_and_issues_by_group(self, districts):
+        breakdown = page_breakdown(PROJECT_ID, HOUSEHOLD_REF, "district", threshold=2)
+
+        groups = {group.label: group for group in breakdown.groups}
+        # Each record holding a duplicated ID counts once.
+        assert (groups["A"].count, groups["A"].issues) == (5, 2)
+        assert (groups["B"].count, groups["B"].issues) == (2, 2)
+        assert groups["A"].share == pytest.approx(5 / 9 * 100)
+        # Missing Values is left out; GPS is set up but flags nothing here.
+        assert breakdown.counted == ("Duplicates", "GPS")
+
+    def test_page_totals_are_never_suppressed(self, districts):
+        breakdown = page_breakdown(PROJECT_ID, HOUSEHOLD_REF, "district", threshold=2)
+
+        assert (breakdown.submissions, breakdown.issues) == (9, 4)
+
+    def test_small_groups_are_suppressed_and_flagged_for_the_notice(self, districts):
+        breakdown = page_breakdown(PROJECT_ID, HOUSEHOLD_REF, "district", threshold=2)
+
+        hidden = {g.label: g.hidden for g in breakdown.groups}
+        assert hidden == {
+            "A": Hidden.NONE,
+            "B": Hidden.NONE,
+            "C": Hidden.PRIMARY,
+            NO_VALUE: Hidden.PRIMARY,
+        }
+        assert breakdown.suppressed
+
+    def test_a_breakdown_with_no_small_group_is_not_suppressed(self, districts):
+        survey = DISTRICTS.with_columns(
+            pl.Series("arm", ["T", "T", "T", "T", "C", "C", "C", "C", "C"])
+        )
+        duckdb_save_table(PROJECT_ID, survey, "household", "raw")
+
+        breakdown = page_breakdown(PROJECT_ID, HOUSEHOLD_REF, "arm", threshold=2)
+
+        assert not breakdown.suppressed
+        assert [(g.label, g.count) for g in breakdown.groups] == [("C", 5), ("T", 4)]
+
+    def test_outliers_and_constraints_count_in_their_records_group(self, districts):
+        duckdb_save_table(PROJECT_ID, OUTLIER_COLUMNS, "outliers_household", "logs")
+
+        breakdown = page_breakdown(PROJECT_ID, HOUSEHOLD_REF, "district", threshold=2)
+
+        groups = {group.label: group for group in breakdown.groups}
+        # k6 (B) is a duplicate, an outlier and a constraint violation.
+        assert groups["B"].issues == 4
+        assert groups["A"].issues == 2
+        assert breakdown.counted == ("Duplicates", "Outliers", "Constraints", "GPS")
+
+    def test_a_page_with_no_data_has_no_breakdown(self, districts):
+        _save_pages(_page("Household", "endline"))
+
+        assert page_breakdown(PROJECT_ID, HOUSEHOLD_REF, "district", 5) is None
+
+    def test_an_identifier_column_is_refused(self, districts):
+        assert page_breakdown(PROJECT_ID, HOUSEHOLD_REF, "hhid", 5) is None

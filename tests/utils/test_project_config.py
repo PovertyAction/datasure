@@ -1531,6 +1531,8 @@ class TestSummaryReport:
             title="Endline 2026",
             description="Three districts.",
             included_pages=[PAGE_ID],
+            breakdowns={PAGE_ID: ["district", "arm"]},
+            suppression_threshold=10,
         )
         save_summary_report(self._report_file(SRC_PROJECT), settings)
 
