@@ -205,6 +205,47 @@ class TestTargets:
         assert (groups["c"].target, groups["c"].percent) == (None, None)
         assert groups["c"].cells(with_targets=True) == (HIDDEN,) * 5
 
+    def test_a_suppressed_group_with_a_target_hides_the_smallest_targeted_one(self):
+        # The page's completed IDs show on its progress card. Hiding "c", which
+        # has no target, would leave "d"'s completed IDs as that total minus
+        # the shown groups' completed IDs.
+        targets = _targets(a=(40, 20), b=(30, 9), d=(5, 2))
+
+        groups = _by_label(
+            group_table({"a": 30, "b": 20, "c": 9, "d": 2}, {}, 5, targets)
+        )
+
+        assert groups["d"].hidden is Hidden.PRIMARY
+        assert groups["b"].hidden is Hidden.SECONDARY
+        assert groups["c"].hidden is Hidden.NONE
+
+    def test_a_suppressed_group_without_a_target_hides_the_smallest(self):
+        targets = _targets(a=(40, 20), b=(30, 9))
+
+        groups = _by_label(
+            group_table({"a": 30, "b": 20, "c": 9, "d": 2}, {}, 5, targets)
+        )
+
+        assert groups["c"].hidden is Hidden.SECONDARY
+
+    def test_values_naming_one_unit_share_a_row(self):
+        # "01" and "1" name one unit, as with leading zeros stripped.
+        targets = _targets(**{"1": (40, 20), "2": (30, 9)})
+        targets.keys["01"] = "1"
+
+        groups = group_table({"01": 2, "1": 30, "2": 20}, {"01": 1}, 5, targets)
+
+        assert [(g.label, g.count, g.issues, g.target) for g in groups] == [
+            ("01 / 1", 32, 1, 40),
+            ("2", 20, 0, 30),
+        ]
+        assert groups[0].percent == pytest.approx(50)
+
+    def test_without_targets_values_keep_their_own_rows(self):
+        groups = group_table({"01": 6, "1": 30}, {}, 5)
+
+        assert [g.label for g in groups] == ["1", "01"]
+
     def test_without_targets_groups_have_three_cells(self):
         (group,) = group_table({"a": 30}, {}, 5)
 

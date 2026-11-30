@@ -13,7 +13,9 @@ Suppression runs after folding, so "Other" can be suppressed too:
   hidden, shown as "<N";
 - secondary: when exactly one group is suppressed, the next-smallest group is
   hidden too, shown as "hidden", so the first can't be worked out from the
-  page total.
+  page total. When the suppressed group has a target, the next-smallest
+  group with a target is hidden, so its completed IDs can't be worked out
+  from the page's either.
 
 A suppressed group's numbers are dropped here, so they never reach the view.
 Page totals are never suppressed.
@@ -141,13 +143,43 @@ def _target_of(
     return target, completed / target * 100
 
 
+def _rows(
+    counts: Mapping[str, int], targets: GroupTargets | None
+) -> dict[str, list[str]]:
+    """Each row's label and the column values it covers.
+
+    Values naming one unit or parent, such as "01" and "1" with leading
+    zeros stripped, share a row labelled "01 / 1", so its target is shown
+    once. Every other value is its own row.
+    """
+    if targets is None:
+        return {label: [label] for label in counts}
+    rows: dict[str, list[str]] = {}
+    by_name: dict[str, list[str]] = {}
+    for label in sorted(counts):
+        name = targets.keys.get(label)
+        if name is None:
+            rows[label] = [label]
+        else:
+            by_name.setdefault(name, []).append(label)
+    rows.update({" / ".join(labels): labels for labels in by_name.values()})
+    return rows
+
+
 def _folded(
     counts: Mapping[str, int],
     issues: Mapping[str, int] | None,
     targets: GroupTargets | None,
 ) -> list[_Fold]:
     """The largest groups, largest first then by label, and "Other" last."""
-    ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    rows = _rows(counts, targets)
+    ordered = sorted(
+        (
+            (label, sum(counts[value] for value in values))
+            for label, values in rows.items()
+        ),
+        key=lambda item: (-item[1], item[0]),
+    )
     shown, rest = ordered[:MAX_GROUPS], ordered[MAX_GROUPS:]
 
     def fold(label: str, labels: list[str]) -> _Fold:
@@ -157,9 +189,11 @@ def _folded(
         )
         return _Fold(label, count, group_issues, *_target_of(labels, targets))
 
-    groups = [fold(label, [label]) for label, _ in shown]
+    groups = [fold(label, rows[label]) for label, _ in shown]
     if rest:
-        groups.append(fold(OTHER, [label for label, _ in rest]))
+        groups.append(
+            fold(OTHER, [value for label, _ in rest for value in rows[label]])
+        )
     return groups
 
 
@@ -197,8 +231,14 @@ def group_table(
     primary = hidden.count(Hidden.PRIMARY)
     shown = [i for i, state in enumerate(hidden) if state is Hidden.NONE]
     if primary == 1 and shown:
-        # The smallest shown group; on a tie, the one listed last.
-        smallest = min(shown, key=lambda i: (folded[i].count, -i))
+        candidates = shown
+        if folded[hidden.index(Hidden.PRIMARY)].target is not None:
+            # The page's completed IDs are shown on its progress card, so a
+            # second group without a target would leave the suppressed
+            # group's completed IDs as that total minus the shown groups'.
+            candidates = [i for i in shown if folded[i].target is not None] or shown
+        # The smallest candidate; on a tie, the one listed last.
+        smallest = min(candidates, key=lambda i: (folded[i].count, -i))
         hidden[smallest] = Hidden.SECONDARY
     return tuple(
         Group(

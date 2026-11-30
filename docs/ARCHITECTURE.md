@@ -372,9 +372,13 @@ and its values as group labels, with small groups suppressed.
   unit) when the column is a unit column (a tracking file's `survey_unit`
   or `tracking_unit`, a master list's unit column) or a parent column, and
   otherwise a `NoGroupTargets` reason, kept on `Breakdown.no_targets`.
-  `group_table` folds targets into "Other" counting each unit once, and
-  drops them with the rest of a hidden row; the page's target and achieved
-  count stay unsuppressed.
+  `group_table` first merges values naming one unit or parent into one row
+  ("01 / 1"), folds targets into "Other" counting each unit once, and
+  drops them with the rest of a hidden row. When the one primary group has
+  a target, the secondary is the smallest shown group with a target (any
+  shown group if none has one), since the page's achieved count is shown on
+  its card and would otherwise give the primary's completed IDs; the page's
+  target and achieved count stay unsuppressed.
 - **View.** `views/project_overview_view.py` draws each page's card in its
   own `st.fragment` (calling `safe_page_summary`), then fills the totals row,
   placed above the cards, from `project_totals`. Below them it draws the
