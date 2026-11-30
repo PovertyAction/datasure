@@ -23,16 +23,6 @@ from datasure.utils.duckdb_utils import duckdb_get_table
 
 logger = logging.getLogger(__name__)
 
-# What each correction-log source is called on the overview: the check
-# page that logged the entry, or the Corrections page.
-SOURCE_LABELS = {
-    "corrections_page": "Corrections page",
-    "duplicates": "Duplicates",
-    "outliers": "Outliers",
-    "constraints": "Constraints",
-    "gps": "GPS Checks",
-}
-
 # Weeks start on Monday, as on the Progress check's weekly chart.
 _WEEK = "1w"
 
@@ -239,19 +229,3 @@ def action_counts(logs: PageLogs) -> ActionCounts:
         rows_removed=by_action.get(Action.REMOVE_ROW, 0),
         backcheck_attributions=logs.attributions.height,
     )
-
-
-def corrections_by_check(logs: PageLogs) -> tuple[tuple[str, int], ...]:
-    """Count one page's correction-log entries by the page that logged them.
-
-    Most first, then by label.
-    """
-    log = logs.corrections
-    if log.is_empty() or "source" not in log.columns:
-        return ()
-    counts = log["source"].fill_null("corrections_page").value_counts(name="n")
-    labelled = [
-        (SOURCE_LABELS.get(source, source.replace("_", " ").capitalize()), n)
-        for source, n in counts.iter_rows()
-    ]
-    return tuple(sorted(labelled, key=lambda item: (-item[1], item[0])))

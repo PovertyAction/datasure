@@ -892,12 +892,10 @@ the top of the section; only that page's details are computed. It shows:
 - **Backchecks**, when backchecks are set up: the error rate and its change,
   coverage against the backcheck target, backchecks done against the number
   expected, and mismatches attributed
-- **Corrections logged by check**: which page each correction was logged
-  from
 - **Effort by action**: values corrected, flags accepted, values removed,
   rows removed and backcheck attributions
 - **Breakdown**, when breakdown columns are chosen for the page: pick one
-  column with **Break down by** to see a table and chart of its 15 largest
+  column with **Break down by** to see a table of its 15 largest
   groups by submissions, with the rest folded into **Other**. Each group
   shows its submissions, its share of all submissions and its open issues.
   Open issues by group are the duplicates, outliers and constraint

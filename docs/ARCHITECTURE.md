@@ -344,8 +344,7 @@ and its values as group labels, with small groups suppressed.
   `builder.load_page` (the page's context, window and Summary rows) and
   returns progress with its basis (`counts_submissions` when no completion
   condition is set), the cumulative series and target line
-  (`resolve_progress_series`), correction-log entries by `source`
-  (`activity.SOURCE_LABELS`), the checks table (ready checks whose headline
+  (`resolve_progress_series`), the checks table (ready checks whose headline
   counts issues, or whose row errors; values as Summary shows them, with
   the change only when it computed, and no reasons), backcheck figures when
   Backchecks is ready (the row's `rate` and attributions, with
@@ -399,8 +398,7 @@ and its values as group labels, with small groups suppressed.
   `st.segmented_control` of the included pages, computing only the chosen
   one with `safe_page_details`. When the page has breakdown columns, a
   nested `_breakdown_section` fragment draws a "Break down by" selectbox,
-  the table (with an "All submissions" total), a bar chart of the groups
-  shown, the privacy notice when `suppressed`, a caption naming the
+  the table (with an "All submissions" total), the privacy notice when `suppressed`, a caption naming the
   checks counted, and a caption on where group targets come from or why
   there are none; Target and % of target columns appear when
   `Breakdown.has_targets`. Page-level AppTest tests live in
