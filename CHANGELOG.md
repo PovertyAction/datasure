@@ -63,8 +63,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   leaves out the identifier columns mapped in the page config and the
   page's GPS columns (`gpschecks.compute.gps_setting_columns`) and warns
   above 50 distinct values. Both travel in the config bundle; apply keeps
-  the target's own threshold when configured and adds breakdowns for pages
-  without any. No group targets yet (count and share only).
+  the higher threshold and adds breakdowns for pages without any. No group targets yet (count and share only).
 - **Summary Report settings** (#432): a Summary Report section on Configure
   Checks (`config_view._render_summary_report`) showing whether Project
   Overview is on and which pages it includes, with a Set up / Edit button

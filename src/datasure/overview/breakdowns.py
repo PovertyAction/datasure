@@ -128,7 +128,7 @@ def group_table(
     Parameters
     ----------
     counts : Mapping[str, int]
-        Interviews by group; every group has at least one.
+        Submissions by group; every group has at least one.
     issues : Mapping[str, int] | None
         Open issues by group; a group not listed has none. None when no
         check counts issues on the page.
@@ -327,11 +327,12 @@ def page_breakdown(
     if ctx is None or not allowed_columns(ctx, [column]):
         return None
     counts = _group_counts(ctx.data.page_data, column)
-    found = catalogue.enumerator_other_checks(
+    # The checks count by enumerator; the breakdown column stands in for it.
+    by_group = catalogue.enumerator_other_checks(
         ctx, EnumeratorScope(enumerator=column), slugs=ISSUE_CHECKS
     )
-    issues, total_issues = _group_issues(found.counts, counts)
-    counted = tuple(c.check for c in found.counts)
+    issues, total_issues = _group_issues(by_group.counts, counts)
+    counted = tuple(c.check for c in by_group.counts)
     return Breakdown(
         column=column,
         groups=group_table(counts, issues if counted else None, threshold),
@@ -339,5 +340,5 @@ def page_breakdown(
         issues=total_issues if counted else None,
         threshold=threshold,
         counted=counted,
-        unavailable=tuple(item.check for item in found.errors),
+        unavailable=tuple(item.check for item in by_group.errors),
     )
