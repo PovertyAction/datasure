@@ -25,6 +25,7 @@ src/datasure/
 │                           #   icon, group, status, render and headline
 │   ├── check_configs.py    #   The page config dict each check starts from
 │   ├── context.py          #   PageConfig, CheckData, CheckContext
+│   ├── page_loading.py     #   Load a page's config and data (no Streamlit)
 │   ├── health.py           #   Summary's check health rows, cached headlines
 │   ├── health_deltas.py    #   Each check's change over the comparison period
 │   ├── health_period.py    #   Comparison period and as-of helpers (no Streamlit)
@@ -68,6 +69,9 @@ src/datasure/
 │                           # cast, dictionary, skip-logic stats, workbook writer and
 │                           # PII rules, adapted from surveycto_python_dict; maintained here.
 │                           # xlsform rebuilds the design JSON from the XML (HTTP 430)
+├── overview/               # Project Overview (no Streamlit): settings.py holds
+│                           # the Summary Report settings, builder.py the
+│                           # cross-page summary
 ├── models/
 │   ├── schemas.py          # Pydantic models
 │   └── enums.py            # Prep action/method enums
@@ -91,6 +95,7 @@ src/datasure/
     ├── config_view.py      # Check configuration
     ├── correction_view.py  # Data corrections
     ├── replication_view.py # Replication package export
+    ├── project_overview_view.py # Project Overview (aggregates across pages)
     ├── output_view_template.py  # Template for generated report pages
     └── output_view_N.py    # GENERATED per report page; gitignored
 ```
@@ -122,7 +127,9 @@ The `archived/` directory holds legacy code and is gitignored.
 3. **Preparation** (`views/prep_view.py` + `processing/prep.py`): Polars
    operations recorded in a prep log for reproducibility
 4. **Checks** (`views/config_view.py` + `checks/`): configurable per-page checks
-5. **Reports** (generated output views): charts and tables per check. Each
+5. **Reports** (generated output views): charts and tables per check. Pages
+   are read through `checks/page_loading.py` (`load_page_config`,
+   `load_check_data`), which Project Overview also uses. Each
    dataset is read from the first of its `corrected`, `prep` and `raw` tables
    that exists (`load_data_with_fallback`). A table with no rows still counts,
    so a prep step or correction that removed every record shows an empty
@@ -273,6 +280,44 @@ page. The latest entry per survey KEY, backcheck KEY and column applies while
 the survey and backcheck values are unchanged, and only feeds the adjusted
 error rate.
 
+## Project Overview
+
+An opt-in page for PIs and donors, registered first under "DQA Reports"
+(`app.py`) only when `SummaryReportSettings.shows_overview` holds: enabled,
+with at least one existing page included. It shows aggregates only, never
+rows, identifiers, GPS points, free text, column names or reviewer names;
+any field added to it must keep to that.
+
+- **Settings.** `overview/settings.py`: `SummaryReportSettings` (enable
+  toggle, title, description, `included_pages`) saved as
+  `settings/summary_report_settings.json` and edited in the Summary Report
+  section of Configure Checks (`config_view._render_summary_report`). Pages
+  are included by `page_name_id`, the ID their settings files and check
+  tables use, so removing a page never moves an include onto another; an
+  include for a page that no longer exists is kept but ignored.
+- **Builder.** `overview/builder.py`. `build_overview(project_id, settings,
+  comparison)` returns a `ProjectOverview`: one `PageSummary` per included
+  page and the `Totals`. It computes no check itself: each page is loaded
+  with `page_loading`, its figures are Summary's rows
+  (`catalogue.check_health_rows`, which `summary_check_health` also uses, so
+  they share the headline cache and agree by construction) and its progress
+  is `resolve_progress`. Issues are the rows whose headline counts issues it
+  can resolve (not informational, with an outstanding and a resolved count:
+  Duplicates, Outliers & Constraints, GPS Checks, Backchecks); the backcheck
+  error rate is the Backchecks headline's `rate`. Rows that aren't ready are
+  left out, a row that errors is named in `PageSummary.unavailable`, and a
+  page without survey rows comes back with `has_data` False. A change
+  (`Comparison`: Summary's saved period, read by
+  `health.saved_comparison_period`) is the sum of the rows' deltas, and a
+  total is None whenever one of its parts is, so a part is never shown as
+  the whole. The combined target and percentage are set only when every
+  included page has data, a target and the same progress basis. A page whose
+  loading raises becomes a summary holding `PAGE_ERROR`
+  (`safe_page_summary`); the reason is only logged.
+- **View.** `views/project_overview_view.py` draws each page's card in its
+  own `st.fragment` (calling `safe_page_summary`), then fills the totals row,
+  placed above the cards, from `project_totals`.
+
 ## Generated output views
 
 Report pages are created at runtime: `ConfigurationService`
@@ -316,7 +361,8 @@ to appear.
   `health_rows` builds them, `render_health_rows` draws them). A catalogue
   entry's optional `headline` function returns a `CheckHeadline`
   (`checks/headline.py`): the outstanding value and its detail line, the
-  outstanding number, the resolved count and an informational flag, each
+  outstanding number, the resolved count, an informational flag and, for
+  Backchecks, the error rate as a number (`rate`), each
   computed the way the check computes it but without rendering it. A row's
   state (`RowState`) is derived, not stored: grey not set up or not
   applicable and red error come from the config-only `CheckStatus`; a ready
@@ -606,7 +652,8 @@ Per project (UUID-keyed):
   [Data dictionaries](#data-dictionaries)), JSON settings
   (including
   each check page's, Prepare Data's and Corrections'
-  [view state](#view-state)), and credential metadata
+  [view state](#view-state), and `summary_report_settings.json`, see
+  [Project Overview](#project-overview)), and credential metadata
 - `cache/projects.json` — the project registry: `name`, `created_at`, and
   `last_used`. All reads and writes go through `utils/project_registry.py`:
   updates hold an OS lock on `projects.json.lock` so sessions sharing one
@@ -651,7 +698,8 @@ The `cache/` directory is gitignored.
 `utils/project_config.py` exports a project's setup to one JSON file
 (`ProjectConfigBundle` in `models/schemas.py`) and applies it to a new or
 existing project. The bundle holds import sources, prep steps, one
-`ProjectPageBundle` per check page, the missing codes and the corrections.
+`ProjectPageBundle` per check page, the missing codes, the corrections and
+the Summary Report settings (`summary_report`).
 Credentials, file paths, survey data and [view state](#view-state) never
 travel.
 
@@ -690,6 +738,10 @@ travel.
 - **Missing codes.** Export reads `missing_codes_{project_id}`. Apply merges
   them into the target project's table by `label`: a bundled label replaces
   the local one, other local labels are kept.
+- **Summary Report.** Export includes the settings file only when the
+  project has one. Apply (`merge_summary_report`) keeps the project's own
+  enable toggle, title and description when it has any, else takes the
+  bundle's, and adds the bundle's included pages to its own.
 - **Versions.** Export sets `bundle_version` (`BUNDLE_VERSION`). A bundle
   without it predates check tables and missing codes; it still applies, and
   the import dialog warns that those aren't included

@@ -5,8 +5,10 @@ from pathlib import Path
 
 import streamlit as st
 
+from datasure.overview.settings import load_summary_report, summary_report_path
 from datasure.utils.cache_utils import read_only_reason
 from datasure.utils.config_utils import ConfigurationService
+from datasure.utils.names import name_id
 from datasure.utils.reviewer import render_reviewer_setting
 from datasure.utils.session_defaults import init_app_session_state
 
@@ -120,13 +122,29 @@ else:
         st.session_state.st_output_page1 = st.session_state.st_output_pages[
             0
         ]  # for demo
+
+        # Project Overview goes first under DQA Reports, only when the
+        # Summary Report is enabled with at least one existing page included.
+        _report_pages = list(st.session_state.st_output_pages)
+        _summary_report = load_summary_report(
+            summary_report_path(st.session_state.st_project_id)
+        )
+        if _summary_report.shows_overview([name_id(name) for name in page_names]):
+            _report_pages.insert(
+                0,
+                st.Page(
+                    page=str(_views_dir / "project_overview_view.py"),
+                    title="Project Overview",
+                    icon=":material/summarize:",
+                ),
+            )
         st.session_state.st_corr_page = corr_page
         st.session_state.st_replication_page = replication_page
 
         # --- NAVIGATION MENU WITH CHECK OUTPUTS AND CORRECTION PAGES--- #
         _pages = {
             "": [start_page, import_data_page, prep_data_page, config_checks_page],
-            "DQA Reports": st.session_state.st_output_pages,
+            "DQA Reports": _report_pages,
             "---": [corr_page, replication_page],
         }
     else:
