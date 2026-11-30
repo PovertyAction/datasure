@@ -216,6 +216,43 @@ class TestAddDialogDictionaryStep:
         assert dd.stored_mode(PROJECT, "hh") == dd.TEMPLATE
         assert dd.load_overlay(PROJECT, "hh").variables[0]["label"] == "Sex"
 
+    def test_the_uploaded_template_survives_going_back(self, csv_file):
+        at = _to_dictionary_step(csv_file)
+        _mode(at).set_value(dd.TEMPLATE).run()
+        _upload(at, CLEAN)
+        _click(at, "Back")
+        _click(at, "Next")
+
+        assert not _button(at, "Next: review").disabled
+        _click(at, "Next: review")
+        assert any("Template · template.xlsx" in m.value for m in at.get("markdown"))
+
+    def test_changing_the_source_starts_the_dictionary_step_again(self, csv_file):
+        at = _to_dictionary_step(csv_file)
+        _mode(at).set_value(dd.TEMPLATE).run()
+        _click(at, "Back")
+        _click(at, "Back")
+        at.get("radio")[0].set_value("SurveyCTO").run()
+        _click(at, "Next")
+
+        assert "dictionary" not in at.session_state["import_dataset_dialog"]
+
+
+class TestStoredTemplateBeforeFirstLoad:
+    def test_a_form_list_in_a_saved_template_is_not_undefined(self):
+        save_surveycto_dataset(
+            PROJECT,
+            FormConfig(alias="farm", form_id="farm", server="srv", username="a@b.org"),
+        )
+        template, _ = dd.read_template(
+            workbook([HEADER, ["crop", "Main crop", "", "crop"]])
+        )
+        save_dictionary_settings(PROJECT, "farm", dd.AUTO_TEMPLATE, template)
+
+        at = _open_dictionary("farm")
+        assert not at.get("error")
+        assert not _button(at, "Save").disabled
+
 
 # --- Rows --------------------------------------------------------------------
 

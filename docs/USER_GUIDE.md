@@ -329,11 +329,15 @@ Each dataset has one of these modes:
 | `label` | What the variable holds |
 | `type` | The type, as in SurveyCTO: `text`, `integer`, `decimal`, `select_one`, `date`... |
 | `choices` | The name of the variable's list in the Choices sheet |
-| `relevance` | When the variable is asked, in SurveyCTO syntax, such as `${consent} = 1`. Summary stats count only the rows where it holds |
+| `relevance` | When the variable is asked, in SurveyCTO syntax, such as `${consent} = 1`. Summary stats count only the rows where it holds, with the project's missing codes counted apart from the answers |
 | `pii` | `yes` or `no`. Overrides DataSure's rule-based PII flag |
 
 The **Choices** sheet (optional) has one row per code: `list_name`, `value`
 (the code stored in the data) and `label`.
+
+In a SurveyCTO dataset, `relevance` names questions, as the form does: write
+`${plot_size} > 0`, not `${plot_size_1} > 0`. A relevance can only name a
+question in the same repeat as the variable, or outside any repeat.
 
 **Auto + template rules.** The template is laid over the form's dictionary,
 cell by cell:
@@ -341,6 +345,9 @@ cell by cell:
 - A blank cell keeps DataSure's value, and a filled cell replaces it
 - A variable the template leaves out keeps DataSure's row
 - A list in the Choices sheet replaces DataSure's list of the same name
+- A `type`, `choices` or `relevance` you change on one column of a question
+  applies to all its columns, such as every repeat instance (`plot_size_1`,
+  `plot_size_2`) or every option of a select_multiple (`tools_1`, `tools_2`)
 - The Dictionary tab marks each value that came from your template in its
   **from_template** column. A cell you leave as DataSure filled it isn't
   marked, so uploading the pre-filled template unchanged gives the same
@@ -349,11 +356,15 @@ cell by cell:
 **What the check reports.** Errors block **Save**:
 
 - the Variables sheet, or its `variable` column, is missing
+- the template has no variables and no lists
 - a variable is listed twice
 - a variable uses a choice list that isn't defined (a list from the form
   counts as defined)
+- two columns of the same question are given different types, lists or
+  relevance
 - a code is repeated within a list
-- a list a numeric variable uses has a code that isn't a number
+- a list a numeric variable uses has a code that isn't a number (a
+  select_multiple's option columns hold 0 or 1, so they don't count)
 
 Warnings allow saving:
 
@@ -361,7 +372,9 @@ Warnings allow saving:
   a Template keeps it, without summary stats
 - a `type` DataSure doesn't know. It's kept as written
 - a `relevance` DataSure can't read, or that names a variable not in the
-  data. Summary stats count every row for that variable
+  data (for a SurveyCTO dataset, a question not in the form or in a repeat
+  that doesn't enclose the variable). Summary stats count every row for that
+  variable
 - a `pii` value other than yes or no. DataSure ignores it
 
 **New form versions.** The dictionary always uses the latest form version

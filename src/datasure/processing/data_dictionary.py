@@ -34,7 +34,11 @@ import polars as pl
 from openpyxl import Workbook, load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 
-from datasure.processing.form_dictionary import FormDictionary, build_form_dictionary
+from datasure.processing.form_dictionary import (
+    FormDictionary,
+    build_form_dictionary,
+    sentinels_from_missing_codes,
+)
 from datasure.surveycto.codebook import (
     add_sheet,
     choice_list_name,
@@ -130,7 +134,9 @@ class DataDictionary:
     ``form`` is the form's own build (Auto modes), which the workbook and
     skip-aware stats come from. ``data`` is the raw data it describes.
     ``issues`` are warnings about the stored template, such as variables no
-    longer in the data after a new form version.
+    longer in the data after a new form version. ``sentinels`` are the
+    project's missing codes, which a Template dictionary's stats count apart
+    (an Auto one's come with ``form``).
     """
 
     mode: str
@@ -139,6 +145,7 @@ class DataDictionary:
     form: FormDictionary | None = field(default=None, compare=False, repr=False)
     data: pl.DataFrame | None = field(default=None, compare=False, repr=False)
     issues: tuple = ()
+    sentinels: dict[int, str] = field(default_factory=dict, compare=False)
 
     def lists(self) -> dict[str, tuple[tuple[str, str], ...]]:
         """Return each choice list's options by name."""
@@ -436,17 +443,66 @@ def _known_columns(columns: Mapping | None, auto: DataDictionary | None) -> set 
     return known
 
 
-def _relevance_issue(relevance: str, known: set | None) -> str | None:
-    """Say why a relevance can't be read, or ``None`` when it can."""
+def _form_columns(auto: DataDictionary | None) -> dict[str, dict]:
+    """Return the form's entry for each column, empty without a form."""
+    if auto is None or auto.form is None:
+        return {}
+    return auto.form.dictionary["variables"]
+
+
+def _repeat_chains(form: FormDictionary) -> dict[str, list[str]]:
+    """Return each question's enclosing repeats, outermost first."""
+    repeats = {
+        q["repeat_group_name"] for q in form.questions if q["type"] == "repeat_count"
+    }
+    return {
+        q["variable_name"]: [g for g in q["group_path"] if g in repeats]
+        for q in form.questions
+    }
+
+
+def _names(refs) -> str:
+    return ", ".join(f"${{{n}}}" for n in sorted(refs))
+
+
+def _question_ref_issue(
+    refs: set[str], chains: dict[str, list[str]], question: str
+) -> str | None:
+    """Say why a question's relevance can't read ``refs``, as the stats would.
+
+    The stats read questions, not columns, and only those in the question's
+    own repeats or outside them.
+    """
+    unknown = refs - set(chains)
+    if unknown:
+        return f"{_names(unknown)} isn't a question in the form"
+    own = chains.get(question, [])
+    outside = {n for n in refs if chains[n] != own[: len(chains[n])]}
+    if outside:
+        return f"{_names(outside)} sits in a repeat that doesn't enclose `{question}`"
+    return None
+
+
+def _relevance_issue(
+    relevance: str,
+    known: set | None,
+    chains: dict[str, list[str]] | None = None,
+    question: str | None = None,
+) -> str | None:
+    """Say why a relevance can't be read, or ``None`` when it can.
+
+    With ``chains`` (a form's repeats) and the column's ``question``, the
+    names it reads must be the form's questions; otherwise, ``known`` columns.
+    """
     try:
         compile_expression(relevance)
     except UnsupportedExpression as e:
         return str(e)
-    if known is not None:
-        unknown = sorted(set(_REF.findall(relevance)) - known - {"."})
-        if unknown:
-            names = ", ".join(f"${{{n}}}" for n in unknown)
-            return f"{names} isn't in the data"
+    refs = set(_REF.findall(relevance)) - {"."}
+    if chains is not None and question:
+        return _question_ref_issue(refs, chains, question)
+    if known is not None and refs - known:
+        return f"{_names(refs - known)} isn't in the data"
     return None
 
 
@@ -464,6 +520,8 @@ def _variable_issues(
         else "so it has no summary stats"
     )
     known_types = KNOWN_TYPES | {v.type for v in (auto.variables if auto else ())}
+    columns_of_form = _form_columns(auto)
+    chains = _repeat_chains(auto.form) if columns_of_form else None
     first: dict[str, int] = {}
     issues = []
 
@@ -502,7 +560,10 @@ def _variable_issues(
                 row,
                 f"Type `{row['type']}` isn't one DataSure knows; it's kept as written.",
             )
-        reason = row["relevance"] and _relevance_issue(row["relevance"], known)
+        question = (columns_of_form.get(name) or {}).get("question")
+        reason = row["relevance"] and _relevance_issue(
+            row["relevance"], known, chains, question
+        )
         if reason:
             add(
                 WARNING,
@@ -518,11 +579,18 @@ def _variable_issues(
 def _numeric_list_users(
     template: Template, columns: Mapping | None, auto: DataDictionary | None
 ) -> dict[str, list[str]]:
-    """Return the numeric variables that use each list, template applied."""
+    """Return the numeric variables that use each list, template applied.
+
+    A select_multiple's binary columns hold 0 or 1 whatever its codes are, so
+    they don't count.
+    """
     rows = template.rows_by_variable()
     autos = {v.variable: v for v in (auto.variables if auto else ())}
+    binaries = {c for c, e in _form_columns(auto).items() if "choice_value" in e}
     users: dict[str, list[str]] = {}
     for name in [*autos, *(n for n in rows if n not in autos)]:
+        if name in binaries:
+            continue
         row, base = rows.get(name, {}), autos.get(name, Variable(name))
         list_name = row.get("choices") or base.choices
         dtype = (columns or {}).get(name)
@@ -574,6 +642,53 @@ def _choice_issues(
     return issues
 
 
+# Fields every column of a question shares: the stats count a question with
+# one relevance, list and type, whichever of its columns a template sets them on.
+_QUESTION_FIELDS = ("type", "choices", "relevance")
+
+
+def _question_overrides(
+    template: Template, auto: DataDictionary | None
+) -> tuple[dict[str, dict[str, str]], list[Issue]]:
+    """Return the template's question-wide values and the conflicts among them.
+
+    A value counts when it differs from its column's auto value, so a
+    pre-filled row left as it was doesn't conflict with a sibling's change.
+    The first column's value wins; each later column of the same question
+    that sets another value is an error.
+    """
+    columns = _form_columns(auto)
+    autos = {v.variable: v for v in (auto.variables if auto else ())}
+    overrides: dict[str, dict[str, str]] = {}
+    seen: dict[tuple[str, str], dict] = {}
+    issues = []
+    for row in template.rows_by_variable().values():
+        name = row["variable"]
+        question = (columns.get(name) or {}).get("question")
+        if not question or name not in autos:
+            continue
+        for field_name in _QUESTION_FIELDS:
+            value = row[field_name]
+            if not value or value == getattr(autos[name], field_name):
+                continue
+            first = seen.setdefault((question, field_name), row)
+            shared = overrides.setdefault(question, {})
+            if first is row:
+                shared[field_name] = value
+            elif shared[field_name] != value:
+                issues.append(
+                    Issue(
+                        ERROR,
+                        VARIABLES_SHEET,
+                        row["row"],
+                        f"`{name}` and `{first['variable']}` (row {first['row']}) "
+                        f"are columns of the question `{question}`, so they need "
+                        f"the same {field_name}.",
+                    )
+                )
+    return overrides, issues
+
+
 def _sorted(issues: list[Issue]) -> tuple[Issue, ...]:
     """Errors first, then by sheet and row."""
     return tuple(
@@ -593,22 +708,31 @@ def check_overlay(
 ) -> tuple[Issue, ...]:
     """Check a template against the data's columns and the auto dictionary.
 
-    Errors: duplicate variables, a choice list used but not defined (an auto
-    list counts as defined), a code repeated within a list, and non-numeric
-    codes in a list a numeric variable uses. Warnings: variables not in the
-    data or form, unknown types, relevance DataSure can't read, and pii
-    values other than yes or no. ``columns`` maps each data column to its
-    Polars type; without it or ``auto``, only the template itself is checked.
-    ``form_unknown`` says the dataset has a form whose lists aren't known yet
-    (a SurveyCTO dataset not loaded), so no list counts as undefined.
+    Errors: a template with no rows, duplicate variables, a choice list used
+    but not defined (an auto list counts as defined), columns of one form
+    question given different types, lists or relevance, a code repeated
+    within a list, and non-numeric codes in a list a numeric variable uses.
+    Warnings: variables not in the data or form, unknown types, relevance
+    DataSure can't read, and pii values other than yes or no. ``columns``
+    maps each data column to its Polars type; without it or ``auto``, only
+    the template itself is checked. ``form_unknown`` says the dataset has a
+    form whose lists aren't known yet (a SurveyCTO dataset not loaded), so
+    no list counts as undefined.
     """
     defined = (
         None
         if form_unknown
         else set(template.lists()) | set(auto.lists() if auto else {})
     )
+    empty = (
+        [Issue(ERROR, VARIABLES_SHEET, None, "The template has no variables or lists.")]
+        if not template.variables and not template.choices
+        else []
+    )
     return _sorted(
-        _variable_issues(template, columns, auto, defined)
+        empty
+        + _variable_issues(template, columns, auto, defined)
+        + _question_overrides(template, auto)[1]
         + _choice_issues(template, columns, auto)
     )
 
@@ -738,7 +862,9 @@ def apply_overlay(auto: DataDictionary, template: Template) -> DataDictionary:
     as from the template unless it equals the auto value. Variables the
     template leaves out keep their auto row; variables not in ``auto`` are
     left out. A template list replaces the auto list of the same name; new
-    lists are added after the auto ones.
+    lists are added after the auto ones. A type, list or relevance set on one
+    column of a form question applies to all its columns, as the stats count
+    the question (see :func:`_question_overrides`).
     """
     template_lists = template.lists()
     lists = [
@@ -756,16 +882,22 @@ def apply_overlay(auto: DataDictionary, template: Template) -> DataDictionary:
         if name not in auto_names
     ]
     rows = template.rows_by_variable()
+    columns = _form_columns(auto)
+    overrides, _ = _question_overrides(template, auto)
     variables = []
     for variable in auto.variables:
         row = rows.get(variable.variable)
-        if row is None:
+        question = (columns.get(variable.variable) or {}).get("question")
+        shared = overrides.get(question, {}) if question else {}
+        if row is None and not shared:
             variables.append(variable)
             continue
+        cells = {name: _cell(row or {}, name) for name in VARIABLE_FIELDS[1:]}
+        cells.update(shared)
         changed = {
-            name: _cell(row, name)
-            for name in VARIABLE_FIELDS[1:]
-            if _cell(row, name) and _cell(row, name) != getattr(variable, name)
+            name: value
+            for name, value in cells.items()
+            if value and value != getattr(variable, name)
         }
         variables.append(replace(variable, **changed, from_template=frozenset(changed)))
     return replace(
@@ -969,17 +1101,51 @@ def _eligible(relevance: str, values: dict[str, list], column: str, n_rows: int)
         return [True] * n_rows, False, f"{e}; counted over all rows"
 
 
+def _sentinel_codes(sentinels: dict[int, str]) -> dict:
+    """Return the missing codes as numbers and as text, as the form's stats do."""
+    return {
+        **{c: m for c, m in sentinels.items() if isinstance(c, int)},
+        **{str(c): m for c, m in sentinels.items()},
+    }
+
+
+def _counts(column: list, eligible: list[bool], codes: dict) -> dict:
+    """Count a column's eligible answers, missing codes, gaps and stray values."""
+    hits: dict = {}
+    answered = missing = outside = 0
+    for v, ok in zip(column, eligible, strict=True):
+        if v is None:
+            missing += ok
+        elif not ok:
+            outside += 1
+        elif (
+            isinstance(v, (int, float, str)) and not isinstance(v, bool) and v in codes
+        ):
+            hits[v] = hits.get(v, 0) + 1
+        else:
+            answered += 1
+    return {
+        "answered": answered,
+        "hits": hits,
+        "missing": missing,
+        "outside": outside,
+    }
+
+
 def _template_codebook(dictionary: DataDictionary) -> tuple[dict, list[dict]]:
     """Return a Template dictionary as the workbook's dictionary and stats.
 
     Stats count only the rows where the template's relevance holds, as for
-    a form; a column with no pii in the template is ``not_checked``.
+    a form, with the project's missing codes counted apart from the answers;
+    a column with no pii in the template is ``not_checked``.
     """
     data = dictionary.data if dictionary.data is not None else pl.DataFrame()
     values = {
         name: [_plain(v) for v in column]
         for name, column in data.to_dict(as_series=False).items()
     }
+    arrow_schema = data.to_arrow().schema
+    codes = _sentinel_codes(dictionary.sentinels)
     lists = dictionary.lists()
     n_rows = data.height
     variables, stats = {}, []
@@ -1007,7 +1173,7 @@ def _template_codebook(dictionary: DataDictionary) -> tuple[dict, list[dict]]:
             },
             "value_labels": _value_labels({}, options) or [],
             "parquet": {
-                "arrow_type": str(data.to_arrow().schema.field(variable.variable).type)
+                "arrow_type": str(arrow_schema.field(variable.variable).type)
                 if in_data
                 else ""
             },
@@ -1022,10 +1188,8 @@ def _template_codebook(dictionary: DataDictionary) -> tuple[dict, list[dict]]:
         eligible, evaluated, note = _eligible(
             variable.relevance, values, variable.variable, n_rows
         )
-        answered = sum(
-            v is not None and ok for v, ok in zip(column, eligible, strict=True)
-        )
-        missing = sum(v is None and ok for v, ok in zip(column, eligible, strict=True))
+        counts = _counts(column, eligible, codes)
+        labels = dict(options)
         row: dict = dict.fromkeys(STATS_COLUMNS, "")
         row.update(
             variable=variable.variable,
@@ -1037,10 +1201,15 @@ def _template_codebook(dictionary: DataDictionary) -> tuple[dict, list[dict]]:
             rows=n_rows,
             eligible=sum(eligible),
             skipped_by_logic=n_rows - sum(eligible),
-            answered=answered,
-            missing_when_eligible=missing,
-            answered_when_skipped=non_null - answered,
-            n_valid=answered,
+            answered=counts["answered"],
+            sentinel=sum(counts["hits"].values()),
+            sentinel_detail="; ".join(
+                f"{c} {labels.get(str(c), codes[c])}: {n}"
+                for c, n in sorted(counts["hits"].items(), key=str)
+            ),
+            missing_when_eligible=counts["missing"],
+            answered_when_skipped=counts["outside"],
+            n_valid=counts["answered"],
         )
         stats.append(row)
     return {"variables": variables}, stats
@@ -1112,15 +1281,16 @@ def dataset_dictionary(
     if not raw.columns:
         return None
     template = load_overlay(project_id, alias) if mode in TEMPLATE_MODES else None
+    if mode == TEMPLATE and template is None:
+        return None
+    if missing_codes is None:
+        missing_codes = load_missing_codes_from_db(project_id)
     if mode == TEMPLATE:
-        if template is None:
-            return None
         return replace(
             template_dictionary(template, raw),
             issues=check_overlay(template, raw.schema),
+            sentinels=sentinels_from_missing_codes(missing_codes),
         )
-    if missing_codes is None:
-        missing_codes = load_missing_codes_from_db(project_id)
     form = build_form_dictionary(project_id, alias, raw, missing_codes)
     if form is None:
         return None

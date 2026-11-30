@@ -170,12 +170,20 @@ preview's Dictionary tab and the replication package all go through it.
   name after a new version. `apply_overlay` merges per cell: a filled cell
   replaces the auto value and is marked unless it equals it, a template
   list replaces the auto list of that name, variables not in the form are
-  dropped. Template mode is the template itself. `issues` holds the stored
-  template's warnings (such as variables gone after a new form version).
+  dropped. A `type`, `choices` or `relevance` that differs from the auto
+  value on one column of a form question applies to all its columns (repeat
+  instances, select_multiple binaries), since the stats count the question.
+  Template mode is the template itself, with the project's missing codes as
+  `sentinels`. `issues` holds the stored template's warnings (such as
+  variables gone after a new form version).
 - **Checks.** `check_template(bytes, columns, auto)` returns a
   `CheckReport` of `Issue`s (level, sheet, row, message), errors first.
   Errors block saving; warnings don't. Without `columns` and `auto` (the add
-  dialog, before a load) only the template itself is checked.
+  dialog, before a load) only the template itself is checked;
+  `form_unknown` (a SurveyCTO dataset not loaded yet, for an upload or a
+  stored template) stops form lists counting as undefined. With a form,
+  relevance is checked against question names and repeat scope, as
+  `surveycto.stats` reads it; without one, against column names.
 - **Workbooks.** `template_workbook` writes the Variables, Choices and
   Instructions template; `prefilled_template` fills it from the current
   dictionary, or for an upload without one from its columns, inferred types
@@ -185,7 +193,8 @@ preview's Dictionary tab and the replication package all go through it.
   `stats_rows` with the template's relevance and lists (a column's
   relevance applies to its question, so it can't vary within a repeat), and
   for Template it builds the same structures, counting each column only
-  where its relevance holds on that row. A template `pii` gives
+  where its relevance holds on that row and setting missing codes apart from
+  the answers. A template `pii` gives
   `contains_pii` (yes) or `cleared_by_template` (no); an upload's column
   with no `pii` is `not_checked`.
 - **Stata labels.** `connectors/local.import_local_file` keeps a `.dta`

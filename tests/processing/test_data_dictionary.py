@@ -16,7 +16,11 @@ from polars_readstat import write_readstat
 from datasure.connectors.local import FileConfig, import_local_file
 from datasure.connectors.scto import FormConfig, SurveyCTOClient
 from datasure.processing import data_dictionary as dd
-from datasure.utils.duckdb_utils import database_path, duckdb_get_table
+from datasure.utils.duckdb_utils import (
+    add_missing_code,
+    database_path,
+    duckdb_get_table,
+)
 from datasure.utils.import_log import (
     remove_dataset,
     save_dictionary_settings,
@@ -180,6 +184,51 @@ class TestCheckErrors:
             )
         ]
 
+    def test_an_empty_template(self, auto):
+        report = self.check(auto, [HEADER], [CHOICES_HEADER])
+        assert _issues(report, "error") == [
+            ("Variables", None, "The template has no variables or lists.")
+        ]
+
+    def test_text_codes_on_a_select_multiples_binary_columns(self, auto):
+        # tools_1 holds 0 or 1, whatever the tools list's codes are.
+        report = self.check(
+            auto,
+            [HEADER, ["tools_1", "", "", "tools"]],
+            [CHOICES_HEADER, ["tools", "hoe", "Hoe"], ["tools", "plough", "Plough"]],
+        )
+        assert _issues(report, "error") == []
+
+    def test_columns_of_one_question_with_different_relevance(self, auto):
+        report = self.check(
+            auto,
+            [
+                HEADER,
+                ["plot_size_1", "", "", "", "${plots} > 1"],
+                ["plot_size_2", "", "", "", "${plots} > 2"],
+            ],
+        )
+        assert _issues(report, "error") == [
+            (
+                "Variables",
+                3,
+                "`plot_size_2` and `plot_size_1` (row 2) are columns of the "
+                "question `plot_size`, so they need the same relevance.",
+            )
+        ]
+
+    def test_an_unchanged_sibling_does_not_conflict(self, auto):
+        # A pre-filled row left as it was keeps the form's value.
+        report = self.check(
+            auto,
+            [
+                HEADER,
+                ["plot_size_1", "", "", "", "${plots} > 1"],
+                ["plot_size_2", "", "", "", "${plots} > 0"],
+            ],
+        )
+        assert _issues(report, "error") == []
+
     def test_every_issue_is_reported_at_once(self, auto):
         report = self.check(
             auto,
@@ -228,7 +277,11 @@ class TestCheckWarnings:
         ("relevance", "reason"),
         [
             ("${plots} >>> 0", "unsupported '>' in '${plots} >>> 0'"),
-            ("${nope} = 1", "${nope} isn't in the data"),
+            ("${nope} = 1", "${nope} isn't a question in the form"),
+            (
+                "${plot_size} > 0",
+                "${plot_size} sits in a repeat that doesn't enclose `owner`",
+            ),
         ],
     )
     def test_relevance_it_cannot_read(self, auto, relevance, reason):
@@ -238,6 +291,24 @@ class TestCheckWarnings:
                 2,
                 f"DataSure can't read this relevance ({reason}), so summary "
                 "stats count every row for `owner`.",
+            )
+        ]
+
+    def test_relevance_reads_questions_not_their_columns(self, auto):
+        # The stats read a repeat's question, not one instance's column.
+        assert (
+            self.warnings_for(auto, ["plot_size_2", "", "", "", "${plot_size} > 0"])
+            == []
+        )
+        assert self.warnings_for(
+            auto, ["plot_size_2", "", "", "", "${plot_size_1} > 0"]
+        ) == [
+            (
+                "Variables",
+                2,
+                "DataSure can't read this relevance (${plot_size_1} isn't a "
+                "question in the form), so summary stats count every row for "
+                "`plot_size_2`.",
             )
         ]
 
@@ -346,6 +417,17 @@ class TestAutoPlusTemplate:
         assert stats["plot_code"]["relevance"] == "${plots} > 0"
         assert stats["plot_code"]["eligible"] == 1
         assert stats["plot_code"]["skipped_by_logic"] == 1
+
+    def test_a_questions_relevance_applies_to_all_its_columns(self, farm):
+        _overlay(farm, [HEADER, ["plot_size_1", "", "", "", "${plots} > 5"]])
+        dictionary = dd.dataset_dictionary(PROJECT, farm)
+        sibling = _by_name(dictionary)["plot_size_2"]
+        assert sibling.relevance == "${plots} > 5"
+        assert sibling.from_template == {"relevance"}
+
+        data = dd.dictionary_workbook(dictionary)
+        assert _sheet(data, "Variables")["plot_size_2"]["relevance"] == "${plots} > 5"
+        assert _sheet(data, "Summary stats")["plot_size_2"]["eligible"] == 0
 
     def test_relevance_it_cannot_read_counts_every_row(self, farm):
         _overlay(farm, [HEADER, ["plot_code", "", "", "", "${plots} >>> 0"]])
@@ -501,6 +583,23 @@ class TestUploads:
         variables = _sheet(data, "Variables")
         assert variables["sex"]["value_labels"] == "1 = Male; 2 = Female"
         assert variables["age"]["pii_status"] == "not_checked"
+
+    def test_missing_codes_are_counted_apart_from_answers(self, tmp_path):
+        path = tmp_path / "ages.csv"
+        path.write_text("hhid,age\n1,34\n2,-99\n3,51\n")
+        save_local_dataset(PROJECT, FileConfig(alias="ages", filename=str(path)))
+        import_local_file(PROJECT, "ages", str(path))
+        add_missing_code(PROJECT, "Don't know", "-99")
+        _overlay("ages", [HEADER, ["age", "Age", "integer"]], mode=dd.TEMPLATE)
+
+        stats = _sheet(
+            dd.dictionary_workbook(dd.dataset_dictionary(PROJECT, "ages")),
+            "Summary stats",
+        )
+        assert stats["age"]["answered"] == 2
+        assert stats["age"]["n_valid"] == 2
+        assert stats["age"]["sentinel"] == 1
+        assert stats["age"]["sentinel_detail"] == "-99 Don't know: 1"
 
 
 @pytest.fixture

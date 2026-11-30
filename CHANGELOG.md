@@ -18,18 +18,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Choices: `list_name`, `value`, `label`); their rows are kept by alias in
   the new `dictionary_overlays` table in `logs.duckdb` and deleted with the
   dataset. `check_template` reports every error (missing `variable`
-  column, duplicate variables, undefined lists, repeated codes, non-numeric
-  codes on numeric variables) and warning (variables not in the data or
-  form, unknown types, unreadable relevance) with its sheet and row. Auto +
-  template merges per cell, a template list replaces the auto list of the
-  same name, and the overlay is reapplied by name after a new form version.
-  Template `relevance` feeds the skip-aware stats and template `pii`
-  overrides the rule-based flag (`contains_pii` / `cleared_by_template`).
+  column, an empty template, duplicate variables, undefined lists, columns
+  of one question given different types, lists or relevance, repeated
+  codes, non-numeric codes on numeric variables other than select_multiple
+  binaries) and warning (variables not in the data or form, unknown types,
+  unreadable relevance, checked against the form's question names and
+  repeats) with its sheet and row. Auto + template merges per cell, a
+  question-wide value set on one column applies to all its columns, a
+  template list replaces the auto list of the same name, and the overlay is
+  reapplied by name after a new form version. Template `relevance` feeds the
+  skip-aware stats, Template mode counts the project's missing codes apart
+  from answers, and template `pii` overrides the rule-based flag
+  (`contains_pii` / `cleared_by_template`).
   Rows show a dictionary badge (with **Add one** for None) and a
   **Dictionary** menu item opening a dialog with the mode, **Download
   pre-filled template**, the upload, the check report, a preview and Save
   (disabled on errors); the add dialog has a Dictionary step between
-  Connection and Review; the preview's Dictionary tab shows the dictionary
+  Connection and Review, which keeps an uploaded template when you go Back
+  and starts again when you change the source; the preview's Dictionary tab shows the dictionary
   with template values marked and **Download dictionary (.xlsx)**, built
   only while the tab is open. Local `.dta` imports keep their variable and
   value labels (`stata_labels` in `logs.duckdb`, from
