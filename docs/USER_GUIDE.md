@@ -912,11 +912,23 @@ the top of the section; only that page's details are computed. It shows:
   duplicated ID counts once. Missing Values is left out, and a caption says
   so. Issues on records no group shows, such as a record that is no longer
   in the survey, count only in **All submissions**, and the caption says
-  how many there are. Until group targets are available, breakdowns show counts and shares
-  only.
+  how many there are.
+- **Group targets**, when the page's progress target comes from a tracking
+  file or master list and the breakdown column is one of its unit or parent
+  columns: the table adds **Target** and **% of target** for each group.
+  Targets are the ones the Progress page's **By unit** table shows: a
+  tracking file's targets summed per unit or parent, or a master list's
+  respondents counted. **% of target** counts completed IDs (unique IDs when
+  no completion condition is set), as on the Progress page. A group the
+  tracking dataset has no target for shows "—". For any other column, or a
+  page without a tracking dataset, the table shows submissions and share
+  only, with a caption saying why. Group targets are never entered on
+  Project Overview: change them in the tracking dataset or the Progress
+  settings.
 
 To protect respondent privacy, a group with fewer submissions than the
-suppression threshold shows "<5" (for a threshold of 5) in every column.
+suppression threshold shows "<5" (for a threshold of 5) in every column,
+its target included.
 When exactly one group is hidden this way, the next smallest group shows
 "hidden", so the first can't be worked out from the total. A notice says
 when values are hidden. The **All submissions** row at the bottom is never
