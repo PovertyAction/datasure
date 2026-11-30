@@ -23,6 +23,7 @@ from datasure.checks.health_deltas import comparison_window
 from datasure.checks.health_period import ComparisonPeriod
 from datasure.checks.page_loading import load_check_data, load_page_config
 from datasure.checks.progress import resolve_progress
+from datasure.checks.progress_tracking import UnitRow
 from datasure.overview.breakdowns import (
     NO_VALUE,
     Hidden,
@@ -904,3 +905,188 @@ class TestPageBreakdown:
 
     def test_an_identifier_column_is_refused(self, districts):
         assert page_breakdown(PROJECT_ID, HOUSEHOLD_REF, "hhid", 5) is None
+
+
+# Districts as tracked units, synthetic: A and B in region R1, C and D in R2.
+DISTRICT_TARGETS = pl.DataFrame(
+    {
+        "district_code": ["A", "B", "C", "D"],
+        "region": ["R1", "R1", "R2", "R2"],
+        "target": [8, 4, 3, 5],
+    }
+)
+TRACKING_FILE_SETTINGS = {
+    "tracking_target": "target",
+    "tracking_unit": "district_code",
+    "survey_unit": "district",
+    "tracking_parents": ["region"],
+}
+# A master list: h1-h4 expected in A, h5 and h6 in B, h7 and h8 in C.
+MASTER_LIST = pl.DataFrame(
+    {
+        "resp": [f"h{i}" for i in range(1, 9)],
+        "district": ["A", "A", "A", "A", "B", "B", "C", "C"],
+    }
+)
+
+
+def _track(tmp_path, tracking: pl.DataFrame, settings: dict) -> None:
+    """Give the districts page a tracking dataset and its progress settings."""
+    _save_pages(
+        _page(
+            "Household",
+            "household",
+            enumerator="enum",
+            team="team",
+            tracking_data_name="tracking",
+        )
+    )
+    duckdb_save_table(PROJECT_ID, tracking, "tracking", "raw")
+    _save_page_settings(tmp_path, "household", {"progress": settings})
+
+
+def _by_unit(level: str) -> dict[str, UnitRow]:
+    """The Progress check's By unit rows at one level, by unit."""
+    config = load_page_config(PROJECT_ID, 1)
+    data = load_check_data(PROJECT_ID, config)
+    ctx = CheckContext(PROJECT_ID, config, data, get_df_columns(data.page_data))
+    (rows,) = [
+        lv.rows for lv in resolve_progress(ctx).unit_levels if lv.column == level
+    ]
+    return {row.unit: row for row in rows}
+
+
+def _unit_targets(level: str) -> dict[str, int | None]:
+    """The targets the Progress check's By unit gives at one level."""
+    return {unit: row.target for unit, row in _by_unit(level).items()}
+
+
+class TestBreakdownTargets:
+    def test_a_tracking_files_unit_column_gives_unit_targets(
+        self, districts, cache_dir
+    ):
+        _track(cache_dir, DISTRICT_TARGETS, TRACKING_FILE_SETTINGS)
+
+        breakdown = page_breakdown(PROJECT_ID, HOUSEHOLD_REF, "district", threshold=2)
+
+        groups = {group.label: group for group in breakdown.groups}
+        assert breakdown.no_targets is None
+        # A has h1-h4 of 8; B has h5 of 4.
+        assert (groups["A"].target, groups["A"].percent) == (8, pytest.approx(50))
+        assert (groups["B"].target, groups["B"].percent) == (4, pytest.approx(25))
+        by_unit = _unit_targets("district_code")
+        assert (groups["A"].target, groups["B"].target) == (by_unit["A"], by_unit["B"])
+        # C has one submission, below the threshold of 2.
+        assert (groups["C"].target, groups["C"].percent) == (None, None)
+        assert groups["C"].cells(with_targets=True) == ("<2",) * 5
+        assert groups[NO_VALUE].target is None
+        # The page total: A, B and C's completed IDs of the file's 20.
+        assert (breakdown.target, breakdown.achieved) == (20, 6)
+
+    def test_a_tracking_files_parent_column_sums_its_units_targets(
+        self, districts, cache_dir
+    ):
+        survey = DISTRICTS.with_columns(pl.Series("region", ["R1"] * 7 + [None, "R2"]))
+        duckdb_save_table(PROJECT_ID, survey, "household", "raw")
+        _track(cache_dir, DISTRICT_TARGETS, TRACKING_FILE_SETTINGS)
+
+        breakdown = page_breakdown(PROJECT_ID, HOUSEHOLD_REF, "region", threshold=2)
+
+        groups = {group.label: group for group in breakdown.groups}
+        # R1 is A and B: 12, with 5 completed IDs.
+        assert groups["R1"].target == 12 == _unit_targets("region")["R1"]
+        assert groups["R1"].percent == pytest.approx(5 / 12 * 100)
+
+    def test_a_master_lists_unit_column_counts_its_respondents(
+        self, districts, cache_dir
+    ):
+        _track(
+            cache_dir,
+            MASTER_LIST,
+            {"tracking_id": "resp", "tracking_unit": "district"},
+        )
+
+        breakdown = page_breakdown(PROJECT_ID, HOUSEHOLD_REF, "district", threshold=2)
+
+        groups = {group.label: group for group in breakdown.groups}
+        assert breakdown.no_targets is None
+        assert (groups["A"].target, groups["A"].percent) == (4, pytest.approx(100))
+        # h5 and h6, both completed: h6 has no district in the survey, but the
+        # master list places it in B, as By unit does.
+        assert (groups["B"].target, groups["B"].percent) == (2, pytest.approx(100))
+        assert (groups["A"].target, groups["B"].target) == (
+            _unit_targets("district")["A"],
+            _unit_targets("district")["B"],
+        )
+
+    def test_completions_count_where_the_progress_check_places_them(
+        self, districts, cache_dir
+    ):
+        # k1 (h1) says R2, but the tracking file puts its district A in R1.
+        survey = DISTRICTS.with_columns(
+            pl.Series("region", ["R2"] + ["R1"] * 6 + [None, "R2"])
+        )
+        duckdb_save_table(PROJECT_ID, survey, "household", "raw")
+        _track(cache_dir, DISTRICT_TARGETS, TRACKING_FILE_SETTINGS)
+
+        breakdown = page_breakdown(PROJECT_ID, HOUSEHOLD_REF, "region", threshold=1)
+
+        groups = {group.label: group for group in breakdown.groups}
+        by_region = _by_unit("region")
+        # R1 is A and B: h1-h5 of 12, though the survey puts h1 in R2.
+        assert groups["R1"].percent == pytest.approx(5 / 12 * 100)
+        assert groups["R1"].percent == pytest.approx(by_region["R1"].percentage)
+        assert groups["R2"].percent == pytest.approx(by_region["R2"].percentage)
+
+    def test_a_master_list_places_completions_by_its_own_units(
+        self, districts, cache_dir
+    ):
+        # The survey says h5 is in A; the master list expects it in B.
+        survey = DISTRICTS.with_columns(pl.Series("district", ["A"] * 7 + [None, "C"]))
+        duckdb_save_table(PROJECT_ID, survey, "household", "raw")
+        _track(
+            cache_dir,
+            MASTER_LIST,
+            {"tracking_id": "resp", "tracking_unit": "district"},
+        )
+
+        breakdown = page_breakdown(PROJECT_ID, HOUSEHOLD_REF, "district", threshold=1)
+
+        groups = {group.label: group for group in breakdown.groups}
+        by_unit = _by_unit("district")
+        # A's own h1-h4, all completed; h5's completion counts in B.
+        assert groups["A"].percent == pytest.approx(100)
+        assert groups["A"].percent == pytest.approx(by_unit["A"].percentage)
+        assert groups["C"].percent == pytest.approx(by_unit["C"].percentage)
+
+    def test_a_column_that_is_no_unit_or_parent_has_no_targets(
+        self, districts, cache_dir
+    ):
+        survey = DISTRICTS.with_columns(
+            pl.Series("arm", ["T", "T", "T", "T", "C", "C", "C", "C", "C"])
+        )
+        duckdb_save_table(PROJECT_ID, survey, "household", "raw")
+        _track(cache_dir, DISTRICT_TARGETS, TRACKING_FILE_SETTINGS)
+
+        breakdown = page_breakdown(PROJECT_ID, HOUSEHOLD_REF, "arm", threshold=2)
+
+        assert breakdown.no_targets == "no match"
+        assert breakdown.target is None
+        assert all(group.target is None for group in breakdown.groups)
+
+    def test_a_page_without_a_tracking_dataset_has_no_targets(self, districts):
+        breakdown = page_breakdown(PROJECT_ID, HOUSEHOLD_REF, "district", threshold=2)
+
+        assert breakdown.no_targets == "no tracking dataset"
+        assert all(group.target is None for group in breakdown.groups)
+
+    def test_an_unusable_tracking_dataset_gives_no_targets(self, districts, cache_dir):
+        _track(
+            cache_dir,
+            DISTRICT_TARGETS,
+            {**TRACKING_FILE_SETTINGS, "survey_unit": "gone"},
+        )
+
+        breakdown = page_breakdown(PROJECT_ID, HOUSEHOLD_REF, "district", threshold=2)
+
+        assert breakdown.no_targets == "tracking dataset unusable"
