@@ -5,6 +5,7 @@ or enumerator IDs, GPS points, free text, column names or reviewer names.
 The figures come from `overview.builder`; this page only draws them.
 """
 
+import logging
 import sys
 from collections.abc import Sequence
 from datetime import date
@@ -16,7 +17,9 @@ import streamlit as st
 from datasure.checks.health import saved_comparison_period
 from datasure.checks.progress import LINE_COLOR, TARGET_COLOR
 from datasure.overview.activity import ActionCounts, Effort, WeeklyCount
+from datasure.overview.breakdowns import Breakdown, Hidden, page_breakdown
 from datasure.overview.builder import (
+    PAGE_ERROR,
     Activity,
     Comparison,
     Issues,
@@ -34,15 +37,22 @@ from datasure.overview.details import (
     PageDetails,
     safe_page_details,
 )
-from datasure.overview.settings import load_summary_report, summary_report_path
+from datasure.overview.settings import (
+    SummaryReportSettings,
+    load_summary_report,
+    summary_report_path,
+)
 from datasure.utils.cache_utils import get_cache_path
 from datasure.utils.config_utils import ConfigurationService
 from datasure.utils.names import name_id
 from datasure.utils.nav_ui import PROJECT_VIEW_FILE
 from datasure.utils.ui_utils import metric_row, page_header, section_header
 
+logger = logging.getLogger(__name__)
+
 TITLE = "Project Overview"
 DETAILS_KEY = "project_overview_details_page"
+BREAKDOWN_KEY = "project_overview_breakdown"
 NO_DATA = "No data loaded yet"
 NO_NUMBER = "—"
 
@@ -237,7 +247,7 @@ def main() -> None:
     _render_weekly(activity)
 
     section_header("Survey details", icon=":material/insights:")
-    _survey_details(project_id, pages, comparison)
+    _survey_details(project_id, pages, comparison, settings)
 
 
 def _render_effort(effort: Effort, since: str) -> None:
@@ -324,7 +334,10 @@ def _render_weekly(activity: Activity) -> None:
 
 @st.fragment
 def _survey_details(
-    project_id: str, pages: Sequence[PageRef], comparison: Comparison
+    project_id: str,
+    pages: Sequence[PageRef],
+    comparison: Comparison,
+    settings: SummaryReportSettings,
 ) -> None:
     """Pick one included page and draw its details; only that page is computed."""
     by_name = {page.page_name: page for page in pages}
@@ -338,9 +351,19 @@ def _survey_details(
     if chosen is None:
         st.caption("Pick a survey to see its details.")
         return
+    page = by_name[chosen]
     with st.spinner("Computing the survey's details..."):
-        details = safe_page_details(project_id, by_name[chosen], comparison)
+        details = safe_page_details(
+            project_id,
+            page,
+            comparison,
+            settings.breakdown_columns(page.page_name_id),
+        )
     _render_details(details)
+    if details.breakdown_columns:
+        _breakdown_section(
+            project_id, page, details.breakdown_columns, settings.suppression_threshold
+        )
 
 
 def _render_details(details: PageDetails) -> None:
@@ -364,6 +387,95 @@ def _render_details(details: PageDetails) -> None:
         return
     _render_corrections_by_check(details.corrections_by_check)
     _render_actions(details.actions)
+
+
+@st.fragment
+def _breakdown_section(
+    project_id: str, page: PageRef, columns: Sequence[str], threshold: int
+) -> None:
+    """Break the page down by one of its columns, chosen with a selector.
+
+    A fragment, so choosing another column computes only the breakdown.
+    """
+    st.markdown("**Breakdown**")
+    column = st.selectbox(
+        "Break down by",
+        options=list(columns),
+        key=f"{BREAKDOWN_KEY}__{page.page_name_id}",
+    )
+    try:
+        with st.spinner("Computing the breakdown..."):
+            breakdown = page_breakdown(project_id, page, column, threshold)
+    # UI boundary: the error is shown in place of the breakdown (deferred
+    # display, see CONTRIBUTING "Error Handling Conventions"); the details
+    # are only logged, since the page is shown outside the field team.
+    except Exception:
+        logger.exception("Could not break page %r down", page.page_name)
+        st.error(PAGE_ERROR, icon=":material/error:")
+        return
+    if breakdown is None:
+        st.caption("This column can't be broken down now.")
+        return
+    _render_breakdown(breakdown)
+
+
+def _breakdown_frame(breakdown: Breakdown) -> pl.DataFrame:
+    """The breakdown table: each group's cells, then the page total."""
+    rows = [(group.label, *group.cells()) for group in breakdown.groups]
+    issues = NO_NUMBER if breakdown.issues is None else f"{breakdown.issues:,}"
+    rows.append(("All submissions", f"{breakdown.submissions:,}", "100.0%", issues))
+    return pl.DataFrame(
+        rows,
+        schema=["Group", "Submissions", "Share", "Open issues"],
+        orient="row",
+    )
+
+
+def _render_breakdown(breakdown: Breakdown) -> None:
+    if breakdown.suppressed:
+        st.info(
+            "Some values are hidden to protect respondent privacy. Groups with "
+            f"fewer than {breakdown.threshold} submissions show "
+            f'"<{breakdown.threshold}", and when only one group is hidden, '
+            'the next smallest shows "hidden".',
+            icon=":material/lock:",
+        )
+    st.dataframe(_breakdown_frame(breakdown), hide_index=True, width="stretch")
+    shown = [g for g in breakdown.groups if g.hidden is Hidden.NONE]
+    if shown:
+        st.bar_chart(
+            pl.DataFrame(
+                {
+                    "Group": [g.label for g in shown],
+                    "Submissions": [g.count for g in shown],
+                }
+            ),
+            x="Group",
+            y="Submissions",
+            horizontal=True,
+            sort=False,
+            x_label="",
+            y_label="",
+        )
+    st.caption(_breakdown_caption(breakdown))
+
+
+def _breakdown_caption(breakdown: Breakdown) -> str:
+    """Say which issues are counted by group; Missing Values never is."""
+    if not breakdown.counted:
+        caption = "No check that counts issues by group is set up on this page."
+    else:
+        caption = (
+            f"Open issues are those {', '.join(breakdown.counted)} found in "
+            "each group's rows; a record with a duplicated ID counts once."
+        )
+    caption += " Missing Values is left out."
+    if breakdown.unavailable:
+        caption += (
+            f" Left out: {', '.join(breakdown.unavailable)}, whose issues "
+            "could not be counted."
+        )
+    return caption
 
 
 def _render_detail_progress(details: PageDetails) -> None:

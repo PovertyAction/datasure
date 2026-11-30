@@ -152,6 +152,39 @@ def _get_gps_column_settings(project_id: str, page_name_id: str) -> pl.DataFrame
     )
 
 
+# The fields SurveyCTO splits a geopoint column into, as "<column>-Latitude".
+_GEOPOINT_PARTS = ("Latitude", "Longitude", "Altitude", "Accuracy")
+_GPS_SETTING_COLUMNS = (
+    "gps_column",
+    "latitude_column",
+    "longitude_column",
+    "altitude_column",
+    "accuracy_column",
+)
+
+
+def gps_setting_columns(project_id: str, page_name_id: str) -> set[str]:
+    """Return every column the page's GPS configurations name.
+
+    A single GPS column also brings the parts SurveyCTO splits it into,
+    such as ``gps-Latitude``.
+
+    Parameters
+    ----------
+    project_id : str
+        Project identifier.
+    page_name_id : str
+        Page name identifier.
+    """
+    columns: set[str] = set()
+    for row in _get_gps_column_settings(project_id, page_name_id).to_dicts():
+        named = {row.get(field) for field in _GPS_SETTING_COLUMNS} - {None, ""}
+        columns |= named
+        if gps := row.get("gps_column"):
+            columns |= {f"{gps}-{part}" for part in _GEOPOINT_PARTS}
+    return columns
+
+
 def has_usable_gps_config(gps_config: pl.DataFrame, columns: list[str]) -> bool:
     """Return whether a saved GPS column configuration fits the data.
 
