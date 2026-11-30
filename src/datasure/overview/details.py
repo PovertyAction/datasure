@@ -27,7 +27,6 @@ from datasure.overview.activity import (
     ActionCounts,
     PageLogs,
     action_counts,
-    corrections_by_check,
     page_logs,
 )
 from datasure.overview.breakdowns import allowed_columns
@@ -144,8 +143,6 @@ class PageDetails:
         cumulative chart; empty without a Progress date column.
     target_path : tuple[tuple[date, float], ...]
         The cumulative target line; empty without a target.
-    corrections_by_check : tuple[tuple[str, int], ...]
-        Correction-log entries by the page that logged them, most first.
     checks : tuple[CheckRow, ...]
         The configured checks that count issues, in Summary's order.
     backcheck : BackcheckDetails | None
@@ -169,7 +166,6 @@ class PageDetails:
     progress: Progress | None = None
     cumulative: tuple[tuple[date, int], ...] = ()
     target_path: tuple[tuple[date, float], ...] = ()
-    corrections_by_check: tuple[tuple[str, int], ...] = ()
     checks: tuple[CheckRow, ...] = ()
     backcheck: BackcheckDetails | None = None
     actions: ActionCounts = field(default_factory=ActionCounts)
@@ -300,13 +296,11 @@ def page_details(
         `safe_page_details`.
     """
     logs = _safe_page_logs(project_id, page)
-    by_check = () if logs is None else corrections_by_check(logs)
     actions = ActionCounts() if logs is None else action_counts(logs)
     loaded = load_page(project_id, page, comparison)
     if loaded is None:
         return PageDetails(
             page,
-            corrections_by_check=by_check,
             actions=actions,
             logs_unavailable=logs is None,
         )
@@ -323,7 +317,6 @@ def page_details(
         ),
         backcheck=_backcheck(loaded),
         since=since,
-        corrections_by_check=by_check,
         actions=actions,
         logs_unavailable=logs is None,
         breakdown_columns=allowed_columns(loaded.ctx, breakdowns),

@@ -33,12 +33,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `overview/activity.py`, `overview/details.py`): a Review effort row
   (corrections logged, backcheck attributions, distinct reviewers as a count
   only, days with correction-log activity), each with its change since
-  `Comparison.start`; weekly charts stacked by page of interviews (by first
+  `Comparison.start`; weekly Plotly charts stacked by page, IPA orange first
+  and the count axis from 0, of interviews (by first
   completion date, `progress.resolve_progress_series`) and corrections (by
   log date); and a Survey details section whose `st.segmented_control`
   computes only the picked page (`page_details`): progress with its basis
   and a note when it counts unique IDs, a cumulative chart against the
-  target, corrections by logging page, a checks table of configured checks
+  target in orange, a checks table of configured checks
   that count issues (still open, resolved, flagged, change; no status),
   backcheck metrics when Backchecks is ready (error rate and change via
   `backchecks_rate_change`, coverage via `backchecks_coverage`, backchecks
@@ -48,7 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   charted.
 - **Project Overview breakdowns** (#434, `overview/breakdowns.py`): Survey
   details gains a "Break down by" selector, in its own `st.fragment`, over
-  the page's saved breakdown columns, one at a time. A table and chart show
+  the page's saved breakdown columns, one at a time. A table shows
   the 15 largest groups by submissions with the rest folded into "Other",
   each with its share and open issues (Duplicates, Outliers & Constraints
   and GPS Checks, counted per group with `catalogue.enumerator_other_checks`
@@ -63,7 +64,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   leaves out the identifier columns mapped in the page config and the
   page's GPS columns (`gpschecks.compute.gps_setting_columns`) and warns
   above 50 distinct values. Both travel in the config bundle; apply keeps
-  the higher threshold and adds breakdowns for pages without any. No group targets yet (count and share only).
+  the higher threshold and adds breakdowns for pages without any.
+- **Project Overview group targets** (#435, `progress.resolve_group_targets`,
+  `overview/breakdowns.py`): when a page's target comes from a tracking file
+  or master list and the breakdown column is one of its unit or parent
+  columns, the breakdown table adds Target and % of target (completed IDs,
+  as the Progress check counts them). Targets are the Progress check's own,
+  from its `TrackingReference`: summed per unit or parent for a tracking
+  file, rows counted for a master list; "Other" counts each unit once, and
+  values naming one unit (such as "01" and "1" with leading zeros ignored)
+  share a row. Hidden rows hide their targets too, and when the one
+  suppressed group has a target, the group hidden with it has one too, so
+  its completed IDs can't be worked out from the page's; the page total is
+  never suppressed.
+  Other columns, pages without a tracking dataset and unusable tracking
+  datasets show count and share only, with a caption saying why.
 - **Summary Report settings** (#432): a Summary Report section on Configure
   Checks (`config_view._render_summary_report`) showing whether Project
   Overview is on and which pages it includes, with a Set up / Edit button
