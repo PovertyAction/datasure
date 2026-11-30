@@ -2473,21 +2473,89 @@ def resolve_progress(ctx: CheckContext) -> ProgressResolution:
     ctx : CheckContext
         The check page's configuration and data.
     """
+    loaded = _load_progress(ctx)
+    tagged, reference = loaded.tagged, loaded.reference
+    levels = [] if tagged is None else unit_levels(tagged, reference)
+    return ProgressResolution(
+        mode=detect_mode(ctx.data.tracking_data_with_rows is not None, loaded.settings),
+        target=loaded.counts.target,
+        achieved=loaded.counts.completed,
+        basis="completed interviews" if loaded.settings.has_condition else "unique IDs",
+        unit_levels=levels,
+    )
+
+
+@dataclass(frozen=True)
+class _LoadedProgress:
+    settings: ProgressSettings
+    rows: pl.DataFrame
+    reference: TrackingReference | None
+    tagged: pl.DataFrame | None
+    counts: ProgressCounts
+
+
+def _load_progress(ctx: CheckContext) -> _LoadedProgress:
+    """Read a page's progress settings and count its rows, as the check does."""
     data = ctx.data.page_data
-    tracking = ctx.data.tracking_data_with_rows
     settings = load_default_settings(
         ctx.config.setting_file, ProgressSettings(**progress_config(ctx))
     )
-    rows, reference = _rows_and_reference(data, settings, tracking)
+    rows, reference = _rows_and_reference(
+        data, settings, ctx.data.tracking_data_with_rows
+    )
     tagged = _tagged_rows(rows, data, settings, reference)
     counts = _counts(rows, _target(settings, reference), tagged)
-    levels = [] if tagged is None else unit_levels(tagged, reference)
-    return ProgressResolution(
-        mode=detect_mode(tracking is not None, settings),
-        target=counts.target,
-        achieved=counts.completed,
-        basis="completed interviews" if settings.has_condition else "unique IDs",
-        unit_levels=levels,
+    return _LoadedProgress(settings, rows, reference, tagged, counts)
+
+
+class ProgressSeries(BaseModel):
+    """Progress over time as other pages read it, through `resolve_progress_series`."""
+
+    completions: list[date] = Field(
+        default_factory=list,
+        description="The date each counted ID was first completed, up to today",
+    )
+    series: list[SeriesPoint] = Field(
+        default_factory=list,
+        description="Completions per period up to today; empty without dates",
+    )
+    target_path: list[tuple[date, float]] = Field(
+        default_factory=list,
+        description="The cumulative target line; empty without a target",
+    )
+
+
+def resolve_progress_series(
+    ctx: CheckContext, as_of: date, period: Period = "Day"
+) -> ProgressSeries:
+    """Return the completions over time, as the Progress check's chart has them.
+
+    The same first completions, series and target line `compute_progress`
+    gives, without the follow-up figures. Empty when the progress settings
+    have no date column.
+
+    Parameters
+    ----------
+    ctx : CheckContext
+        The check page's configuration and data.
+    as_of : date
+        Today: completions dated after it are left out.
+    period : {"Day", "Week", "Month"}
+        The period of the series.
+    """
+    loaded = _load_progress(ctx)
+    if not loaded.settings.survey_date:
+        return ProgressSeries()
+    firsts = _first_completions(
+        _counted_rows(loaded.rows, loaded.counts.target, loaded.tagged)
+    ).filter(pl.col("date") <= as_of)
+    series = _series(loaded.rows, firsts, as_of, period)
+    return ProgressSeries(
+        completions=firsts["date"].sort().to_list(),
+        series=series,
+        target_path=_target_path(
+            series, loaded.counts.target, loaded.settings.field_end_date
+        ),
     )
 
 
