@@ -149,7 +149,9 @@ When you import a configuration file:
   as one in the project replaces it; the project's other codes are kept.
 - The Summary Report settings apply when the project has none of its own.
   If it already has a title, description or Project Overview turned on, it
-  keeps them, and the file's included pages are added to its own.
+  keeps them and its suppression threshold, and the file's included pages
+  are added to its own. The file's breakdown columns are used for pages
+  that have none.
 - A configuration file exported by an older version of DataSure has no check
   tables or missing codes. It still imports, with a warning, and you set
   those up again by hand.
@@ -789,6 +791,15 @@ Overview** once it has been saved) to open the setup dialog, where you can:
   the top.
 - Choose the pages to include, with one toggle per check page. A new page
   starts left out.
+- For each included page, choose up to three columns to **Break down by**,
+  such as district or treatment arm. Identifier columns (the Survey KEY and
+  ID, enumerator, team, backchecker and backchecker team columns) and the
+  page's GPS columns are never offered. A warning appears when a chosen
+  column has more than 50 distinct values, since it may be free text or
+  close to an identifier.
+- Set the **Suppression threshold** (5 by default): breakdown groups with
+  fewer submissions than this are hidden. Raise it if an ethics board or
+  data agreement asks for a stricter rule.
 
 The dialog opens with what you saved last, so you can change any of it.
 Click **Save** to save, or **Cancel** to close without saving. Project
@@ -878,6 +889,23 @@ the top of the section; only that page's details are computed. It shows:
   from
 - **Effort by action**: values corrected, flags accepted, values removed,
   rows removed and backcheck attributions
+- **Breakdown**, when breakdown columns are chosen for the page: pick one
+  column with **Break down by** to see a table and chart of its 15 largest
+  groups by submissions, with the rest folded into **Other**. Each group
+  shows its submissions, its share of all submissions and its open issues.
+  Open issues by group are the duplicates, outliers and constraint
+  violations and GPS outliers found in the group's records; a record with a
+  duplicated ID counts once. Missing Values is left out, and a caption says
+  so. Until group targets are available, breakdowns show counts and shares
+  only.
+
+To protect respondent privacy, a group with fewer submissions than the
+suppression threshold shows "<5" (for a threshold of 5) in every column.
+When exactly one group is hidden this way, the next smallest group shows
+"hidden", so the first can't be worked out from the total. A notice says
+when values are hidden. The **All submissions** row at the bottom is never
+hidden. Breakdowns appear only in Survey details, one column at a time,
+never in the totals across all surveys.
 
 #### Finding a Check
 
