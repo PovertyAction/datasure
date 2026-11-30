@@ -405,8 +405,9 @@ class ProjectConfigBundle(BaseModel):
 
     Bundles the layers that make up "how this project is configured": import
     sources, prep steps, HFC (check) configurations with their check tables,
-    missing codes, and corrections. Never contains credentials,
-    machine-specific file paths, or survey data.
+    missing codes, corrections, and the Summary Report settings
+    (``summary_report``, empty when the project has none saved). Never
+    contains credentials, machine-specific file paths, or survey data.
 
     ``bundle_version`` is absent from bundles exported before check tables
     and missing codes were included, so those can be detected and flagged.
@@ -421,6 +422,7 @@ class ProjectConfigBundle(BaseModel):
     pages: list[ProjectPageBundle] = Field(default_factory=list)
     missing_codes: list[dict] = Field(default_factory=list)
     corrections: dict[str, list[dict]] = Field(default_factory=dict)
+    summary_report: dict = Field(default_factory=dict)
 
 
 class ColumnByType(BaseModel):

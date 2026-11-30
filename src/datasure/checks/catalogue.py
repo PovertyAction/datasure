@@ -10,7 +10,7 @@ to appear.
 """
 
 import logging
-from collections.abc import Callable, Hashable
+from collections.abc import Callable, Hashable, Iterable
 from dataclasses import dataclass
 from datetime import date
 from functools import partial
@@ -53,6 +53,7 @@ from datasure.checks.gpschecks.report_ui import (
 from datasure.checks.headline import CheckHeadline, EnumeratorScope
 from datasure.checks.health import (
     Delta,
+    HealthRow,
     cached_on_page,
     health_rows,
     render_comparison_period,
@@ -62,7 +63,7 @@ from datasure.checks.health import (
     status_only_headline,
 )
 from datasure.checks.health_deltas import comparison_window, latest_submission
-from datasure.checks.health_period import DEFAULT_PERIOD, since_label
+from datasure.checks.health_period import DEFAULT_PERIOD, DeltaWindow, since_label
 from datasure.checks.missing import missing_headline, missing_report
 from datasure.checks.outliers.report_ui import (
     outliers_headline,
@@ -222,9 +223,35 @@ def summary_check_health(ctx: CheckContext) -> None:
         window = comparison_window(ctx, period, today, week_start)
         since = since_label(period, today, week_start)
     render_period_caption(since, latest_submission(ctx, window))
-    rows = health_rows(
+    rows = check_health_rows(ctx, items, window)
+    render_health_rows(
+        rows, on_select=partial(select_nav_item, nav_key, CHECK_PARAM), since=since
+    )
+    demo_callout(
+        "**Next**: :material/arrow_upward: Scroll up and select **Overview → Progress**."
+    )
+
+
+def check_health_rows(
+    ctx: CheckContext, items: Iterable[NavItem], window: DeltaWindow
+) -> tuple[HealthRow, ...]:
+    """Return the check health rows of every check but Summary.
+
+    Summary's rows and Project Overview's page summaries both come from
+    here, so their numbers are the same and share the headline cache.
+
+    Parameters
+    ----------
+    ctx : CheckContext
+        The check page's context.
+    items : Iterable[NavItem]
+        The checks with their status, from `nav_items`.
+    window : DeltaWindow
+        The comparison window; without date columns the rows have no change.
+    """
+    return health_rows(
         ctx,
-        [item for item in items if item.slug != "summary"],
+        [item for item in items if item.slug != DEFAULT_CHECK],
         {entry.slug: entry.headline for entry in CHECK_CATALOGUE if entry.headline},
         deltas={entry.slug: entry.delta for entry in CHECK_CATALOGUE if entry.delta},
         window=window if window.has_dates else None,
@@ -233,12 +260,6 @@ def summary_check_health(ctx: CheckContext) -> None:
             for entry in CHECK_CATALOGUE
             if entry.headline_view
         },
-    )
-    render_health_rows(
-        rows, on_select=partial(select_nav_item, nav_key, CHECK_PARAM), since=since
-    )
-    demo_callout(
-        "**Next**: :material/arrow_upward: Scroll up and select **Overview → Progress**."
     )
 
 

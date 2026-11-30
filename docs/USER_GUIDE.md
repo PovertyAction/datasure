@@ -129,6 +129,7 @@ The configuration file includes:
   mismatch attributions.
 - Missing codes.
 - Corrections.
+- The Summary Report settings that turn on Project Overview.
 
 It does not include survey data or remembered filters.
 
@@ -146,6 +147,9 @@ When you import a configuration file:
   import, and an existing page keeps its own settings and check tables.
 - Missing codes are merged with the project's own. A code with the same label
   as one in the project replaces it; the project's other codes are kept.
+- The Summary Report settings apply when the project has none of its own.
+  If it already has a title, description or Project Overview turned on, it
+  keeps them, and the file's included pages are added to its own.
 - A configuration file exported by an older version of DataSure has no check
   tables or missing codes. It still imports, with a warning, and you set
   those up again by hand.
@@ -772,6 +776,27 @@ DataSure automatically creates a comprehensive quality analysis page with:
   "submissiondate", Backchecker "bcer_name", Backchecker Team "team_id" and
   Target Percentage 10
 
+#### Setting Up Project Overview
+
+The **Summary Report** section, below the check configurations, sets up the
+**Project Overview** page: a summary of the whole project for principal
+investigators and donors. It says whether Project Overview is on and which
+pages it includes. Click **Set Up Project Overview** (or **Edit Project
+Overview** once it has been saved) to open the setup dialog, where you can:
+
+- Turn on **Show Project Overview**.
+- Give the project a title and a short description, which the page shows at
+  the top.
+- Choose the pages to include, with one toggle per check page. A new page
+  starts left out.
+
+The dialog opens with what you saved last, so you can change any of it.
+Click **Save** to save, or **Cancel** to close without saving. Project
+Overview then appears at the
+top of **DQA Reports** in the sidebar, as long as it is turned on and at
+least one page is included. Removing a check page doesn't change which other
+pages are included.
+
 ---
 
 ### Step 5: Review Reports
@@ -786,6 +811,38 @@ DataSure automatically creates a comprehensive quality analysis page with:
 - Review metrics and visualizations
 - Identify data quality issues
 - Export findings for action
+
+#### Project Overview
+
+**Project Overview** sums up the included check pages on one screen. It is
+meant to be shown to principal investigators and donors, so it shows totals
+only. It never shows individual records, respondent or enumerator IDs, GPS
+points, free text, column names or reviewer names.
+
+At the top, **Across all surveys** shows the project totals: interviews, the
+percentage of the combined target, and the issues found, resolved and still
+open. Below the totals, each included page has a card with:
+
+- A progress bar against the page's target, saying what it counts:
+  completed interviews, or unique IDs when no completion condition is set on
+  the Progress check
+- The latest submission date
+- Issues still open and issues resolved
+- The backcheck error rate, or "Not configured" when the page has no
+  backchecks
+
+The figures are the ones each page's Summary shows. Issues are the
+duplicates, outliers and constraint violations, GPS outliers and backcheck
+mismatches on the page's Summary rows. A check that isn't set up on a page
+is left out of that page's figures, not counted as zero, and a page with no
+data shows "No data loaded yet". If a check's numbers can't be computed, the
+card names it and leaves it out.
+
+Changes are measured over the comparison period chosen on Summary. A page
+without a date column has no changes, and the totals then show none either.
+The percentage of the combined target only appears when every included page
+has data and a target, and all count progress the same way, so it never
+mixes completed interviews with unique IDs.
 
 #### Finding a Check
 
