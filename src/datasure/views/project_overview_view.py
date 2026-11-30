@@ -428,15 +428,20 @@ def _breakdown_section(
 
 
 def _breakdown_frame(breakdown: Breakdown) -> pl.DataFrame:
-    """The breakdown table: each group's cells, then the page total."""
-    rows = [(group.label, *group.cells()) for group in breakdown.groups]
+    """The breakdown table: each group's cells, then the page total.
+
+    Target and % of target are shown when the groups have targets.
+    """
+    targets = breakdown.has_targets
+    rows = [(group.label, *group.cells(targets)) for group in breakdown.groups]
     issues = NO_NUMBER if breakdown.issues is None else f"{breakdown.issues:,}"
-    rows.append(("All submissions", f"{breakdown.submissions:,}", "100.0%", issues))
-    return pl.DataFrame(
-        rows,
-        schema=["Group", "Submissions", "Share", "Open issues"],
-        orient="row",
-    )
+    total = ["All submissions", f"{breakdown.submissions:,}", "100.0%", issues]
+    schema = ["Group", "Submissions", "Share", "Open issues"]
+    if targets:
+        total += [_count(breakdown.target), _percent(breakdown.percent, 1)]
+        schema += ["Target", "% of target"]
+    rows.append(tuple(total))
+    return pl.DataFrame(rows, schema=schema, orient="row")
 
 
 def _render_breakdown(breakdown: Breakdown) -> None:
@@ -466,6 +471,29 @@ def _render_breakdown(breakdown: Breakdown) -> None:
             y_label="",
         )
     st.caption(_breakdown_caption(breakdown))
+    st.caption(_targets_caption(breakdown))
+
+
+# Why a breakdown's groups have no targets, by `Breakdown.no_targets`.
+_NO_TARGETS = {
+    "no tracking dataset": "This page's target doesn't come from a tracking "
+    "file or master list, so groups have no targets.",
+    "tracking dataset unusable": "The page's tracking dataset can't be used "
+    "now (the Progress page says why), so groups have no targets.",
+    "no match": "**{column}** isn't a unit or parent column of the page's "
+    "tracking dataset, so groups have no targets.",
+}
+
+
+def _targets_caption(breakdown: Breakdown) -> str:
+    """Say where group targets come from, or why there are none."""
+    if breakdown.has_targets:
+        return (
+            "Targets come from the page's tracking dataset, as on the Progress "
+            "page; % of target counts completed IDs. A group the tracking "
+            f"dataset has no target for shows {NO_NUMBER}."
+        )
+    return _NO_TARGETS[breakdown.no_targets].format(column=breakdown.column)
 
 
 def _breakdown_caption(breakdown: Breakdown) -> str:

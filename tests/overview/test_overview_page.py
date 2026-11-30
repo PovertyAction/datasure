@@ -195,3 +195,50 @@ def test_a_breakdown_with_its_privacy_notice_and_caption(included):
     assert table["Submissions"].to_list() == ["hidden", "<2", "3"]
     assert "hidden to protect respondent privacy" in _text(at)
     assert "Missing Values is left out" in _text(at)
+
+
+def test_a_breakdown_without_a_tracking_dataset_says_why_there_are_no_targets(
+    included,
+):
+    included.breakdowns["household"] = ["district"]
+
+    at = _run(included, ["household"])
+
+    assert "Target" not in at.dataframe[-1].value.columns
+    assert "doesn't come from a tracking file or master list" in _text(at)
+
+
+def test_a_breakdown_by_a_tracked_unit_shows_its_targets(included, tmp_path):
+    import json
+
+    from datasure.utils.duckdb_utils import duckdb_get_table
+
+    config = duckdb_get_table(PROJECT_ID, "check_config", "logs").with_columns(
+        tracking_data_name=pl.lit("tracking")
+    )
+    duckdb_save_table(PROJECT_ID, config, "check_config", "logs")
+    tracking = pl.DataFrame({"area": ["North", "South"], "target": [4, 6]})
+    duckdb_save_table(PROJECT_ID, tracking, "tracking", "raw")
+    settings = tmp_path / PROJECT_ID / "settings" / "page_household_settings.json"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(
+        json.dumps(
+            {
+                "progress": {
+                    "tracking_target": "target",
+                    "tracking_unit": "area",
+                    "survey_unit": "district",
+                }
+            }
+        )
+    )
+    included.breakdowns["household"] = ["district"]
+
+    at = _run(included, ["household"])
+
+    assert not at.exception
+    table = at.dataframe[-1].value
+    # North and South are hidden (South has 1 submission); the total is not.
+    assert table["Target"].to_list() == ["hidden", "<2", "10"]
+    assert table["% of target"].to_list() == ["hidden", "<2", "20.0%"]
+    assert "Targets come from the page's tracking dataset" in _text(at)

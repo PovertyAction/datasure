@@ -36,6 +36,7 @@ from datasure.checks.context import CheckContext
 from datasure.checks.enumerator.attention import IssueCounts
 from datasure.checks.gpschecks.compute import gps_setting_columns
 from datasure.checks.headline import EnumeratorScope
+from datasure.checks.progress import GroupTargets, NoGroupTargets, resolve_group_targets
 from datasure.overview.builder import PageRef, load_context
 
 OTHER = "Other"
@@ -80,6 +81,11 @@ class Group:
         Whether its values are suppressed.
     threshold : int
         The suppression threshold, for the "<N" a suppressed group shows.
+    target : int | None
+        The group's target from the tracking dataset; None when hidden, when
+        the breakdown has no targets or when no value in it has a target.
+    percent : float | None
+        Its completed IDs as a percentage of its target; None with no target.
     """
 
     label: str
@@ -88,33 +94,72 @@ class Group:
     issues: int | None
     hidden: Hidden = Hidden.NONE
     threshold: int = 0
+    target: int | None = None
+    percent: float | None = None
 
-    def cells(self) -> tuple[str, str, str]:
-        """The count, share and issues as the table shows them."""
+    def cells(self, with_targets: bool = False) -> tuple[str, ...]:
+        """The count, share and issues as the table shows them.
+
+        With `with_targets`, the target and % of target follow.
+        """
+        width = 5 if with_targets else 3
         if self.hidden is Hidden.PRIMARY:
-            return (f"<{self.threshold}",) * 3
+            return (f"<{self.threshold}",) * width
         if self.hidden is Hidden.SECONDARY:
-            return (HIDDEN,) * 3
+            return (HIDDEN,) * width
         issues = NO_NUMBER if self.issues is None else f"{self.issues:,}"
-        return (f"{self.count:,}", f"{self.share:.1f}%", issues)
+        cells = (f"{self.count:,}", f"{self.share:.1f}%", issues)
+        if not with_targets:
+            return cells
+        target = NO_NUMBER if self.target is None else f"{self.target:,}"
+        percent = NO_NUMBER if self.percent is None else f"{self.percent:.1f}%"
+        return (*cells, target, percent)
+
+
+@dataclass(frozen=True)
+class _Fold:
+    """One row before suppression: a group, or "Other"."""
+
+    label: str
+    count: int
+    issues: int | None
+    target: int | None
+    percent: float | None
+
+
+def _target_of(
+    labels: list[str], targets: GroupTargets | None
+) -> tuple[int | None, float | None]:
+    """The labels' target, each unit counted once, and completed share of it."""
+    if targets is None:
+        return None, None
+    names = {targets.keys[label] for label in labels if label in targets.keys}
+    if not names:
+        return None, None
+    target = sum(targets.targets[name] for name in names)
+    completed = sum(targets.completed.get(name, 0) for name in names)
+    return target, completed / target * 100
 
 
 def _folded(
-    counts: Mapping[str, int], issues: Mapping[str, int] | None
-) -> list[tuple[str, int, int | None]]:
+    counts: Mapping[str, int],
+    issues: Mapping[str, int] | None,
+    targets: GroupTargets | None,
+) -> list[_Fold]:
     """The largest groups, largest first then by label, and "Other" last."""
     ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
     shown, rest = ordered[:MAX_GROUPS], ordered[MAX_GROUPS:]
 
-    def issues_in(labels: list[str]) -> int | None:
-        if issues is None:
-            return None
-        return sum(issues.get(label, 0) for label in labels)
+    def fold(label: str, labels: list[str]) -> _Fold:
+        count = sum(counts[name] for name in labels)
+        group_issues = (
+            None if issues is None else sum(issues.get(name, 0) for name in labels)
+        )
+        return _Fold(label, count, group_issues, *_target_of(labels, targets))
 
-    groups = [(label, count, issues_in([label])) for label, count in shown]
+    groups = [fold(label, [label]) for label, _ in shown]
     if rest:
-        labels = [label for label, _ in rest]
-        groups.append((OTHER, sum(count for _, count in rest), issues_in(labels)))
+        groups.append(fold(OTHER, [label for label, _ in rest]))
     return groups
 
 
@@ -122,6 +167,7 @@ def group_table(
     counts: Mapping[str, int],
     issues: Mapping[str, int] | None,
     threshold: int,
+    targets: GroupTargets | None = None,
 ) -> tuple[Group, ...]:
     """Fold the groups into the 15 largest and "Other", then suppress.
 
@@ -134,29 +180,39 @@ def group_table(
         check counts issues on the page.
     threshold : int
         Groups with fewer submissions are suppressed.
+    targets : GroupTargets | None
+        The targets of the groups' values; None when the breakdown has none.
 
     Returns
     -------
     tuple[Group, ...]
-        The rows, largest first and "Other" last, with suppressed values
-        dropped.
+        The rows, largest first and "Other" last, with suppressed values,
+        targets among them, dropped.
     """
-    folded = _folded(counts, issues)
+    folded = _folded(counts, issues, targets)
     total = sum(counts.values())
     hidden = [
-        Hidden.PRIMARY if count < threshold else Hidden.NONE for _, count, _ in folded
+        Hidden.PRIMARY if fold.count < threshold else Hidden.NONE for fold in folded
     ]
     primary = hidden.count(Hidden.PRIMARY)
     shown = [i for i, state in enumerate(hidden) if state is Hidden.NONE]
     if primary == 1 and shown:
         # The smallest shown group; on a tie, the one listed last.
-        smallest = min(shown, key=lambda i: (folded[i][1], -i))
+        smallest = min(shown, key=lambda i: (folded[i].count, -i))
         hidden[smallest] = Hidden.SECONDARY
     return tuple(
-        Group(label, count, count / total * 100, group_issues, threshold=threshold)
+        Group(
+            fold.label,
+            fold.count,
+            fold.count / total * 100,
+            fold.issues,
+            threshold=threshold,
+            target=fold.target,
+            percent=fold.percent,
+        )
         if state is Hidden.NONE
-        else Group(label, None, None, None, state, threshold)
-        for (label, count, group_issues), state in zip(folded, hidden, strict=True)
+        else Group(fold.label, None, None, None, state, threshold)
+        for fold, state in zip(folded, hidden, strict=True)
     )
 
 
@@ -203,6 +259,13 @@ class Breakdown:
         The checks whose issues are counted, such as "Duplicates".
     unavailable : tuple[str, ...]
         The checks whose issues could not be counted, which are left out.
+    no_targets : NoGroupTargets | None
+        Why the groups have no targets; None when they have them, from the
+        page's tracking dataset (`resolve_group_targets`).
+    target : int | None
+        The page's target, when the groups have targets; never suppressed.
+    achieved : int | None
+        The page's completed IDs against it; never suppressed.
     """
 
     column: str
@@ -210,8 +273,23 @@ class Breakdown:
     submissions: int
     issues: int | None
     threshold: int
+    no_targets: NoGroupTargets | None
     counted: tuple[str, ...] = ()
     unavailable: tuple[str, ...] = ()
+    target: int | None = None
+    achieved: int | None = None
+
+    @property
+    def has_targets(self) -> bool:
+        """Whether the table shows Target and % of target."""
+        return self.no_targets is None
+
+    @property
+    def percent(self) -> float | None:
+        """The page's completed IDs as a percentage of its target."""
+        if not self.target or self.achieved is None:
+            return None
+        return self.achieved / self.target * 100
 
     @property
     def suppressed(self) -> bool:
@@ -333,12 +411,22 @@ def page_breakdown(
     )
     issues, total_issues = _group_issues(by_group.counts, counts)
     counted = tuple(c.check for c in by_group.counts)
+    targets = resolve_group_targets(ctx, column)
+    has_targets = isinstance(targets, GroupTargets)
     return Breakdown(
         column=column,
-        groups=group_table(counts, issues if counted else None, threshold),
+        groups=group_table(
+            counts,
+            issues if counted else None,
+            threshold,
+            targets if has_targets else None,
+        ),
         submissions=ctx.data.page_data.height,
         issues=total_issues if counted else None,
         threshold=threshold,
         counted=counted,
         unavailable=tuple(item.check for item in by_group.errors),
+        no_targets=None if has_targets else targets,
+        target=targets.target if has_targets else None,
+        achieved=targets.achieved if has_targets else None,
     )

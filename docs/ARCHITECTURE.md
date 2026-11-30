@@ -374,8 +374,19 @@ and its values as group labels, with small groups suppressed.
   Constraints, GPS Checks): the same counters the Enumerator page uses, so
   a record holding a duplicated ID counts once. Missing Values has no such
   counter, and the Backchecks counter leaves out mismatches attributed to
-  the backchecker or respondent, so both are left out. No group targets
-  yet: count and share only.
+  the backchecker or respondent, so both are left out. Group targets come
+  from `progress.resolve_group_targets(ctx, column)`, which reads the
+  page's `TrackingReference` through `_load_progress`, as
+  `resolve_progress` does: it gives `GroupTargets` (each survey value's
+  unit or parent, matched as `assign_units` and By unit match them, the
+  targets of units above 0, and completed IDs per unit or parent, placed
+  by the unit `assign_units` gives each row, so % of target matches By
+  unit) when the column is a unit column (a tracking file's `survey_unit`
+  or `tracking_unit`, a master list's unit column) or a parent column, and
+  otherwise a `NoGroupTargets` reason, kept on `Breakdown.no_targets`.
+  `group_table` folds targets into "Other" counting each unit once, and
+  drops them with the rest of a hidden row; the page's target and achieved
+  count stay unsuppressed.
 - **View.** `views/project_overview_view.py` draws each page's card in its
   own `st.fragment` (calling `safe_page_summary`), then fills the totals row,
   placed above the cards, from `project_totals`. Below them it draws the
@@ -385,8 +396,10 @@ and its values as group labels, with small groups suppressed.
   one with `safe_page_details`. When the page has breakdown columns, a
   nested `_breakdown_section` fragment draws a "Break down by" selectbox,
   the table (with an "All submissions" total), a bar chart of the groups
-  shown, the privacy notice when `suppressed`, and a caption naming the
-  checks counted. Page-level AppTest tests live in
+  shown, the privacy notice when `suppressed`, a caption naming the
+  checks counted, and a caption on where group targets come from or why
+  there are none; Target and % of target columns appear when
+  `Breakdown.has_targets`. Page-level AppTest tests live in
   `tests/overview/test_overview_page.py`, which runs the view file with the
   real Streamlit, since `tests/views` imports views against a mock.
 

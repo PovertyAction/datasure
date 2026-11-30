@@ -63,7 +63,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   leaves out the identifier columns mapped in the page config and the
   page's GPS columns (`gpschecks.compute.gps_setting_columns`) and warns
   above 50 distinct values. Both travel in the config bundle; apply keeps
-  the higher threshold and adds breakdowns for pages without any. No group targets yet (count and share only).
+  the higher threshold and adds breakdowns for pages without any.
+- **Project Overview group targets** (#435, `progress.resolve_group_targets`,
+  `overview/breakdowns.py`): when a page's target comes from a tracking file
+  or master list and the breakdown column is one of its unit or parent
+  columns, the breakdown table adds Target and % of target (completed IDs,
+  as the Progress check counts them). Targets are the Progress check's own,
+  from its `TrackingReference`: summed per unit or parent for a tracking
+  file, rows counted for a master list; "Other" counts each unit once.
+  Hidden rows hide their targets too; the page total is never suppressed.
+  Other columns, pages without a tracking dataset and unusable tracking
+  datasets show count and share only, with a caption saying why.
 - **Summary Report settings** (#432): a Summary Report section on Configure
   Checks (`config_view._render_summary_report`) showing whether Project
   Overview is on and which pages it includes, with a Set up / Edit button

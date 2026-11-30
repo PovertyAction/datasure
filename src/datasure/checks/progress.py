@@ -2486,6 +2486,127 @@ def resolve_progress(ctx: CheckContext) -> ProgressResolution:
 
 
 @dataclass(frozen=True)
+class GroupTargets:
+    """Targets for the values of one survey column, from the tracking dataset.
+
+    Through `resolve_group_targets`. A survey value names a unit or parent
+    when it matches it the way the Progress check matches units; several
+    spellings can name one unit, as with leading zeros stripped.
+
+    Attributes
+    ----------
+    level : str
+        The tracking dataset's unit or parent column the survey column
+        matched.
+    keys : dict[str, str]
+        Each survey value, as text, to the unit or parent it names. Values
+        naming none are left out.
+    targets : dict[str, int]
+        Each unit's or parent's target, as By unit gives it: units with a
+        target of 0 are left out.
+    completed : dict[str, int]
+        Each unit's or parent's completed IDs (unique IDs without a
+        completion condition), as By unit counts them: rows placed by the
+        unit the Progress check gives them, not by the survey value.
+    target : int
+        The page's target: the tracking dataset's total.
+    achieved : int
+        The page's completed IDs against that target.
+    """
+
+    level: str
+    keys: dict[str, str]
+    targets: dict[str, int]
+    completed: dict[str, int]
+    target: int
+    achieved: int
+
+
+# Why a breakdown column has no group targets.
+NoGroupTargets = Literal["no tracking dataset", "tracking dataset unusable", "no match"]
+
+
+def _matching_level(
+    column: str, settings: ProgressSettings, reference: TrackingReference
+) -> tuple[str, str] | None:
+    """The level, as (key, tracking column), whose units the column names.
+
+    The unit level matches the tracking file's unit columns in the survey
+    and the tracking file, or a master list's unit column (the finest parent
+    without one). Each parent level matches its parent column.
+    """
+    unit_key, unit_column = reference.levels[0]
+    if reference.ids is None:
+        unit_names = {settings.survey_unit, unit_column}
+    elif settings.tracking_unit or settings.tracking_parents:
+        unit_names = {unit_column}
+    else:
+        # Every respondent is in one "All" unit, named by no column.
+        unit_names = set()
+    if column in unit_names:
+        return unit_key, unit_column
+    return next((level for level in reference.levels[1:] if level[1] == column), None)
+
+
+def resolve_group_targets(
+    ctx: CheckContext, column: str
+) -> GroupTargets | NoGroupTargets:
+    """Return the targets of a survey column's values, as the Progress check has them.
+
+    The contract for Project Overview's breakdowns. A column has targets
+    when the page's target comes from a usable tracking dataset and the
+    column is one of its unit or parent columns: a tracking file's targets
+    summed per unit or parent, or a master list's rows counted. Otherwise
+    it gives why not.
+
+    Parameters
+    ----------
+    ctx : CheckContext
+        The check page's configuration and data.
+    column : str
+        A column of the page's survey data.
+    """
+    loaded = _load_progress(ctx)
+    reference, tagged = loaded.reference, loaded.tagged
+    if reference is None:
+        return "no tracking dataset"
+    if tagged is None:
+        return "tracking dataset unusable"
+    level = _matching_level(column, loaded.settings, reference)
+    if level is None:
+        return "no match"
+    key, level_column = level
+    units = reference.units.filter(pl.col("target") > 0)
+    targets = units.group_by(key).agg(pl.col("target").sum())
+    values = ctx.data.page_data[column]
+    # Matched as By unit matches them: units normalized, parents as text.
+    names = (
+        normalize_keys(values, loaded.settings.strip_leading_zeros)
+        if key == "unit"
+        else values.cast(pl.String)
+    )
+    labels = values.cast(pl.String)
+    pairs = pl.DataFrame({"label": labels, "name": names}).drop_nulls().unique()
+    target_by_name = dict(targets.iter_rows())
+    counted = tagged.filter(pl.col("tracked") & pl.col("qualifies"))
+    if key != "unit":
+        counted = counted.join(units.select("unit", key), on="unit", how="left")
+    completed = counted.group_by(key).agg(pl.col("id").drop_nulls().n_unique())
+    return GroupTargets(
+        level=level_column,
+        keys={
+            label: name for label, name in pairs.iter_rows() if name in target_by_name
+        },
+        targets={str(name): int(n) for name, n in target_by_name.items()},
+        completed={
+            str(name): int(n) for name, n in completed.iter_rows() if name is not None
+        },
+        target=loaded.counts.target or 0,
+        achieved=loaded.counts.completed,
+    )
+
+
+@dataclass(frozen=True)
 class _LoadedProgress:
     settings: ProgressSettings
     rows: pl.DataFrame
