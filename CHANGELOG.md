@@ -29,6 +29,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is named on the card; a page that fails to load shows a generic error,
   with the reason only logged. Aggregates only: no rows, IDs, GPS points,
   free text, column names or reviewer names.
+- **Project Overview effort, weekly trends and survey details** (#433,
+  `overview/activity.py`, `overview/details.py`): a Review effort row
+  (corrections logged, backcheck attributions, distinct reviewers as a count
+  only, days with correction-log activity), each with its change since
+  `Comparison.start`; weekly charts stacked by page of interviews (by first
+  completion date, `progress.resolve_progress_series`) and corrections (by
+  log date); and a Survey details section whose `st.segmented_control`
+  computes only the picked page (`page_details`): progress with its basis
+  and a note when it counts unique IDs, a cumulative chart against the
+  target, corrections by logging page, a checks table of configured checks
+  that count issues (still open, resolved, flagged, change; no status),
+  backcheck metrics when Backchecks is ready (error rate and change via
+  `backchecks_rate_change`, coverage via `backchecks_coverage`, backchecks
+  done against expected, mismatches attributed) and effort by action.
+  `builder.load_page` now loads a page and its Summary rows for both the
+  cards and the details. No snapshot store, so open issues over time are not
+  charted.
 - **Summary Report settings** (#432): a Summary Report section on Configure
   Checks (`config_view._render_summary_report`) showing whether Project
   Overview is on and which pages it includes, with a Set up / Edit button

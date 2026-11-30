@@ -71,7 +71,8 @@ src/datasure/
 │                           # xlsform rebuilds the design JSON from the XML (HTTP 430)
 ├── overview/               # Project Overview (no Streamlit): settings.py holds
 │                           # the Summary Report settings, builder.py the
-│                           # cross-page summary
+│                           # cross-page summary, activity.py the review effort
+│                           # and weekly series, details.py one page's details
 ├── models/
 │   ├── schemas.py          # Pydantic models
 │   └── enums.py            # Prep action/method enums
@@ -317,9 +318,42 @@ any field added to it must keep to that.
   included page has data, a target and the same progress basis. A page whose
   loading raises becomes a summary holding `PAGE_ERROR`
   (`safe_page_summary`); the reason is only logged.
+- **Effort and weekly activity.** `overview/activity.py` reads each included
+  page's correction log (`corr_log_{alias}`, read once per survey when pages
+  share one) and backcheck attribution log. `Effort` counts correction-log
+  entries of any action, attribution-log entries, distinct reviewers (the
+  `user` of either log; null users are not counted) and distinct
+  correction-log days, each with its change since `Comparison.start`
+  (entries logged after it; for reviewers and days, the count now less the
+  count then). Reviewer names never leave the overview package. `weekly_counts`
+  buckets dates into Monday-start weeks: corrections by log date
+  (`weekly_corrections`) and interviews by the date each ID was first
+  completed, from `progress.resolve_progress_series` (the Progress check's
+  date column; `PageSummary.weekly_interviews`). `builder.project_activity`
+  gathers both into `ProjectOverview.activity`; a page whose logs can't be
+  read is named in `Activity.unavailable`.
+- **Survey details.** `overview/details.py`: `page_details(project_id, page,
+  comparison)` computes one page, the one picked on the view. It reuses
+  `builder.load_page` (the page's context, window and Summary rows) and
+  returns progress with its basis (`counts_submissions` when no completion
+  condition is set), the cumulative series and target line
+  (`resolve_progress_series`), correction-log entries by `source`
+  (`activity.SOURCE_LABELS`), the checks table (ready checks whose headline
+  counts issues, or whose row errors; values as Summary shows them, with
+  the change only when it computed, and no reasons), backcheck figures when
+  Backchecks is ready (the row's `rate` and attributions, with
+  `backchecks_rate_change` and `backchecks_coverage` from
+  `backchecks/report_ui.py`) and `ActionCounts` by action.
+  `safe_page_details` turns a raise into `PAGE_ERROR`.
 - **View.** `views/project_overview_view.py` draws each page's card in its
   own `st.fragment` (calling `safe_page_summary`), then fills the totals row,
-  placed above the cards, from `project_totals`.
+  placed above the cards, from `project_totals`. Below them it draws the
+  effort row and the weekly charts stacked by page, from
+  `project_activity`, and the Survey details fragment: an
+  `st.segmented_control` of the included pages, computing only the chosen
+  one with `safe_page_details`. Page-level AppTest tests live in
+  `tests/overview/test_overview_page.py`, which runs the view file with the
+  real Streamlit, since `tests/views` imports views against a mock.
 
 ## Generated output views
 
