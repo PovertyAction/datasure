@@ -911,7 +911,9 @@ the top of the section; only that page's details are computed. It shows:
   tracking file's targets summed per unit or parent, or a master list's
   respondents counted. **% of target** counts completed IDs (unique IDs when
   no completion condition is set), as on the Progress page. A group the
-  tracking dataset has no target for shows "—". For any other column, or a
+  tracking dataset has no target for shows "—". Values that name the same
+  unit, such as "01" and "1" when leading zeros are ignored, share one row
+  (labelled "01 / 1"), so its target is shown once. For any other column, or a
   page without a tracking dataset, the table shows submissions and share
   only, with a caption saying why. Group targets are never entered on
   Project Overview: change them in the tracking dataset or the Progress
@@ -921,7 +923,9 @@ To protect respondent privacy, a group with fewer submissions than the
 suppression threshold shows "<5" (for a threshold of 5) in every column,
 its target included.
 When exactly one group is hidden this way, the next smallest group shows
-"hidden", so the first can't be worked out from the total. A notice says
+"hidden", so the first can't be worked out from the total. When the hidden
+group has a target, the next smallest group with a target is hidden instead,
+so its completed IDs can't be worked out either. A notice says
 when values are hidden. The **All submissions** row at the bottom is never
 hidden. Breakdowns appear only in Survey details, one column at a time,
 never in the totals across all surveys.

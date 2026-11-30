@@ -70,8 +70,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   columns, the breakdown table adds Target and % of target (completed IDs,
   as the Progress check counts them). Targets are the Progress check's own,
   from its `TrackingReference`: summed per unit or parent for a tracking
-  file, rows counted for a master list; "Other" counts each unit once.
-  Hidden rows hide their targets too; the page total is never suppressed.
+  file, rows counted for a master list; "Other" counts each unit once, and
+  values naming one unit (such as "01" and "1" with leading zeros ignored)
+  share a row. Hidden rows hide their targets too, and when the one
+  suppressed group has a target, the group hidden with it has one too, so
+  its completed IDs can't be worked out from the page's; the page total is
+  never suppressed.
   Other columns, pages without a tracking dataset and unusable tracking
   datasets show count and share only, with a caption saying why.
 - **Summary Report settings** (#432): a Summary Report section on Configure
