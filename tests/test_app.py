@@ -7,6 +7,7 @@ controlled mocks to exercise all branches without running a real server.
 import importlib
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -44,6 +45,8 @@ def _import_app(
     assets_dir_exists: bool = True,
     logo_exists: bool = True,
     footer_assets_exist: bool = True,
+    summary_report=None,
+    distinct_pages: bool = False,
 ) -> tuple:
     """Remove datasure.app from sys.modules, then re-import under controlled mocks.
 
@@ -57,6 +60,9 @@ def _import_app(
 
     nav_mock = MagicMock()
     st_mock.navigation.return_value = nav_mock
+    if distinct_pages:
+        # Each page its own object, so the navigation's order can be read.
+        st_mock.Page.side_effect = lambda **kwargs: SimpleNamespace(**kwargs)
 
     _original_exists = Path.exists
     _original_read_text = Path.read_text
@@ -77,8 +83,15 @@ def _import_app(
             return "<svg></svg>"
         return _original_read_text(self, *args, **kwargs)
 
+    from datasure.overview.settings import SummaryReportSettings
+
+    report = summary_report or SummaryReportSettings()
     with (
         patch.dict(sys.modules, {"streamlit": st_mock}),
+        patch(
+            "datasure.overview.settings.load_summary_report",
+            return_value=report,
+        ),
         patch("datasure.utils.config_utils.ConfigurationService") as cs_cls,
         patch.object(Path, "exists", _mock_exists),
         patch.object(Path, "read_text", _mock_read_text),
@@ -291,6 +304,45 @@ class TestNavigationProjectWithPages:
         _st, ss, *_ = two_pages
         # Result should contain exactly the configured pages, not accumulate
         assert len(ss.st_output_pages) == 2
+
+
+# ---------------------------------------------------------------------------
+# Navigation - Project Overview
+# ---------------------------------------------------------------------------
+
+
+class TestNavigationProjectOverview:
+    """Project Overview is first under DQA Reports only when it has a page."""
+
+    def _report_titles(self, **settings) -> list[str]:
+        from datasure.overview.settings import SummaryReportSettings
+
+        st_mock, *_ = _import_app(
+            session_state={"st_project_id": "abc12345"},
+            page_names=["Household HFC", "Individual HFC"],
+            summary_report=SummaryReportSettings(**settings),
+            distinct_pages=True,
+        )
+        nav_arg = st_mock.navigation.call_args[0][0]
+        return [page.title for page in nav_arg["DQA Reports"]]
+
+    def test_first_when_enabled_with_an_included_page(self):
+        titles = self._report_titles(enabled=True, included_pages=["individual_hfc"])
+
+        assert titles == ["Project Overview", "Household HFC", "Individual HFC"]
+
+    @pytest.mark.parametrize(
+        "settings",
+        [
+            {},
+            {"enabled": True},
+            {"enabled": False, "included_pages": ["household_hfc"]},
+            {"enabled": True, "included_pages": ["removed_page"]},
+        ],
+        ids=["default", "no_page", "disabled", "removed_page"],
+    )
+    def test_absent_otherwise(self, settings):
+        assert self._report_titles(**settings) == ["Household HFC", "Individual HFC"]
 
 
 # ---------------------------------------------------------------------------
