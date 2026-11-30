@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from datasure.overview.activity import WeeklyCount
 from datasure.overview.builder import (
     PAGE_ERROR,
     Backcheck,
@@ -147,3 +148,35 @@ class TestPeriodCaption:
     def test_a_zero_change_reads_as_no_change(self):
         assert view._change(0, "yesterday") == "No change since yesterday"
         assert view._change(-2, "yesterday") == "-2 since yesterday"
+
+
+class TestWeeklyChart:
+    MONDAY = date(2026, 11, 23)
+    NEXT_MONDAY = date(2026, 11, 30)
+
+    def test_one_page_is_orange_without_a_legend(self):
+        fig = view._weekly_figure([WeeklyCount(self.MONDAY, "Household", 4)])
+
+        (bar,) = fig.data
+        assert bar.marker.color == view.ORANGE
+        assert fig.layout.showlegend is False
+
+    def test_pages_stack_with_the_first_in_orange(self):
+        fig = view._weekly_figure(
+            [
+                WeeklyCount(self.MONDAY, "Household", 4),
+                WeeklyCount(self.MONDAY, "Individual", 2),
+                WeeklyCount(self.NEXT_MONDAY, "Household", 1),
+            ]
+        )
+
+        assert [bar.name for bar in fig.data] == ["Household", "Individual"]
+        assert fig.data[0].marker.color == view.ORANGE
+        assert fig.data[1].marker.color != view.ORANGE
+        assert list(fig.data[0].y) == [4, 1]
+        assert fig.layout.barmode == "stack"
+
+    def test_the_count_axis_never_goes_below_zero(self):
+        fig = view._weekly_figure([WeeklyCount(self.MONDAY, "Household", 1)])
+
+        assert fig.layout.yaxis.rangemode == "nonnegative"

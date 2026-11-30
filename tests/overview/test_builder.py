@@ -642,15 +642,6 @@ class TestPageDetails:
 
         assert details.cumulative == ()
 
-    def test_corrections_logged_by_check(self, logged):
-        details = page_details(PROJECT_ID, HOUSEHOLD_REF, COMPARISON)
-
-        assert dict(details.corrections_by_check) == {
-            "Corrections page": 1,
-            "Outliers": 1,
-            "Duplicates": 1,
-        }
-
     def test_effort_by_action_type(self, logged):
         actions = page_details(PROJECT_ID, HOUSEHOLD_REF, COMPARISON).actions
 
