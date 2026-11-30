@@ -149,14 +149,97 @@ def _summary_report_from_form(
     ).with_includes(includes)
 
 
+def _summary_report_status(saved: SummaryReportSettings, page_names: list[str]) -> str:
+    """One line saying whether Project Overview is on and which pages it has."""
+    included = [name for name in page_names if name_id(name) in saved.included_pages]
+    pages = f"{len(included)} of {len(page_names)} pages included" + (
+        f": {', '.join(included)}" if included else ""
+    )
+    if saved.shows_overview([name_id(name) for name in page_names]):
+        return f":green[:material/check_circle:] **On**, {pages}."
+    if saved.enabled:
+        return f":orange[:material/warning:] **On, but hidden**: {pages}."
+    return f":gray[:material/do_not_disturb_on:] **Off**, {pages}."
+
+
+def _summary_report_dialog_body(project_id: str, page_names: list[str]) -> None:
+    """Draw the Project Overview setup: the toggle, title, description and pages.
+
+    Starts from the saved settings, so it both sets up and edits them.
+    Saving reruns the app, which closes the dialog and shows or hides
+    Project Overview in the navigation at once.
+
+    Args:
+        project_id: Current project ID
+        page_names: The project's check pages, in navigation order
+    """
+    path = summary_report_path(project_id)
+    saved = load_summary_report(path)
+    enabled = st.toggle(
+        "Show Project Overview",
+        value=saved.enabled,
+        key=f"summary_report_enabled__{project_id}",
+        help="Adds Project Overview at the top of DQA Reports when at least "
+        "one page is included.",
+    )
+    title = st.text_input(
+        "Project title",
+        value=saved.title,
+        max_chars=TITLE_MAX_LENGTH,
+        key=f"summary_report_title__{project_id}",
+    )
+    description = st.text_area(
+        "Description",
+        value=saved.description,
+        max_chars=DESCRIPTION_MAX_LENGTH,
+        key=f"summary_report_description__{project_id}",
+    )
+    st.markdown("**Pages to include**")
+    includes = {}
+    for page_name in page_names:
+        page_id = name_id(page_name)
+        includes[page_id] = st.toggle(
+            page_name,
+            value=page_id in saved.included_pages,
+            key=f"summary_report_include__{project_id}__{page_id}",
+        )
+
+    save_col, cancel_col = st.columns(2)
+    if cancel_col.button("Cancel", width="stretch", key="summary_report_cancel"):
+        st.rerun()
+    if not save_col.button(
+        "Save", type="primary", width="stretch", key="summary_report_save"
+    ):
+        return
+    settings = _summary_report_from_form(
+        saved, bool(enabled), title or "", description or "", includes
+    )
+    save_summary_report(path, settings)
+    if settings.enabled and not settings.included(list(includes)):
+        queue_notice(
+            SUMMARY_REPORT_NOTICES,
+            "warning",
+            "Saved. Include at least one page to show Project Overview.",
+        )
+    else:
+        queue_notice(SUMMARY_REPORT_NOTICES, "success", "Project Overview saved.")
+    # The navigation is built at the start of a run, so rerun to update it.
+    st.rerun()
+
+
+summary_report_dialog = st.dialog("Project Overview Setup", width="medium")(
+    _summary_report_dialog_body
+)
+
+
 def _render_summary_report(
     project_id: str, config_service: ConfigurationService
 ) -> None:
-    """Render the Summary Report section: the Project Overview page's settings.
+    """Render the Summary Report section: Project Overview's status and setup.
 
-    The enable toggle, the project title and description, and an include
-    toggle per HFC page. Saving reruns the app so the navigation shows or
-    hides Project Overview at once.
+    A line says whether Project Overview is on and which pages it includes,
+    and a button opens the setup dialog: "Set up" before anything is saved,
+    "Edit" after.
 
     Args:
         project_id: Current project ID
@@ -176,53 +259,15 @@ def _render_summary_report(
 
     path = summary_report_path(project_id)
     saved = load_summary_report(path)
-    with st.form(f"summary_report__{project_id}"):
-        enabled = st.toggle(
-            "Show Project Overview",
-            value=saved.enabled,
-            key=f"summary_report_enabled__{project_id}",
-            help="Adds Project Overview at the top of DQA Reports when at least "
-            "one page is included.",
-        )
-        title = st.text_input(
-            "Project title",
-            value=saved.title,
-            max_chars=TITLE_MAX_LENGTH,
-            key=f"summary_report_title__{project_id}",
-        )
-        description = st.text_area(
-            "Description",
-            value=saved.description,
-            max_chars=DESCRIPTION_MAX_LENGTH,
-            key=f"summary_report_description__{project_id}",
-        )
-        st.markdown("**Pages to include**")
-        includes = {}
-        for page_name in page_names:
-            page_id = name_id(page_name)
-            includes[page_id] = st.toggle(
-                page_name,
-                value=page_id in saved.included_pages,
-                key=f"summary_report_include__{project_id}__{page_id}",
-            )
-        submitted = st.form_submit_button("Save Summary Report", type="primary")
-
-    if not submitted:
-        return
-    settings = _summary_report_from_form(
-        saved, bool(enabled), title or "", description or "", includes
+    st.markdown(_summary_report_status(saved, page_names))
+    st.button(
+        ":material/edit: Edit Project Overview"
+        if path.exists()
+        else ":material/add: Set Up Project Overview",
+        on_click=summary_report_dialog,
+        args=(project_id, page_names),
+        key=f"summary_report_open__{project_id}",
     )
-    save_summary_report(path, settings)
-    if settings.enabled and not settings.included(list(includes)):
-        queue_notice(
-            SUMMARY_REPORT_NOTICES,
-            "warning",
-            "Saved. Include at least one page to show Project Overview.",
-        )
-    else:
-        queue_notice(SUMMARY_REPORT_NOTICES, "success", "Summary Report saved.")
-    # The navigation is built at the start of a run, so rerun to update it.
-    st.rerun()
 
 
 def _render_navigation(config_service: ConfigurationService) -> None:
