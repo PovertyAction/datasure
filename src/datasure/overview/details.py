@@ -7,8 +7,9 @@ check (`resolve_progress`, `resolve_progress_series`) and the Backchecks
 check, so they match those pages. Review effort comes from the page's
 correction and attribution logs (`overview.activity`).
 
-Only aggregates leave this module: no rows, identifiers, column names,
-free text or reviewer names. No Streamlit.
+Only aggregates leave this module: no rows, identifiers, free text or
+reviewer names, and no column names but the page's chosen breakdown
+columns. No Streamlit.
 """
 
 import logging

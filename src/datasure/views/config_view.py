@@ -52,6 +52,9 @@ if "pytest" not in sys.modules:
     demo_sidebar_help()
 
 
+logger = logging.getLogger(__name__)
+
+
 def _get_project_id() -> str:
     """
     Get project ID from session state.
@@ -132,8 +135,6 @@ def _render_configurations_display(config_service: ConfigurationService) -> None
         render_configuration_table(check_config_log)
 
 
-logger = logging.getLogger(__name__)
-
 SUMMARY_REPORT_NOTICES = "summary_report"
 
 
@@ -143,8 +144,8 @@ def _summary_report_from_form(
     title: str,
     description: str,
     includes: dict[str, bool],
-    breakdowns: dict[str, list[str]] | None = None,
-    threshold: int | None = None,
+    breakdowns: dict[str, list[str]],
+    threshold: int,
 ) -> SummaryReportSettings:
     """Return the settings the Summary Report form sets.
 
@@ -158,10 +159,10 @@ def _summary_report_from_form(
             description=description,
             included_pages=saved.included_pages,
             breakdowns=saved.breakdowns,
-            suppression_threshold=threshold or saved.suppression_threshold,
+            suppression_threshold=threshold,
         )
         .with_includes(includes)
-        .with_breakdowns(breakdowns or {})
+        .with_breakdowns(breakdowns)
     )
 
 
@@ -174,14 +175,16 @@ def _breakdown_picker(project_id: str, page: PageRef, saved: list[str]) -> list[
     """
     try:
         choices = breakdown_choices(project_id, page)
-    # UI boundary: the page's data could not be read, so its picker is
-    # replaced by a caption (deferred display, see CONTRIBUTING "Error
-    # Handling Conventions") and the rest of the dialog still saves.
+    # UI boundary: one page's data must not stop the dialog. The error is
+    # shown in place of the page's picker and its saved columns are kept, so
+    # the rest of the dialog still saves (see CONTRIBUTING "Error Handling
+    # Conventions").
     except Exception:
         logger.exception("Could not read the columns of page %r", page.page_name)
-        st.caption(
-            ":material/error: Could not read this page's data, so its breakdown "
-            "columns can't be changed now."
+        st.error(
+            "Could not read this page's data, so its breakdown columns can't "
+            "be changed now.",
+            icon=":material/error:",
         )
         return saved
     if not choices:
