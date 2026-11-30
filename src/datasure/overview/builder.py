@@ -1,9 +1,12 @@
 """Build the Project Overview: one summary per included HFC page and the totals.
 
 `build_overview` is the entry point: it takes the project, its Summary Report
-settings and the comparison, and returns a `ProjectOverview`. The view draws
-each page's card as it is computed, so it calls the steps itself:
-`overview_pages`, `page_summary` and `project_totals`.
+settings and the comparison, and returns a `ProjectOverview`: the cards, the
+totals, and the review effort and weekly activity (`project_activity`, from
+the logs in `overview.activity`). The view draws each page's card as it is
+computed, so it calls the steps itself: `overview_pages`, `page_summary`,
+`project_totals` and `project_activity`. One page's details, for the Survey
+details section, are built on their own by `overview.details`.
 
 Nothing here computes a check. A page is read the way its check page reads
 it (`page_loading`), its numbers are Summary's check health rows
@@ -32,11 +35,26 @@ from datasure.checks.health_period import (
     DEFAULT_PERIOD,
     DEFAULT_WEEK_START,
     ComparisonPeriod,
+    DeltaWindow,
     Weekday,
+    period_start,
     since_label,
 )
 from datasure.checks.page_loading import load_check_data, load_page_config
-from datasure.checks.progress import resolve_progress
+from datasure.checks.progress import (
+    ProgressSeries,
+    resolve_progress,
+    resolve_progress_series,
+)
+from datasure.overview.activity import (
+    Effort,
+    PageLogs,
+    WeeklyCount,
+    effort,
+    page_logs,
+    weekly_corrections,
+    weekly_counts,
+)
 from datasure.overview.settings import SummaryReportSettings
 from datasure.utils.config_utils import ConfigurationService
 from datasure.utils.dataframe_utils import TableState, get_df_columns, get_table_state
@@ -76,6 +94,11 @@ class Comparison:
     def since(self) -> str:
         """Where the period starts, to follow "since", as in "since yesterday"."""
         return since_label(self.period, self.today, self.week_start)
+
+    @property
+    def start(self) -> date:
+        """The period's start: what is dated after it is in the period."""
+        return period_start(self.period, self.today, self.week_start)
 
 
 @dataclass(frozen=True)
@@ -202,6 +225,9 @@ class PageSummary:
         Whether the page has a date column, so its figures have changes.
     error : str
         Why the page's figures could not be computed; empty when they could.
+    weekly_interviews : tuple[WeeklyCount, ...]
+        Interviews first completed per week, by the Progress check's survey
+        date; empty without one.
     """
 
     page: PageRef
@@ -213,6 +239,7 @@ class PageSummary:
     unavailable: tuple[str, ...] = ()
     has_dates: bool = False
     error: str = ""
+    weekly_interviews: tuple[WeeklyCount, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -246,6 +273,29 @@ class Totals:
 
 
 @dataclass(frozen=True)
+class Activity:
+    """The review effort across the included pages and their weekly series.
+
+    Attributes
+    ----------
+    effort : Effort
+        Corrections, attributions, reviewers and review days, with their
+        changes over the comparison period.
+    weekly_corrections : tuple[WeeklyCount, ...]
+        Correction-log entries per week by the date logged, by page.
+    weekly_interviews : tuple[WeeklyCount, ...]
+        Interviews first completed per week by survey date, by page.
+    unavailable : tuple[str, ...]
+        The pages whose logs could not be read, which are left out.
+    """
+
+    effort: Effort = field(default_factory=Effort)
+    weekly_corrections: tuple[WeeklyCount, ...] = ()
+    weekly_interviews: tuple[WeeklyCount, ...] = ()
+    unavailable: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class ProjectOverview:
     """Everything the Project Overview page shows.
 
@@ -262,6 +312,8 @@ class ProjectOverview:
         One summary per included page, in navigation order.
     totals : Totals
         The project totals.
+    activity : Activity
+        The review effort and the weekly series.
     """
 
     title: str
@@ -269,6 +321,7 @@ class ProjectOverview:
     since: str | None
     pages: tuple[PageSummary, ...]
     totals: Totals
+    activity: Activity = field(default_factory=Activity)
 
 
 def overview_pages(
@@ -359,6 +412,75 @@ def _progress(ctx: CheckContext, row: HealthRow | None) -> Progress | None:
     )
 
 
+def safe_progress_series(ctx: CheckContext, today: date) -> ProgressSeries:
+    """Return `resolve_progress_series`, or an empty series if it raises.
+
+    Called once Progress has resolved, so a failure is unexpected: the
+    charts leave the page's series out and the reason is only logged.
+    """
+    try:
+        return resolve_progress_series(ctx, today)
+    except (pl.exceptions.PolarsError, ValidationError, TypeError, ValueError):
+        logger.exception(
+            "Could not compute the progress series of %r", ctx.config.page_name
+        )
+        return ProgressSeries()
+
+
+def _weekly_interviews(
+    ctx: CheckContext, page: PageRef, progress: Progress | None, today: date
+) -> tuple[WeeklyCount, ...]:
+    """Interviews first completed per week; empty when progress did not compute."""
+    if progress is None:
+        return ()
+    completions = safe_progress_series(ctx, today).completions
+    return weekly_counts(page.page_name, pl.Series("date", completions, pl.Date))
+
+
+@dataclass(frozen=True)
+class LoadedPage:
+    """A page read the way its check page reads it, with its Summary rows.
+
+    Holds the page's data, so it stays inside the overview package.
+    """
+
+    ctx: CheckContext
+    window: DeltaWindow
+    rows: dict[str, HealthRow]
+
+
+def load_page(
+    project_id: str, page: PageRef, comparison: Comparison
+) -> LoadedPage | None:
+    """Read a page and compute its Summary rows; None when it has no rows.
+
+    Raises
+    ------
+    Exception
+        Whatever loading the page's configuration or data raises.
+    """
+    config = load_page_config(project_id, page.page_number)
+    data = load_check_data(project_id, config)
+    if get_table_state(data.page_data) is not TableState.HAS_ROWS:
+        return None
+    ctx = CheckContext(
+        project_id=project_id,
+        config=config,
+        data=data,
+        survey_columns=get_df_columns(data.page_data),
+    )
+    window = comparison_window(
+        ctx, comparison.period, comparison.today, comparison.week_start
+    )
+    rows = catalogue.check_health_rows(ctx, catalogue.nav_items(ctx), window)
+    return LoadedPage(ctx, window, {row.item.slug: row for row in rows})
+
+
+def page_progress(loaded: LoadedPage) -> Progress | None:
+    """The page's progress; None when its Progress row did not compute."""
+    return _progress(loaded.ctx, loaded.rows.get(PROGRESS))
+
+
 def page_summary(project_id: str, page: PageRef, comparison: Comparison) -> PageSummary:
     """Return one page's figures, from its Summary rows and its progress.
 
@@ -377,23 +499,13 @@ def page_summary(project_id: str, page: PageRef, comparison: Comparison) -> Page
         Whatever loading the page's configuration or data raises; see
         `safe_page_summary`.
     """
-    config = load_page_config(project_id, page.page_number)
-    data = load_check_data(project_id, config)
-    if get_table_state(data.page_data) is not TableState.HAS_ROWS:
+    loaded = load_page(project_id, page, comparison)
+    if loaded is None:
         return PageSummary(page)
-    ctx = CheckContext(
-        project_id=project_id,
-        config=config,
-        data=data,
-        survey_columns=get_df_columns(data.page_data),
-    )
-    window = comparison_window(
-        ctx, comparison.period, comparison.today, comparison.week_start
-    )
-    rows = catalogue.check_health_rows(ctx, catalogue.nav_items(ctx), window)
-    by_slug = {row.item.slug: row for row in rows}
+    ctx, window, by_slug = loaded.ctx, loaded.window, loaded.rows
+    rows = list(by_slug.values())
     progress_row = by_slug.get(PROGRESS)
-    progress = _progress(ctx, progress_row)
+    progress = page_progress(loaded)
     unavailable = [row.item.label for row in rows if row.state is RowState.ERROR]
     if progress is None and progress_row and progress_row.state is RowState.NO_ISSUES:
         # The row computed but resolve_progress did not (see `_progress`).
@@ -407,6 +519,7 @@ def page_summary(project_id: str, page: PageRef, comparison: Comparison) -> Page
         backcheck=_backcheck(by_slug.get(BACKCHECKS)),
         unavailable=tuple(unavailable),
         has_dates=window.has_dates,
+        weekly_interviews=_weekly_interviews(ctx, page, progress, comparison.today),
     )
 
 
@@ -488,6 +601,49 @@ def project_totals(pages: Sequence[PageSummary]) -> Totals:
     )
 
 
+def _safe_page_logs(project_id: str, page: PageRef) -> PageLogs | None:
+    try:
+        return page_logs(project_id, page.page_number)
+    # UI boundary: one page's logs must not stop the overview. The page is
+    # named in Activity.unavailable, which project_overview_view.main shows
+    # under the Review effort row (deferred display, see CONTRIBUTING "Error
+    # Handling Conventions"); the details are only logged.
+    except Exception:
+        logger.exception("Could not read the logs of page %r", page.page_name)
+        return None
+
+
+def project_activity(
+    project_id: str,
+    pages: Sequence[PageRef],
+    comparison: Comparison,
+    summaries: Sequence[PageSummary],
+) -> Activity:
+    """Return the review effort and weekly series across the included pages.
+
+    Parameters
+    ----------
+    project_id : str
+        The project.
+    pages : Sequence[PageRef]
+        The included pages, from `overview_pages`.
+    comparison : Comparison
+        The comparison period the effort's changes are measured over.
+    summaries : Sequence[PageSummary]
+        The pages' summaries, whose weekly interviews are stacked.
+    """
+    read = [(page, _safe_page_logs(project_id, page)) for page in pages]
+    logs = [page_log for _, page_log in read if page_log is not None]
+    return Activity(
+        effort=effort(logs, comparison.start),
+        weekly_corrections=weekly_corrections(logs),
+        weekly_interviews=tuple(
+            count for summary in summaries for count in summary.weekly_interviews
+        ),
+        unavailable=tuple(page.page_name for page, logs in read if logs is None),
+    )
+
+
 def build_overview(
     project_id: str, settings: SummaryReportSettings, comparison: Comparison
 ) -> ProjectOverview:
@@ -508,14 +664,13 @@ def build_overview(
         One summary per included page, in navigation order, and the totals.
     """
     page_names = ConfigurationService(project_id).get_page_names()
-    pages = tuple(
-        safe_page_summary(project_id, page, comparison)
-        for page in overview_pages(settings, page_names)
-    )
+    refs = overview_pages(settings, page_names)
+    pages = tuple(safe_page_summary(project_id, page, comparison) for page in refs)
     return ProjectOverview(
         title=settings.title,
         description=settings.description,
         since=comparison.since if any(page.has_dates for page in pages) else None,
         pages=pages,
         totals=project_totals(pages),
+        activity=project_activity(project_id, refs, comparison, pages),
     )
