@@ -449,10 +449,8 @@ class LoadedPage:
     rows: dict[str, HealthRow]
 
 
-def load_page(
-    project_id: str, page: PageRef, comparison: Comparison
-) -> LoadedPage | None:
-    """Read a page and compute its Summary rows; None when it has no rows.
+def load_context(project_id: str, page: PageRef) -> CheckContext | None:
+    """Read a page the way its check page reads it; None when it has no rows.
 
     Raises
     ------
@@ -463,12 +461,27 @@ def load_page(
     data = load_check_data(project_id, config)
     if get_table_state(data.page_data) is not TableState.HAS_ROWS:
         return None
-    ctx = CheckContext(
+    return CheckContext(
         project_id=project_id,
         config=config,
         data=data,
         survey_columns=get_df_columns(data.page_data),
     )
+
+
+def load_page(
+    project_id: str, page: PageRef, comparison: Comparison
+) -> LoadedPage | None:
+    """Read a page and compute its Summary rows; None when it has no rows.
+
+    Raises
+    ------
+    Exception
+        Whatever loading the page's configuration or data raises.
+    """
+    ctx = load_context(project_id, page)
+    if ctx is None:
+        return None
     window = comparison_window(
         ctx, comparison.period, comparison.today, comparison.week_start
     )

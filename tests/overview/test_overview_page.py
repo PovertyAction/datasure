@@ -24,6 +24,14 @@ PAGE_NAMES = ["Household", "Individual", "Endline"]
 DETAILS_KEY = "project_overview_details_page"
 
 
+class _Included(list):
+    """The included page IDs each test fills, and their breakdown columns."""
+
+    def __init__(self):
+        super().__init__()
+        self.breakdowns: dict[str, list[str]] = {}
+
+
 def _overview_app():
     import runpy
     from pathlib import Path
@@ -43,7 +51,8 @@ def mock_database_functions():
 def included(tmp_path):
     """Three dated pages and a correction log in a temp cache.
 
-    Yields the list of included page IDs, which each test fills.
+    Yields the list of included page IDs, which each test fills, with
+    their breakdown columns in ``.breakdowns``.
     """
 
     def fake_cache_path(*parts):
@@ -51,7 +60,7 @@ def included(tmp_path):
         path.parent.mkdir(parents=True, exist_ok=True)
         return path
 
-    pages: list[str] = []
+    pages = _Included()
     clear_headline_cache()
     with (
         patch("datasure.utils.cache_utils.get_cache_path", fake_cache_path),
@@ -60,7 +69,11 @@ def included(tmp_path):
         patch(
             "datasure.overview.settings.load_summary_report",
             lambda _path: SummaryReportSettings(
-                enabled=True, title="Endline 2026", included_pages=pages
+                enabled=True,
+                title="Endline 2026",
+                included_pages=pages,
+                breakdowns=pages.breakdowns,
+                suppression_threshold=2,
             ),
         ),
     ):
@@ -81,6 +94,7 @@ def included(tmp_path):
                     "key": ["k1", "k2", "k3"],
                     "hhid": ["h1", "h2", "h2"],
                     "when": [date(2026, 11, 20), date(2026, 11, 27), date.today()],
+                    "district": ["North", "North", "South"],
                 }
             )
             duckdb_save_table(PROJECT_ID, survey, name.lower(), "raw")
@@ -157,3 +171,27 @@ def test_reviewer_names_are_never_shown(included):
     at = _run(included, ["household"])
 
     assert "Ama" not in _text(at)
+
+
+def test_no_breakdown_without_breakdown_columns(included):
+    at = _run(included, ["household"])
+
+    assert not at.selectbox
+
+
+def test_a_breakdown_with_its_privacy_notice_and_caption(included):
+    included.breakdowns["household"] = ["district", "hhid"]
+
+    at = _run(included, ["household"])
+
+    assert not at.exception
+    (selector,) = at.selectbox
+    # hhid is the page's survey ID, so it is never offered.
+    assert selector.options == ["district"]
+    table = at.dataframe[-1].value
+    assert table["Group"].to_list() == ["North", "South", "All submissions"]
+    # South has 1 submission, below the threshold of 2; North is then the
+    # only other group, so it is hidden too.
+    assert table["Submissions"].to_list() == ["hidden", "<2", "3"]
+    assert "hidden to protect respondent privacy" in _text(at)
+    assert "Missing Values is left out" in _text(at)

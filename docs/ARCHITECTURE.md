@@ -72,7 +72,8 @@ src/datasure/
 ├── overview/               # Project Overview (no Streamlit): settings.py holds
 │                           # the Summary Report settings, builder.py the
 │                           # cross-page summary, activity.py the review effort
-│                           # and weekly series, details.py one page's details
+│                           # and weekly series, details.py one page's details,
+│                           # breakdowns.py its suppressed breakdowns
 ├── models/
 │   ├── schemas.py          # Pydantic models
 │   └── enums.py            # Prep action/method enums
@@ -275,7 +276,9 @@ An opt-in page for PIs and donors, registered first under "DQA Reports"
 (`app.py`) only when `SummaryReportSettings.shows_overview` holds: enabled,
 with at least one existing page included. It shows aggregates only, never
 rows, identifiers, GPS points, free text, column names or reviewer names;
-any field added to it must keep to that.
+any field added to it must keep to that. The one exception is a breakdown:
+the column a field data manager chose (never an identifier or GPS column)
+and its values as group labels, with small groups suppressed.
 
 - **Settings.** `overview/settings.py`: `SummaryReportSettings` (enable
   toggle, title, description, `included_pages`) saved as
@@ -286,7 +289,11 @@ any field added to it must keep to that.
   from the saved settings, so it both sets them up and edits them. Pages
   are included by `page_name_id`, the ID their settings files and check
   tables use, so removing a page never moves an include onto another; an
-  include for a page that no longer exists is kept but ignored.
+  include for a page that no longer exists is kept but ignored. The dialog
+  also sets up to `MAX_BREAKDOWNS` (3) breakdown columns per included page
+  (`breakdowns`, keyed the same way; `_breakdown_picker` offers
+  `breakdowns.breakdown_choices` and warns above `MANY_VALUES`, 50, distinct
+  values) and the `suppression_threshold` (default 5, 2 to 100).
 - **Builder.** `overview/builder.py`. `build_overview(project_id, settings,
   comparison)` returns a `ProjectOverview`: one `PageSummary` per included
   page and the `Totals`. It computes no check itself: each page is loaded
@@ -331,15 +338,43 @@ any field added to it must keep to that.
   the change only when it computed, and no reasons), backcheck figures when
   Backchecks is ready (the row's `rate` and attributions, with
   `backchecks_rate_change` and `backchecks_coverage` from
-  `backchecks/report_ui.py`) and `ActionCounts` by action.
+  `backchecks/report_ui.py`) and `ActionCounts` by action, and the page's
+  saved breakdown columns still allowed (`breakdown_columns`).
   `safe_page_details` turns a raise into `PAGE_ERROR`.
+- **Breakdowns.** `overview/breakdowns.py`: `page_breakdown(project_id,
+  page, column, threshold)` returns a `Breakdown` of one page by one column
+  (survey rows, as text, blanks as "(no value)"), with suppression already
+  applied; `builder.load_context` reads the page. Columns are limited to
+  `breakdown_choices`: every survey column but the identifiers mapped in the
+  page config (`survey_key`, `survey_id`, `enumerator`, `team`,
+  `backchecker`, `backchecker_team`) and the page's GPS columns
+  (`gpschecks.compute.gps_setting_columns`, including a geopoint's
+  SurveyCTO parts); `allowed_columns` re-applies this at display time, so a
+  column mapped as an identifier after it was chosen is never shown.
+  `group_table` keeps the 15 largest groups (ties by label) and folds the
+  rest into "Other", then suppresses: a group below the threshold is
+  `Hidden.PRIMARY` ("<N"), and when exactly one is, the smallest shown group
+  is `Hidden.SECONDARY` ("hidden"). A hidden group's numbers are dropped, so
+  they never reach the view; `Breakdown.suppressed` drives the privacy
+  notice, and the page totals are never suppressed. Open issues by group
+  come from `catalogue.enumerator_other_checks` with the breakdown column as
+  the scope's enumerator and `slugs=ISSUE_CHECKS` (Duplicates, Outliers &
+  Constraints, GPS Checks): the same counters the Enumerator page uses, so
+  a record holding a duplicated ID counts once. Missing Values has no such
+  counter, and the Backchecks counter leaves out mismatches attributed to
+  the backchecker or respondent, so both are left out. No group targets
+  yet: count and share only.
 - **View.** `views/project_overview_view.py` draws each page's card in its
   own `st.fragment` (calling `safe_page_summary`), then fills the totals row,
   placed above the cards, from `project_totals`. Below them it draws the
   effort row and the weekly charts stacked by page, from
   `project_activity`, and the Survey details fragment: an
   `st.segmented_control` of the included pages, computing only the chosen
-  one with `safe_page_details`. Page-level AppTest tests live in
+  one with `safe_page_details`. When the page has breakdown columns, a
+  nested `_breakdown_section` fragment draws a "Break down by" selectbox,
+  the table (with an "All submissions" total), a bar chart of the groups
+  shown, the privacy notice when `suppressed`, and a caption naming the
+  checks counted. Page-level AppTest tests live in
   `tests/overview/test_overview_page.py`, which runs the view file with the
   real Streamlit, since `tests/views` imports views against a mock.
 
@@ -766,7 +801,9 @@ travel.
 - **Summary Report.** Export includes the settings file only when the
   project has one. Apply (`merge_summary_report`) keeps the project's own
   enable toggle, title and description when it has any, else takes the
-  bundle's, and adds the bundle's included pages to its own.
+  bundle's, adds the bundle's included pages to its own, takes the bundle's
+  breakdown columns for pages it has none for, and keeps the higher
+  suppression threshold, so an import never loosens it.
 - **Versions.** Export sets `bundle_version` (`BUNDLE_VERSION`). A bundle
   without it predates check tables and missing codes; it still applies, and
   the import dialog warns that those aren't included

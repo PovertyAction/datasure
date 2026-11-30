@@ -22,6 +22,11 @@ SUMMARY_REPORT_FILE = "summary_report_settings.json"
 
 TITLE_MAX_LENGTH = 120
 DESCRIPTION_MAX_LENGTH = 1000
+# Breakdown columns a page can have, and the suppression threshold's bounds.
+MAX_BREAKDOWNS = 3
+DEFAULT_SUPPRESSION_THRESHOLD = 5
+MIN_SUPPRESSION_THRESHOLD = 2
+MAX_SUPPRESSION_THRESHOLD = 100
 
 
 class SummaryReportSettings(BaseModel):
@@ -38,12 +43,23 @@ class SummaryReportSettings(BaseModel):
     included_pages : list[str]
         The ``page_name_id`` of each HFC page the overview includes. A page
         not listed is left out, so a new page starts left out.
+    breakdowns : dict[str, list[str]]
+        Up to `MAX_BREAKDOWNS` columns each page, by ``page_name_id``, can be
+        broken down by in Survey details. Pages with none are left out.
+    suppression_threshold : int
+        Breakdown groups with fewer submissions than this are hidden.
     """
 
     enabled: bool = False
     title: str = Field("", max_length=TITLE_MAX_LENGTH)
     description: str = Field("", max_length=DESCRIPTION_MAX_LENGTH)
     included_pages: list[str] = Field(default_factory=list)
+    breakdowns: dict[str, list[str]] = Field(default_factory=dict)
+    suppression_threshold: int = Field(
+        DEFAULT_SUPPRESSION_THRESHOLD,
+        ge=MIN_SUPPRESSION_THRESHOLD,
+        le=MAX_SUPPRESSION_THRESHOLD,
+    )
 
     @field_validator("title", "description")
     @classmethod
@@ -54,6 +70,46 @@ class SummaryReportSettings(BaseModel):
     @classmethod
     def _unique(cls, value: list[str]) -> list[str]:
         return list(dict.fromkeys(value))
+
+    @field_validator("breakdowns")
+    @classmethod
+    def _breakdowns(cls, value: dict[str, list[str]]) -> dict[str, list[str]]:
+        kept = {}
+        for page, columns in value.items():
+            unique = list(dict.fromkeys(columns))
+            if len(unique) > MAX_BREAKDOWNS:
+                raise ValueError(
+                    f"A page can have at most {MAX_BREAKDOWNS} breakdown columns."
+                )
+            if unique:
+                kept[page] = unique
+        return kept
+
+    def breakdown_columns(self, page_id: str) -> list[str]:
+        """Return the columns a page, by ``page_name_id``, can be broken down by."""
+        return list(self.breakdowns.get(page_id, []))
+
+    def with_breakdowns(
+        self, breakdowns: dict[str, list[str]]
+    ) -> "SummaryReportSettings":
+        """Return a copy with the given pages' breakdown columns set.
+
+        Pages not in `breakdowns`, such as a page removed since, keep their
+        saved columns; a page given no columns has none.
+
+        Parameters
+        ----------
+        breakdowns : dict[str, list[str]]
+            Each page's breakdown columns, by ``page_name_id``.
+        """
+        kept = {
+            page: columns
+            for page, columns in self.breakdowns.items()
+            if page not in breakdowns
+        }
+        return SummaryReportSettings.model_validate(
+            {**self.model_dump(), "breakdowns": {**kept, **breakdowns}}
+        )
 
     def included(self, page_ids: Collection[str]) -> list[str]:
         """Return the pages among `page_ids` the overview includes, in their order.
@@ -128,7 +184,10 @@ def merge_summary_report(
 
     The project's own enable toggle, title and description are kept when it
     has any; otherwise the bundle's are used. Includes are combined, so the
-    bundle's pages are added and the project's own stay included.
+    bundle's pages are added and the project's own stay included. Breakdown
+    columns are taken from the bundle for the pages the project has none
+    for, and the stricter (higher) suppression threshold is kept, so an
+    import never loosens it.
 
     Parameters
     ----------
@@ -143,6 +202,10 @@ def merge_summary_report(
         update={
             "included_pages": list(
                 dict.fromkeys(local.included_pages + incoming.included_pages)
-            )
+            ),
+            "breakdowns": {**incoming.breakdowns, **local.breakdowns},
+            "suppression_threshold": max(
+                local.suppression_threshold, incoming.suppression_threshold
+            ),
         }
     )
