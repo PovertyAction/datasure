@@ -139,12 +139,21 @@ def dataset_context(project_id: str, alias: str) -> DictionaryContext:
 # --- The controls ------------------------------------------------------------
 
 
+def _form_unknown(context: DictionaryContext) -> bool:
+    """Whether the dataset's form lists aren't known: SurveyCTO, not loaded."""
+    return context.source == SURVEYCTO_SOURCE and context.columns is None
+
+
 def _stored_report(context: DictionaryContext) -> CheckReport | None:
     if context.stored is None:
         return None
-    return CheckReport(
-        check_overlay(context.stored, context.columns, context.auto), context.stored
+    issues = check_overlay(
+        context.stored,
+        context.columns,
+        context.auto,
+        form_unknown=_form_unknown(context),
     )
+    return CheckReport(issues, context.stored)
 
 
 def start_state(context: DictionaryContext) -> dict:
@@ -158,17 +167,24 @@ def start_state(context: DictionaryContext) -> dict:
     }
 
 
-def _take_upload(context: DictionaryContext, state: dict, uploaded, mode: str) -> None:
-    """Check a newly uploaded template once, or go back to the stored one."""
+def _take_upload(
+    context: DictionaryContext, state: dict, uploaded, mode: str, cleared: bool
+) -> None:
+    """Check a newly uploaded template once, or go back to the stored one.
+
+    ``cleared`` says the uploader was emptied by the user. An uploader that
+    is empty because it was just drawn again (after Back, or another mode)
+    keeps the upload.
+    """
     if uploaded is None:
-        if state["upload_id"] is not None:
+        if cleared and state["upload_id"] is not None:
             state.update(start_state(context) | {"mode": mode})
         return
     if uploaded.file_id == state["upload_id"]:
         return
     auto = context.auto if mode == AUTO_TEMPLATE else None
     # Before its first load, a SurveyCTO form's own lists aren't known.
-    form_unknown = mode == AUTO_TEMPLATE and context.columns is None
+    form_unknown = mode == AUTO_TEMPLATE and _form_unknown(context)
     report = check_template(
         uploaded.getvalue(), context.columns, auto, form_unknown=form_unknown
     )
@@ -257,10 +273,13 @@ def render_controls(
     )
     template = None
     if mode in TEMPLATE_MODES:
+        # Streamlit drops an uploader's state when a run doesn't draw it, so
+        # one missing from session state is new, not cleared by the user.
+        drawn_before = key("dict_upload") in st.session_state
         uploaded = st.file_uploader(
             "Template", type="xlsx", key=key("dict_upload"), help=UPLOAD_HELP
         )
-        _take_upload(context, state, uploaded, mode)
+        _take_upload(context, state, uploaded, mode, cleared=drawn_before)
         template = state["template"]
         if uploaded is None and template is not None:
             st.caption(f":material/description: Using the {state['template_name']}.")

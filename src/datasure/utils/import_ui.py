@@ -31,6 +31,7 @@ from datasure.connectors.scto import (
 from datasure.processing.data_dictionary import (
     MODE_LABELS,
     TEMPLATE_MODES,
+    modes_for,
 )
 from datasure.utils.cache_utils import get_cache_path
 from datasure.utils.dataset_list import (
@@ -617,8 +618,10 @@ def _choose_source() -> None:
     state = _state()
     source = _widget("source")
     if source != state["source"]:
-        # Answers for one source don't carry over to the other.
+        # Answers for one source don't carry over to the other, nor does the
+        # Dictionary step, whose modes depend on the source.
         state.update(source=source, values={})
+        state.pop("dictionary", None)
     _go(STEP_CONNECTION)
 
 
@@ -954,6 +957,9 @@ def _dictionary_controls() -> dict:
 def _collect_dictionary(_project_id: str) -> dict:
     controls = _dictionary_controls()["controls"]
     mode = controls["mode"]
+    if mode not in modes_for(_state()["source"]):
+        # Saving would register the dataset, then refuse its dictionary.
+        raise _StepError("Choose a dictionary option for this source.")
     in_template_mode = mode in TEMPLATE_MODES
     if in_template_mode and controls["template"] is None:
         raise _StepError(
