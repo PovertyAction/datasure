@@ -183,3 +183,9 @@ class TestBreakdowns:
             "individual": ["arm"],
         }
         assert merged.suppression_threshold == 10
+
+    def test_merge_keeps_the_stricter_threshold(self):
+        local = SummaryReportSettings(title="Ours", suppression_threshold=5)
+        incoming = SummaryReportSettings(suppression_threshold=10)
+
+        assert merge_summary_report(local, incoming).suppression_threshold == 10

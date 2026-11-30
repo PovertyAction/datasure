@@ -288,7 +288,9 @@ An opt-in page for PIs and donors, registered first under "DQA Reports"
 (`app.py`) only when `SummaryReportSettings.shows_overview` holds: enabled,
 with at least one existing page included. It shows aggregates only, never
 rows, identifiers, GPS points, free text, column names or reviewer names;
-any field added to it must keep to that.
+any field added to it must keep to that. The one exception is a breakdown:
+the column a field data manager chose (never an identifier or GPS column)
+and its values as group labels, with small groups suppressed.
 
 - **Settings.** `overview/settings.py`: `SummaryReportSettings` (enable
   toggle, title, description, `included_pages`) saved as
@@ -810,9 +812,10 @@ travel.
   the local one, other local labels are kept.
 - **Summary Report.** Export includes the settings file only when the
   project has one. Apply (`merge_summary_report`) keeps the project's own
-  enable toggle, title, description and suppression threshold when it has
-  any, else takes the bundle's, adds the bundle's included pages to its own,
-  and takes the bundle's breakdown columns for pages it has none for.
+  enable toggle, title and description when it has any, else takes the
+  bundle's, adds the bundle's included pages to its own, takes the bundle's
+  breakdown columns for pages it has none for, and keeps the higher
+  suppression threshold, so an import never loosens it.
 - **Versions.** Export sets `bundle_version` (`BUNDLE_VERSION`). A bundle
   without it predates check tables and missing codes; it still applies, and
   the import dialog warns that those aren't included

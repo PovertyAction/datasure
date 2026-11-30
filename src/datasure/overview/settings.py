@@ -182,11 +182,12 @@ def merge_summary_report(
 ) -> SummaryReportSettings:
     """Merge a configuration bundle's Summary Report settings into the local ones.
 
-    The project's own enable toggle, title, description and suppression
-    threshold are kept when it has any; otherwise the bundle's are used.
-    Includes are combined, so the bundle's pages are added and the project's
-    own stay included. Breakdown columns are taken from the bundle for the
-    pages the project has none for.
+    The project's own enable toggle, title and description are kept when it
+    has any; otherwise the bundle's are used. Includes are combined, so the
+    bundle's pages are added and the project's own stay included. Breakdown
+    columns are taken from the bundle for the pages the project has none
+    for, and the stricter (higher) suppression threshold is kept, so an
+    import never loosens it.
 
     Parameters
     ----------
@@ -203,5 +204,8 @@ def merge_summary_report(
                 dict.fromkeys(local.included_pages + incoming.included_pages)
             ),
             "breakdowns": {**incoming.breakdowns, **local.breakdowns},
+            "suppression_threshold": max(
+                local.suppression_threshold, incoming.suppression_threshold
+            ),
         }
     )
