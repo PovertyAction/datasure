@@ -4,6 +4,14 @@ import sys
 
 import streamlit as st
 
+from datasure.overview.settings import (
+    DESCRIPTION_MAX_LENGTH,
+    TITLE_MAX_LENGTH,
+    SummaryReportSettings,
+    load_summary_report,
+    save_summary_report,
+    summary_report_path,
+)
 from datasure.utils.config_utils import (
     ConfigurationService,
     add_check_configuration_form,
@@ -12,6 +20,7 @@ from datasure.utils.config_utils import (
     render_configuration_table,
 )
 from datasure.utils.duckdb_utils import duckdb_get_aliases
+from datasure.utils.names import name_id
 from datasure.utils.navigations_utils import (
     add_demo_navigation,
     demo_callout,
@@ -24,7 +33,12 @@ from datasure.utils.onboarding_utils import (
     demo_expander,
     is_demo_project,
 )
-from datasure.utils.ui_utils import page_header, section_header
+from datasure.utils.ui_utils import (
+    page_header,
+    queue_notice,
+    section_header,
+    show_queued_notices,
+)
 
 # Add demo navigation and guidance (skip during tests)
 if "pytest" not in sys.modules:
@@ -112,6 +126,105 @@ def _render_configurations_display(config_service: ConfigurationService) -> None
         render_configuration_table(check_config_log)
 
 
+SUMMARY_REPORT_NOTICES = "summary_report"
+
+
+def _summary_report_from_form(
+    saved: SummaryReportSettings,
+    enabled: bool,
+    title: str,
+    description: str,
+    includes: dict[str, bool],
+) -> SummaryReportSettings:
+    """Return the settings the Summary Report form sets.
+
+    Includes are keyed by each page's ``page_name_id``; pages not on the
+    form keep their saved choice.
+    """
+    return SummaryReportSettings(
+        enabled=enabled,
+        title=title,
+        description=description,
+        included_pages=saved.included_pages,
+    ).with_includes(includes)
+
+
+def _render_summary_report(
+    project_id: str, config_service: ConfigurationService
+) -> None:
+    """Render the Summary Report section: the Project Overview page's settings.
+
+    The enable toggle, the project title and description, and an include
+    toggle per HFC page. Saving reruns the app so the navigation shows or
+    hides Project Overview at once.
+
+    Args:
+        project_id: Current project ID
+        config_service: Service instance for configuration operations
+    """
+    st.divider()
+    section_header("Summary Report", icon=":material/summarize:")
+    st.caption(
+        "Project Overview sums up the included pages for PIs and donors. It "
+        "shows totals only, never individual records, IDs, names or column names."
+    )
+    show_queued_notices(SUMMARY_REPORT_NOTICES)
+    page_names = config_service.get_page_names()
+    if not page_names:
+        st.info("Add a check configuration to include its page in the summary report.")
+        return
+
+    path = summary_report_path(project_id)
+    saved = load_summary_report(path)
+    with st.form(f"summary_report__{project_id}"):
+        enabled = st.toggle(
+            "Show Project Overview",
+            value=saved.enabled,
+            key=f"summary_report_enabled__{project_id}",
+            help="Adds Project Overview at the top of DQA Reports when at least "
+            "one page is included.",
+        )
+        title = st.text_input(
+            "Project title",
+            value=saved.title,
+            max_chars=TITLE_MAX_LENGTH,
+            key=f"summary_report_title__{project_id}",
+        )
+        description = st.text_area(
+            "Description",
+            value=saved.description,
+            max_chars=DESCRIPTION_MAX_LENGTH,
+            key=f"summary_report_description__{project_id}",
+        )
+        st.markdown("**Pages to include**")
+        includes = {}
+        for page_name in page_names:
+            page_id = name_id(page_name)
+            includes[page_id] = st.toggle(
+                page_name,
+                value=page_id in saved.included_pages,
+                key=f"summary_report_include__{project_id}__{page_id}",
+            )
+        submitted = st.form_submit_button("Save Summary Report", type="primary")
+
+    if not submitted:
+        return
+    settings = _summary_report_from_form(
+        saved, bool(enabled), title or "", description or "", includes
+    )
+    save_summary_report(path, settings)
+    if settings.enabled and not settings.included(list(includes)):
+        queue_notice(
+            SUMMARY_REPORT_NOTICES,
+            "warning",
+            "Saved. Include at least one page to show Project Overview.",
+        )
+    else:
+        queue_notice(SUMMARY_REPORT_NOTICES, "success", "Summary Report saved.")
+    # The navigation is built at the start of a run, so rerun to update it.
+    st.rerun()
+
+
 def _render_navigation(config_service: ConfigurationService) -> None:
     """
     Render page navigation or demo next action.
@@ -169,6 +282,7 @@ def main() -> None:
 
     _render_configuration_actions(project_id, alias_list)
     _render_configurations_display(config_service)
+    _render_summary_report(project_id, config_service)
     _render_navigation(config_service)
 
 

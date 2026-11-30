@@ -32,6 +32,13 @@ from datasure.models.schemas import (
     ProjectConfigBundle,
     ProjectPageBundle,
 )
+from datasure.overview.settings import (
+    SUMMARY_REPORT_FILE,
+    SummaryReportSettings,
+    load_summary_report,
+    merge_summary_report,
+    save_summary_report,
+)
 from datasure.processing.correction_log import ensure_log_columns
 from datasure.processing.corrections import CorrectionProcessor
 from datasure.processing.prep import prep_apply_action
@@ -329,6 +336,13 @@ def export_project_config(
         )
     )
 
+    summary_report_file = get_cache_path(project_id, "settings") / SUMMARY_REPORT_FILE
+    summary_report = (
+        load_summary_report(summary_report_file).model_dump()
+        if summary_report_file.exists()
+        else {}
+    )
+
     return ProjectConfigBundle(
         bundle_version=BUNDLE_VERSION,
         exported_from_project=project_name,
@@ -338,6 +352,7 @@ def export_project_config(
         pages=pages,
         missing_codes=missing_codes,
         corrections=corrections,
+        summary_report=summary_report,
     )
 
 
@@ -533,6 +548,25 @@ def _write_check_tables(
             alias=check_table_name(DESCRIPTIVE_COLUMNS_TABLE, page_name),
             db_name="logs",
         )
+
+
+def _apply_summary_report(project_id: str, bundled: dict) -> None:
+    """Merge a bundle's Summary Report settings into the project's.
+
+    The project's own title, description and enable toggle are kept when
+    it has any; the bundle's included pages are added to its own (see
+    `merge_summary_report`). A bundle without them, or with settings that
+    no longer fit the model, changes nothing.
+    """
+    if not bundled:
+        return
+    try:
+        incoming = SummaryReportSettings.model_validate(bundled)
+    except ValidationError:
+        logger.warning("Ignoring Summary Report settings that do not fit the model")
+        return
+    path = get_cache_path(project_id, "settings") / SUMMARY_REPORT_FILE
+    save_summary_report(path, merge_summary_report(load_summary_report(path), incoming))
 
 
 def _merge_missing_codes(project_id: str, rows: list[dict]) -> None:
@@ -778,6 +812,7 @@ def apply_project_config(
         result.pages_created.append(page_name)
 
     _merge_missing_codes(project_id, bundle.missing_codes)
+    _apply_summary_report(project_id, bundle.summary_report)
 
     result.correction_failures.extend(
         _apply_corrections(project_id, bundle, imported_aliases, prepped_aliases)

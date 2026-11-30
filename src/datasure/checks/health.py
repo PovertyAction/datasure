@@ -583,6 +583,30 @@ def render_health_header() -> None:
     section_header("Check health", ":material/health_and_safety:")
 
 
+def _period_keys(project_id: str) -> tuple[str, str]:
+    """The view state keys of the comparison period and the week start."""
+    return f"health_period__{project_id}", f"health_week_start__{project_id}"
+
+
+def saved_comparison_period(
+    project_view_file: str | Path, project_id: str
+) -> tuple[ComparisonPeriod, Weekday]:
+    """Return the comparison period and week start saved on Summary.
+
+    Read without Streamlit, for pages that use Summary's choice without
+    drawing the box, such as Project Overview. A value that is missing or
+    no longer valid gives the default.
+    """
+    period_key, week_key = _period_keys(project_id)
+    saved = ViewState(project_view_file, PERIOD_SCOPE).values()
+    period = saved.get(period_key)
+    week_start = saved.get(week_key)
+    return (
+        ComparisonPeriod(period) if period in set(ComparisonPeriod) else DEFAULT_PERIOD,
+        Weekday(week_start) if week_start in set(Weekday) else DEFAULT_WEEK_START,
+    )
+
+
 def render_comparison_period(
     project_view_file: str | Path, project_id: str
 ) -> tuple[ComparisonPeriod, Weekday]:
@@ -608,6 +632,7 @@ def render_comparison_period(
     import streamlit as st
 
     view = ViewState(project_view_file, PERIOD_SCOPE)
+    period_key, week_key = _period_keys(project_id)
     periods = [period.value for period in ComparisonPeriod]
     with st.expander("Comparison period", icon=":material/date_range:"):
         left, right = st.columns([3, 1])
@@ -620,7 +645,7 @@ def render_comparison_period(
                 "with that many days ago; Week and Month with the start of this "
                 "week or month.",
                 **view.bind(
-                    f"health_period__{project_id}",
+                    period_key,
                     options=periods,
                     index=periods.index(DEFAULT_PERIOD.value),
                 ),
@@ -631,7 +656,7 @@ def render_comparison_period(
                 WEEKDAYS,
                 disabled=period != ComparisonPeriod.WEEK,
                 **view.bind(
-                    f"health_week_start__{project_id}",
+                    week_key,
                     options=WEEKDAYS,
                     index=WEEKDAYS.index(DEFAULT_WEEK_START.value),
                 ),

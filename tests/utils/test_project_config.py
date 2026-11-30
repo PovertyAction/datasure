@@ -1493,3 +1493,98 @@ class TestApplyResult:
 
         assert success.called is (shown == "success")
         assert error.called is (shown == "error")
+
+
+@patch("datasure.utils.project_config.CorrectionProcessor")
+@patch("datasure.utils.project_config.load_local_data")
+@patch("datasure.utils.project_config.ConfigurationService")
+class TestSummaryReport:
+    """The Summary Report settings travel with the bundle."""
+
+    @pytest.fixture(autouse=True)
+    def _data_file(self, real_duckdb):
+        data_file = real_duckdb / "household.csv"
+        data_file.write_text("KEY,age\n1,30\n")
+        self.local_paths = {"household": str(data_file)}
+        self.cache = real_duckdb
+
+    def _report_file(self, project_id):
+        from datasure.overview.settings import SUMMARY_REPORT_FILE
+
+        return self.cache / project_id / "settings" / SUMMARY_REPORT_FILE
+
+    def _export_and_parse(self):
+        bundle = export_project_config(SRC_PROJECT, "Source")
+        return parse_project_config(bundle.model_dump_json())
+
+    def test_round_trip(self, mock_service_cls, mock_load_local, mock_correction_cls):
+        from datasure.overview.settings import (
+            SummaryReportSettings,
+            load_summary_report,
+            save_summary_report,
+        )
+
+        mock_service_cls.return_value = _page_config_service()
+        _seed_source_project()
+        settings = SummaryReportSettings(
+            enabled=True,
+            title="Endline 2026",
+            description="Three districts.",
+            included_pages=[PAGE_ID],
+        )
+        save_summary_report(self._report_file(SRC_PROJECT), settings)
+
+        bundle = self._export_and_parse()
+        apply_project_config(DST_PROJECT, bundle, self.local_paths)
+
+        assert bundle.summary_report == settings.model_dump()
+        assert load_summary_report(self._report_file(DST_PROJECT)) == settings
+
+    def test_a_project_without_settings_exports_none(
+        self, mock_service_cls, mock_load_local, mock_correction_cls
+    ):
+        mock_service_cls.return_value = _page_config_service()
+        _seed_source_project()
+
+        bundle = self._export_and_parse()
+        apply_project_config(DST_PROJECT, bundle, self.local_paths)
+
+        assert bundle.summary_report == {}
+        assert not self._report_file(DST_PROJECT).exists()
+
+    def test_apply_keeps_the_projects_own_and_adds_the_bundles_pages(
+        self, mock_service_cls, mock_load_local, mock_correction_cls
+    ):
+        from datasure.overview.settings import (
+            SummaryReportSettings,
+            load_summary_report,
+            save_summary_report,
+        )
+
+        mock_service_cls.return_value = _page_config_service()
+        _seed_source_project()
+        save_summary_report(
+            self._report_file(SRC_PROJECT),
+            SummaryReportSettings(
+                enabled=True, title="Theirs", included_pages=[PAGE_ID]
+            ),
+        )
+        save_summary_report(
+            self._report_file(DST_PROJECT),
+            SummaryReportSettings(title="Ours", included_pages=["baseline"]),
+        )
+
+        apply_project_config(DST_PROJECT, self._export_and_parse(), self.local_paths)
+
+        applied = load_summary_report(self._report_file(DST_PROJECT))
+        assert (applied.enabled, applied.title) == (False, "Ours")
+        assert applied.included_pages == ["baseline", PAGE_ID]
+
+    def test_an_older_bundle_without_settings_still_parses(
+        self, mock_service_cls, mock_load_local, mock_correction_cls
+    ):
+        bundle = parse_project_config(
+            json.dumps({"exported_from_project": "Old", "exported_at": "2026-01-01"})
+        )
+
+        assert bundle.summary_report == {}
