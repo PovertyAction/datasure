@@ -43,7 +43,7 @@ Version 1.2 - Comprehensive Guide to Survey Data Quality Management
 - **Interactive Visualizations**: Charts, tables, and heatmaps for easy interpretation
 - **Audit Trails**: Complete tracking of all data corrections and modifications
 - **Demo Mode**: Guided tutorial with sample household survey data
-- **Replication Package Export**: Generate Stata or Python scripts that reproduce your complete data pipeline for sharing or archiving. For a SurveyCTO dataset the package also holds a data dictionary to share with PIs: each question's label, choices and relevance, with summary stats counted only where the question was asked
+- **Replication Package Export**: Generate Stata or Python scripts that reproduce your complete data pipeline for sharing or archiving. For a dataset with a data dictionary (built from a SurveyCTO form, or your own template) the package also holds it to share with PIs: each variable's label, choices and relevance, with summary stats counted only where the variable was asked
 
 ---
 
@@ -214,13 +214,18 @@ Local files need no connection.
 
 #### Adding a Dataset
 
-Click **Add dataset**. The dialog has three steps, and **Back** returns to the
+Click **Add dataset**. The dialog has four steps, and **Back** returns to the
 previous step without losing your answers. Nothing is saved until you
 confirm the last step.
 
 1. **Source**: choose **SurveyCTO** or **Local file**
 2. **Connection**: say where the data is (see below)
-3. **Review**: check the summary, then click **Add dataset**
+3. **Dictionary** (optional): choose the dataset's data dictionary, with the
+   same controls as the Dictionary dialog (see
+   [Data Dictionaries](#data-dictionaries)). The dataset isn't loaded yet,
+   so the template is checked on its own, and the template you can download
+   is blank
+4. **Review**: check the summary, then click **Add dataset**
 
 Adding a dataset only puts it on the list. Click **Load data** to import it,
 so you can add several datasets and load them together.
@@ -257,6 +262,10 @@ refreshed, so keep it in place; a synced folder works well.
 
 #### Working with the Dataset List
 
+Each row shows the dataset's dictionary as a badge: **Auto**, **Auto +
+template**, **Template** or **None**. A dataset with no dictionary has an
+**Add one** shortcut beside its badge, which opens the Dictionary dialog.
+
 Each row has three switches:
 
 - **Refresh**: download or re-read the dataset from its source on the next
@@ -276,9 +285,102 @@ The **⋮** menu on each row has:
 - **Edit**: opens the same dialog, filled in with the dataset's settings. The
   alias and source can't be changed. Saving a SurveyCTO dataset turns its
   Refresh and Load back on
-- **Remove**: asks first, then deletes the dataset's settings and its
-  imported, prepared and corrected data, and any stored SurveyCTO form
-  definitions. The source file or form isn't changed
+- **Dictionary**: opens the Dictionary dialog (see
+  [Data Dictionaries](#data-dictionaries))
+- **Remove**: asks first, then deletes the dataset's settings, its
+  imported, prepared and corrected data, its dictionary template and any
+  stored SurveyCTO form definitions. The source file or form isn't changed
+
+#### Data Dictionaries
+
+A data dictionary describes each variable: its label, type, choice list,
+when it's asked (relevance) and whether it holds personal information (PII).
+It appears in the preview's **Dictionary** tab and, for every dataset that
+has one, in the replication package.
+
+Each dataset has one of these modes:
+
+| Mode | For | What the dictionary is |
+| --- | --- | --- |
+| **Auto** (default) | SurveyCTO forms | Built from the form by DataSure |
+| **Auto + template** | SurveyCTO forms | Auto, with your template on top |
+| **None** (default) | Local files | No dictionary |
+| **Template** | Local files | Your template |
+
+**The Dictionary dialog** (from the row's **⋮** menu or **Add one**) has:
+
+- the mode
+- **Download pre-filled template**: an Excel workbook filled in with the
+  dataset's current dictionary. For a local file without a dictionary, it
+  lists the columns and the type DataSure infers for each; for a Stata
+  (.dta) file it also holds the file's variable and value labels. Edit it
+  and upload it back
+- **Template**: the upload, for Auto + template and Template
+- the check report: every problem in the template at once, each with its
+  sheet and row
+- a preview of the dictionary you'll get
+- **Save**, which stays disabled while the template has errors
+
+**Template columns.** The **Variables** sheet has one row per variable:
+
+| Column | What it holds |
+| --- | --- |
+| `variable` | Required. The column name, exactly as in the data |
+| `label` | What the variable holds |
+| `type` | The type, as in SurveyCTO: `text`, `integer`, `decimal`, `select_one`, `date`... |
+| `choices` | The name of the variable's list in the Choices sheet |
+| `relevance` | When the variable is asked, in SurveyCTO syntax, such as `${consent} = 1`. Summary stats count only the rows where it holds, with the project's missing codes counted apart from the answers |
+| `pii` | `yes` or `no`. Overrides DataSure's rule-based PII flag |
+
+The **Choices** sheet (optional) has one row per code: `list_name`, `value`
+(the code stored in the data) and `label`.
+
+In a SurveyCTO dataset, `relevance` names questions, as the form does: write
+`${plot_size} > 0`, not `${plot_size_1} > 0`. A relevance can only name a
+question in the same repeat as the variable, or outside any repeat.
+
+**Auto + template rules.** The template is laid over the form's dictionary,
+cell by cell:
+
+- A blank cell keeps DataSure's value, and a filled cell replaces it
+- A variable the template leaves out keeps DataSure's row
+- A list in the Choices sheet replaces DataSure's list of the same name
+- A `type`, `choices` or `relevance` you change on one column of a question
+  applies to all its columns, such as every repeat instance (`plot_size_1`,
+  `plot_size_2`) or every option of a select_multiple (`tools_1`, `tools_2`)
+- The Dictionary tab marks each value that came from your template in its
+  **from_template** column. A cell you leave as DataSure filled it isn't
+  marked, so uploading the pre-filled template unchanged gives the same
+  dictionary
+
+**What the check reports.** Errors block **Save**:
+
+- the Variables sheet, or its `variable` column, is missing
+- the template has no variables and no lists
+- a variable is listed twice
+- a variable uses a choice list that isn't defined (a list from the form
+  counts as defined)
+- two columns of the same question are given different types, lists or
+  relevance
+- a code is repeated within a list
+- a list a numeric variable uses has a code that isn't a number (a
+  select_multiple's option columns hold 0 or 1, so they don't count)
+
+Warnings allow saving:
+
+- a variable isn't in the data or the form. Auto + template leaves it out;
+  a Template keeps it, without summary stats
+- a `type` DataSure doesn't know. It's kept as written
+- a `relevance` DataSure can't read, or that names a variable not in the
+  data (for a SurveyCTO dataset, a question not in the form or in a repeat
+  that doesn't enclose the variable). Summary stats count every row for that
+  variable
+- a `pii` value other than yes or no. DataSure ignores it
+
+**New form versions.** The dictionary always uses the latest form version
+DataSure has stored, and your template is applied again by variable name.
+If a variable in your template no longer exists, the Dictionary tab and the
+Dictionary dialog say so.
 
 #### Loading Data
 
@@ -317,8 +419,10 @@ Pick an imported dataset under **Dataset** to see:
 
 - **Data metrics**: Total rows, columns and the share of missing values
 - **Data**: the imported data
-- **Dictionary**: the dataset's data dictionary. This tab says "No dictionary
-  yet" for now
+- **Dictionary**: the dataset's data dictionary in its mode, with
+  **Download dictionary (.xlsx)**. Values from your template are marked in
+  the **from_template** column. A dataset with no dictionary points you to
+  its menu
 
 **Demo Data Includes**:
 
@@ -1046,12 +1150,13 @@ click **Build Replication Package**. Confirm the PII notice and click
 [Correction Audit Trail](#correction-audit-trail) for the **Exclude reviewer
 names** option.
 
-#### Data dictionary (SurveyCTO forms)
+#### Data dictionary
 
-For a SurveyCTO form, the package's codebook is
+For a dataset with a dictionary (any mode but None, see
+[Data Dictionaries](#data-dictionaries)), the package's codebook is
 `1_docs/2_codebooks/{survey}_dictionary.xlsx`, a data dictionary to share
-with PIs. It replaces `codebook.csv`, which other datasets still get. It has
-four sheets:
+with PIs, with your template's values applied. It replaces `codebook.csv`,
+which datasets without a dictionary still get. It has four sheets:
 
 - **Instructions**: what each sheet holds and what each Variables column means
 - **Variables**: one row per raw column, with its question label, type,
@@ -1067,7 +1172,8 @@ DataSure builds the dictionary from the form definition it stores when it
 loads the data. A dataset loaded before version 1.3 has none, so the package
 is built without the dictionary and the page shows a note. To add it, turn
 **Refresh** on for the dataset on the Import page, click **Load data**, then
-build the package again. Server datasets and local files have no dictionary.
+build the package again. Server datasets have no dictionary, and local files
+have one only with a template.
 
 #### Stata variable names
 

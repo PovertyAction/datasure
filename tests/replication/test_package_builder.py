@@ -72,7 +72,7 @@ def no_form_dictionary():
             return_value=pl.DataFrame(),
         ),
         patch(
-            "datasure.replication.package_builder.build_form_dictionary",
+            "datasure.replication.package_builder.dataset_dictionary",
             return_value=None,
         ) as build,
     ):
@@ -690,7 +690,7 @@ class TestFormDictionary:
     def test_included_with_its_readme_line(self, no_form_dictionary):
         no_form_dictionary.return_value = object()
         with patch(
-            "datasure.replication.package_builder.dictionary_xlsx",
+            "datasure.replication.package_builder.dictionary_workbook",
             return_value=b"xlsx",
         ):
             zf = self._build()
@@ -704,7 +704,7 @@ class TestFormDictionary:
         """One codebook: the workbook gets the final data's Stata names and counts."""
         no_form_dictionary.return_value = object()
         with patch(
-            "datasure.replication.package_builder.dictionary_xlsx",
+            "datasure.replication.package_builder.dictionary_workbook",
             return_value=b"xlsx",
         ) as write:
             names = self._build().namelist()
@@ -744,7 +744,7 @@ class TestFormDictionary:
         no_form_dictionary.return_value = object()
         warnings: list[str] = []
         with patch(
-            "datasure.replication.package_builder.dictionary_xlsx",
+            "datasure.replication.package_builder.dictionary_workbook",
             return_value=b"xlsx",
         ):
             self._build(form_id="farm", warnings=warnings)

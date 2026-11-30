@@ -12,11 +12,19 @@ import polars as pl
 
 from datasure.connectors.local import FileConfig, ImportLogEntry
 from datasure.connectors.scto import FormConfig
+from datasure.processing.data_dictionary import (
+    TEMPLATE_MODES,
+    Template,
+    delete_overlay,
+    modes_for,
+    save_overlay,
+)
 from datasure.utils.dataset_list import SURVEYCTO_SOURCE, LoadInfo
 from datasure.utils.duckdb_utils import (
     alias_clash,
     delete_dataset_load,
     delete_form_definitions,
+    delete_stata_labels,
     duckdb_delete_rows,
     duckdb_get_table,
     duckdb_remove_table,
@@ -28,6 +36,8 @@ from datasure.utils.duckdb_utils import (
 )
 
 IMPORT_LOG = "import_log"
+# The import-log column holding each dataset's dictionary mode.
+DICTIONARY_COLUMN = "dictionary"
 
 # The switches shown on each dataset's row, by import-log column.
 FLAG_COLUMNS = ("refresh", "load", "attachments")
@@ -172,9 +182,40 @@ def set_dataset_flag(project_id: str, alias: str, column: str, value: bool) -> N
     _save_log(project_id, import_log)
 
 
+def save_dictionary_settings(
+    project_id: str, alias: str, mode: str, template: Template | None
+) -> None:
+    """Set a dataset's dictionary mode and keep or drop its template.
+
+    Auto + template and Template keep ``template`` as the dataset's overlay;
+    the other modes delete any overlay it had.
+
+    Raises
+    ------
+    ValueError
+        When the dataset's source can't use ``mode``, or a template mode has
+        no template.
+    """
+    entry = dataset_entry(project_id, alias)
+    if entry is None:
+        raise ValueError(f"Dataset '{alias}' is not in the import log")
+    if mode not in modes_for(entry.get("source") or ""):
+        raise ValueError(f"A {entry.get('source')} dataset can't use the {mode} mode")
+    overlay = template if mode in TEMPLATE_MODES else None
+    if mode in TEMPLATE_MODES and overlay is None:
+        raise ValueError(f"The {mode} mode needs a template")
+    import_log = _update_row(_get_log(project_id), alias, {DICTIONARY_COLUMN: mode})
+    _save_log(project_id, import_log)
+    if overlay is None:
+        delete_overlay(project_id, alias)
+    else:
+        save_overlay(project_id, alias, overlay)
+
+
 def remove_dataset(project_id: str, alias: str) -> None:
     """Remove a dataset: its import-log row, its imported, prepared and
-    corrected data, its stored form definitions and its load record.
+    corrected data, its stored form definitions, its dictionary template, its Stata
+    labels and its load record.
     """
     duckdb_delete_rows(
         project_id=project_id,
@@ -185,6 +226,8 @@ def remove_dataset(project_id: str, alias: str) -> None:
     )
     duckdb_remove_table(project_id, alias=alias, db_name="raw")
     delete_form_definitions(project_id, alias)
+    delete_overlay(project_id, alias)
+    delete_stata_labels(project_id, alias)
     for db_name in ("prep", "corrected"):
         if duckdb_table_exists(project_id, alias=alias, db_name=db_name):
             duckdb_remove_table(project_id, alias=alias, db_name=db_name)
