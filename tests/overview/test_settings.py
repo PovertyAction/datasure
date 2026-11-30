@@ -4,6 +4,8 @@ import pytest
 from pydantic import ValidationError
 
 from datasure.overview.settings import (
+    DEFAULT_SUPPRESSION_THRESHOLD,
+    MAX_BREAKDOWNS,
     TITLE_MAX_LENGTH,
     SummaryReportSettings,
     load_summary_report,
@@ -110,3 +112,74 @@ class TestMerge:
 
         assert (merged.enabled, merged.title) == (False, "Ours")
         assert merged.included_pages == ["individual", "household"]
+
+
+class TestBreakdowns:
+    def test_no_breakdowns_and_a_threshold_of_5_by_default(self):
+        settings = SummaryReportSettings()
+
+        assert settings.breakdown_columns("household") == []
+        assert settings.suppression_threshold == DEFAULT_SUPPRESSION_THRESHOLD == 5
+
+    def test_up_to_three_columns_per_page(self):
+        settings = SummaryReportSettings(
+            breakdowns={"household": ["district", "arm", "district", "region"]}
+        )
+
+        assert MAX_BREAKDOWNS == 3
+        assert settings.breakdown_columns("household") == [
+            "district",
+            "arm",
+            "region",
+        ]
+
+    def test_more_than_three_columns_are_rejected(self):
+        with pytest.raises(ValidationError):
+            SummaryReportSettings(breakdowns={"household": ["a", "b", "c", "d"]})
+
+    def test_a_page_with_no_columns_is_dropped(self):
+        assert SummaryReportSettings(breakdowns={"household": []}).breakdowns == {}
+
+    @pytest.mark.parametrize("threshold", [0, 1])
+    def test_a_threshold_below_2_is_rejected(self, threshold):
+        with pytest.raises(ValidationError):
+            SummaryReportSettings(suppression_threshold=threshold)
+
+    def test_with_breakdowns_sets_the_given_pages_and_keeps_the_others(self):
+        settings = SummaryReportSettings(
+            breakdowns={"midline": ["arm"], "household": ["district"]}
+        )
+
+        updated = settings.with_breakdowns({"household": [], "individual": ["arm"]})
+
+        assert updated.breakdowns == {"midline": ["arm"], "individual": ["arm"]}
+
+    def test_saved_breakdowns_load_back(self, tmp_path):
+        path = tmp_path / "summary_report_settings.json"
+        settings = SummaryReportSettings(
+            breakdowns={"household": ["district"]}, suppression_threshold=10
+        )
+
+        save_summary_report(path, settings)
+
+        assert load_summary_report(path) == settings
+
+    def test_merge_adds_the_bundles_breakdowns_for_pages_without_any(self):
+        local = SummaryReportSettings(
+            title="Ours",
+            breakdowns={"household": ["district"]},
+            suppression_threshold=10,
+        )
+        incoming = SummaryReportSettings(
+            title="Theirs",
+            breakdowns={"household": ["arm"], "individual": ["arm"]},
+            suppression_threshold=3,
+        )
+
+        merged = merge_summary_report(local, incoming)
+
+        assert merged.breakdowns == {
+            "household": ["district"],
+            "individual": ["arm"],
+        }
+        assert merged.suppression_threshold == 10
