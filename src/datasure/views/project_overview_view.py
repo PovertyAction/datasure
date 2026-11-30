@@ -2,6 +2,9 @@
 
 Built for PIs and donors, so it shows totals only: never rows, respondent
 or enumerator IDs, GPS points, free text, column names or reviewer names.
+The one exception is a breakdown: the column a field data manager chose to
+break a page down by, and its values as group labels, with small groups
+suppressed.
 The figures come from `overview.builder`; this page only draws them.
 """
 
@@ -17,7 +20,12 @@ import streamlit as st
 from datasure.checks.health import saved_comparison_period
 from datasure.checks.progress import LINE_COLOR, TARGET_COLOR
 from datasure.overview.activity import ActionCounts, Effort, WeeklyCount
-from datasure.overview.breakdowns import Breakdown, Hidden, page_breakdown
+from datasure.overview.breakdowns import (
+    NO_NUMBER,
+    Breakdown,
+    Hidden,
+    page_breakdown,
+)
 from datasure.overview.builder import (
     PAGE_ERROR,
     Activity,
@@ -54,7 +62,6 @@ TITLE = "Project Overview"
 DETAILS_KEY = "project_overview_details_page"
 BREAKDOWN_KEY = "project_overview_breakdown"
 NO_DATA = "No data loaded yet"
-NO_NUMBER = "—"
 
 
 def _change(value: float | None, since: str | None, unit: str = "") -> str | None:
@@ -406,9 +413,10 @@ def _breakdown_section(
     try:
         with st.spinner("Computing the breakdown..."):
             breakdown = page_breakdown(project_id, page, column, threshold)
-    # UI boundary: the error is shown in place of the breakdown (deferred
-    # display, see CONTRIBUTING "Error Handling Conventions"); the details
-    # are only logged, since the page is shown outside the field team.
+    # UI boundary: one breakdown's failure must not stop the rest of Survey
+    # details. The error is shown in its place; the details are only logged,
+    # since the page is shown outside the field team (see CONTRIBUTING
+    # "Error Handling Conventions").
     except Exception:
         logger.exception("Could not break page %r down", page.page_name)
         st.error(PAGE_ERROR, icon=":material/error:")
