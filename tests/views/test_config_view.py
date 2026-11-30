@@ -609,7 +609,7 @@ class TestEdgeCases:
 
 
 class TestSummaryReportSection:
-    """The Summary Report section saves Project Overview's settings."""
+    """The Summary Report section opens a dialog that sets up Project Overview."""
 
     @pytest.fixture
     def report_file(self, tmp_path):
@@ -630,30 +630,37 @@ class TestSummaryReportSection:
         service.get_page_names.return_value = list(page_names)
         return service
 
-    def _submit(self, service, toggles, title="", description="", submitted=True):
-        """Render the section with the form filled in; return st.rerun's calls."""
-        from datasure.views.config_view import _render_summary_report
+    def _fill(self, page_names, toggles, title="", description="", clicked=None):
+        """Draw the dialog filled in; ``clicked`` is "Save", "Cancel" or None.
 
+        Returns st.rerun, which saving and cancelling call to close it.
+        """
+        from datasure.views.config_view import _summary_report_dialog_body
+
+        save, cancel = Mock(), Mock()
+        save.button.return_value = clicked == "Save"
+        cancel.button.return_value = clicked == "Cancel"
         widgets = {
             "toggle": Mock(side_effect=toggles),
             "text_input": Mock(return_value=title),
             "text_area": Mock(return_value=description),
-            "form_submit_button": Mock(return_value=submitted),
+            "columns": Mock(return_value=[save, cancel]),
             "rerun": Mock(),
         }
         for name, widget in widgets.items():
             self.monkeypatch.setattr(self.st, name, widget)
-        _render_summary_report("project_1", service)
+        _summary_report_dialog_body("project_1", list(page_names))
         return widgets["rerun"]
 
-    def test_saves_the_toggle_title_description_and_includes(self, report_file):
+    def test_saving_sets_the_toggle_title_description_and_includes(self, report_file):
         from datasure.overview.settings import load_summary_report
 
-        rerun = self._submit(
-            self._service("Household HFC", "Individual HFC"),
+        rerun = self._fill(
+            ["Household HFC", "Individual HFC"],
             [True, False, True],
             title="Endline 2026",
             description="Three districts.",
+            clicked="Save",
         )
 
         saved = load_summary_report(report_file)
@@ -661,6 +668,47 @@ class TestSummaryReportSection:
         assert (saved.title, saved.description) == ("Endline 2026", "Three districts.")
         assert saved.included_pages == ["individual_hfc"]
         rerun.assert_called_once()
+
+    def test_editing_starts_from_the_saved_settings(self, report_file):
+        from datasure.overview.settings import (
+            SummaryReportSettings,
+            save_summary_report,
+        )
+
+        save_summary_report(
+            report_file,
+            SummaryReportSettings(
+                enabled=True, title="Endline", included_pages=["endline"]
+            ),
+        )
+
+        self._fill(["Household HFC", "Endline"], [True, False, True])
+
+        toggles = [c.kwargs["value"] for c in self.st.toggle.call_args_list]
+        assert toggles == [True, False, True]
+        assert self.st.text_input.call_args.kwargs["value"] == "Endline"
+
+    def test_an_edit_saves_over_the_previous_settings(self, report_file):
+        from datasure.overview.settings import (
+            SummaryReportSettings,
+            load_summary_report,
+            save_summary_report,
+        )
+
+        save_summary_report(
+            report_file,
+            SummaryReportSettings(
+                enabled=True, title="Old", included_pages=["household_hfc"]
+            ),
+        )
+
+        self._fill(
+            ["Household HFC", "Endline"], [True, False, True], "New", clicked="Save"
+        )
+
+        saved = load_summary_report(report_file)
+        assert saved.title == "New"
+        assert saved.included_pages == ["endline"]
 
     def test_includes_are_keyed_by_page_id_so_a_removed_page_moves_nothing(
         self, report_file
@@ -677,13 +725,38 @@ class TestSummaryReportSection:
             SummaryReportSettings(enabled=True, included_pages=["midline"]),
         )
 
-        self._submit(self._service("Household HFC", "Endline"), [True, False, False])
+        self._fill(["Household HFC", "Endline"], [True, False, False], clicked="Save")
 
         saved = load_summary_report(report_file)
         assert saved.included_pages == ["midline"]
         assert not saved.shows_overview(["household_hfc", "endline"])
 
-    def test_toggles_start_from_the_saved_settings(self, report_file):
+    @pytest.mark.parametrize("clicked", [None, "Cancel"])
+    def test_nothing_is_saved_without_save(self, report_file, clicked):
+        rerun = self._fill(["Household HFC"], [True, True], clicked=clicked)
+
+        assert not report_file.exists()
+        assert rerun.called == (clicked == "Cancel")
+
+    def _section(self, *page_names):
+        from datasure.views.config_view import _render_summary_report
+
+        for name in ("button", "markdown"):
+            self.monkeypatch.setattr(self.st, name, Mock())
+        _render_summary_report("project_1", self._service(*page_names))
+
+    def test_the_section_offers_set_up_before_anything_is_saved(self, report_file):
+        from datasure.views.config_view import summary_report_dialog
+
+        self._section("Household HFC")
+
+        button = self.st.button.call_args
+        assert "Set Up Project Overview" in button.args[0]
+        assert button.kwargs["on_click"] is summary_report_dialog
+        assert button.kwargs["args"] == ("project_1", ["Household HFC"])
+        assert "**Off**" in self.st.markdown.call_args[0][0]
+
+    def test_the_section_offers_edit_and_the_status_once_saved(self, report_file):
         from datasure.overview.settings import (
             SummaryReportSettings,
             save_summary_report,
@@ -694,28 +767,27 @@ class TestSummaryReportSection:
             SummaryReportSettings(enabled=True, included_pages=["endline"]),
         )
 
-        self._submit(
-            self._service("Household HFC", "Endline"),
-            [True, False, True],
-            submitted=False,
+        self._section("Household HFC", "Endline")
+
+        assert "Edit Project Overview" in self.st.button.call_args.args[0]
+        status = self.st.markdown.call_args[0][0]
+        assert "**On**" in status
+        assert "1 of 2 pages included: Endline" in status
+
+    def test_the_status_says_when_it_is_on_but_hidden(self, report_file):
+        from datasure.overview.settings import (
+            SummaryReportSettings,
+            save_summary_report,
         )
 
-        values = [c.kwargs["value"] for c in self.st.toggle.call_args_list]
-        assert values == [True, False, True]
+        save_summary_report(report_file, SummaryReportSettings(enabled=True))
 
-    def test_nothing_is_saved_until_submitted(self, report_file):
-        rerun = self._submit(
-            self._service("Household HFC"), [True, True], submitted=False
-        )
+        self._section("Household HFC")
 
-        assert not report_file.exists()
-        rerun.assert_not_called()
+        assert "On, but hidden" in self.st.markdown.call_args[0][0]
 
     def test_without_pages_it_says_to_add_one(self, report_file):
-        from datasure.views.config_view import _render_summary_report
-
-        self.monkeypatch.setattr(self.st, "form", Mock())
-        _render_summary_report("project_1", self._service())
+        self._section()
 
         assert "Add a check configuration" in self.st.info.call_args[0][0]
-        self.st.form.assert_not_called()
+        self.st.button.assert_not_called()
