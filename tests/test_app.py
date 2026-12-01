@@ -46,6 +46,7 @@ def _import_app(
     logo_exists: bool = True,
     footer_assets_exist: bool = True,
     query_params: dict | None = None,
+    sync_error: Exception | None = None,
 ) -> tuple:
     """Remove datasure.app from sys.modules, then re-import under controlled mocks.
 
@@ -53,7 +54,12 @@ def _import_app(
     """
     sys.modules.pop("datasure.app", None)
 
-    ss = MockSessionState(session_state or {})
+    # A MockSessionState is used as-is so a test can inspect it after a raise.
+    ss = (
+        session_state
+        if isinstance(session_state, MockSessionState)
+        else MockSessionState(session_state or {})
+    )
     st_mock = MagicMock()
     st_mock.session_state = ss
     st_mock.query_params = dict(query_params or {})
@@ -87,6 +93,7 @@ def _import_app(
         patch.object(Path, "read_text", _mock_read_text),
     ):
         cs_cls.return_value.get_page_names.return_value = list(page_names or [])
+        cs_cls.return_value.sync_output_view_files.side_effect = sync_error
         importlib.import_module("datasure.app")
 
     return st_mock, ss, cs_cls, nav_mock
@@ -425,16 +432,27 @@ class TestSidebarFooter:
 class TestProjectFromUrl:
     """``?project=<id>`` opens a registered project at the start of a session."""
 
-    def _import(self, tmp_path, project, session_state=None):
+    def _import(self, tmp_path, project, session_state=None, sync_error=None):
         registry = tmp_path / "projects.json"
         registry.write_text(
             json.dumps({"abc12345": {"name": "P", "last_used": "2025-01-01 00:00:00"}})
         )
         with patch("datasure.utils.cache_utils.get_cache_path", return_value=registry):
             _, ss, cs_cls, _ = _import_app(
-                session_state=session_state, query_params={"project": project}
+                session_state=session_state,
+                query_params={"project": project},
+                sync_error=sync_error,
             )
         return ss, cs_cls, json.loads(registry.read_text())
+
+    def test_failed_sync_leaves_no_project_open(self, tmp_path):
+        ss = MockSessionState({})
+        with pytest.raises(OSError):
+            self._import(
+                tmp_path, "abc12345", session_state=ss, sync_error=OSError("boom")
+            )
+        assert ss.st_project_id == ""
+        assert ss.st_url_project_applied is True
 
     def test_registered_project_is_opened_and_stamped(self, tmp_path):
         ss, cs_cls, registry = self._import(tmp_path, "abc12345")

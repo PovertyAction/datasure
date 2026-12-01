@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`st_url_project_applied`, kept across Exit Demo), so choosing another
   project in the app is not undone. Stamping `last_used` moved to
   `project_registry.stamp_last_used`, shared by the home page and the URL
+  parameter; it logs a registry it can't write instead of raising.
 - **Headless keyring guidance**: `secure_credentials.keyring_backend_problem`
   detects a keyring backend that can't hold credentials safely: keyring's
   "fail" backend (headless Linux with no Secret Service) and plaintext file
