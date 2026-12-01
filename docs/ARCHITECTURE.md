@@ -28,6 +28,7 @@ src/datasure/
 │   ├── health.py           #   Summary's check health rows, cached headlines
 │   ├── health_deltas.py    #   Each check's change over the comparison period
 │   ├── health_period.py    #   Comparison period and as-of helpers (no Streamlit)
+│   ├── enumerator_flags.py #   Other checks' outstanding issues by enumerator
 │   ├── summary.py          #   Data, submission and progress summary
 │   ├── missing.py          #   Missing data analysis
 │   ├── duplicates.py       #   Duplicate detection
@@ -38,7 +39,11 @@ src/datasure/
 │                           #   turns outlier corrections and acceptances
 │                           #   into log entries (no Streamlit)
 │   ├── outliers/           #   Statistical outlier detection
-│   ├── enumerator/         #   Enumerator performance
+│   ├── enumerator/         #   Enumerator performance; response_patterns/
+│                           #   compares each enumerator's answers with the
+│                           #   rest of the team; attention.py turns every
+│                           #   check's numbers into "Needs attention" reasons
+│                           #   (compute.py and attention.py have no Streamlit)
 │   ├── progress.py         #   Survey progress tracking
 │   ├── descriptive.py      #   Descriptive statistics
 │   └── backchecks/         #   Back-check comparison workflows; scope.py
@@ -51,13 +56,22 @@ src/datasure/
 │   ├── prep.py             # Data preparation operations (Polars)
 │   ├── corrections.py      # Corrections and accept entries (CorrectionProcessor)
 │   ├── correction_log.py   # Correction log schema/backfill, Action enum (no Streamlit)
-│   └── row_index.py        # Row-index parsing shared by prep and replication (no Streamlit)
+│   ├── column_names.py     # Stata name rules and mapping for replication (no Streamlit)
+│   ├── rename_plan.py      # Rename specs -> old/new pairs, collisions (no Streamlit)
+│   ├── row_index.py        # Row-index parsing shared by prep and replication (no Streamlit)
+│   └── form_dictionary.py  # SurveyCTO data dictionary: labels, relevance, PII
+│                           # rules and skip-logic stats (no Streamlit)
 ├── replication/            # Stata/Python replication package export
+├── surveycto/              # SurveyCTO form contract (xml_contract, xpath) and typed
+│                           # cast, dictionary, skip-logic stats, workbook writer and
+│                           # PII rules, adapted from surveycto_python_dict; maintained here.
+│                           # xlsform rebuilds the design JSON from the XML (HTTP 430)
 ├── models/
 │   ├── schemas.py          # Pydantic models
 │   └── enums.py            # Prep action/method enums
 ├── utils/                  # Shared utilities (DuckDB, cache, config, charts,
 │                           # credentials, SurveyCTO API, UI helpers, ...)
+│   ├── column_references.py #  Where check settings/corrections use columns (no Streamlit)
 │   ├── correction_form.py  #   Shared correction form used across pages
 │   ├── navigation.py       #   Navigation resolver and status types (no Streamlit)
 │   └── nav_ui.py           #   Shared navigation controls and render wrapper
@@ -77,7 +91,14 @@ The `archived/` directory holds legacy code and is gitignored.
 ## Data flow
 
 1. **Import** (`views/import_view.py` + `connectors/`): SurveyCTO API or local
-   files
+   files. A SurveyCTO form is typed from its compiled XML: `connectors/scto.py`
+   downloads it, parses it with `surveycto.xml_contract.parse_contract`, casts the wide
+   JSON with `cast_wide` and keeps the XML and the cast's Arrow schema per form
+   version in `logs.duckdb` (`form_definitions`), after the raw save. The schema
+   holds the field metadata Polars drops; `processing/form_dictionary.py` casts
+   raw back to it to build the data dictionary. An ID whose form XML cannot be
+   downloaded or parsed, and that is on the server's dataset list, imports as
+   a server dataset CSV instead; any other error fails the import
 2. **Storage**: per-project DuckDB databases via `utils/duckdb_utils.py`
 3. **Preparation** (`views/prep_view.py` + `processing/prep.py`): Polars
    operations recorded in a prep log for reproducibility
@@ -86,7 +107,17 @@ The `archived/` directory holds legacy code and is gitignored.
    dataset is read from the first of its `corrected`, `prep` and `raw` tables
    that exists (`load_data_with_fallback`). A table with no rows still counts,
    so a prep step or correction that removed every record shows an empty
-   dataset rather than older data
+   dataset rather than older data. `load_check_data` loads the survey data
+   and, when the page config names them, the backcheck and tracking datasets
+   this way into `CheckData`. The tracking dataset (a tracking file or a
+   master list) is used only by Progress: `CheckData.tracking_data_with_rows`
+   reaches `progress_report`, `progress_headline` and `resolve_progress`,
+   and an empty or unimported one leaves the fixed target in use.
+   `checks/progress_tracking.py` checks and keys it (`read_tracking`), gives
+   each submission its unit (`assign_units`) and computes the By unit
+   levels and the respondent statuses; `resolve_progress(ctx)` is the
+   contract other pages read the target, the achieved count and the unit
+   targets through
 6. **Corrections / replication**: apply corrections; export a replication
    package that reproduces the pipeline outside DataSure. Once an alias has a
    corrected table, any change to its prep data (a re-import, a prep step
@@ -277,6 +308,31 @@ to appear.
   delta, Outliers, is about 0.3 s in every period, and the deltas add about
   0.7 to 0.9 s to the rows end to end. A check over the budget should compute
   its delta on request.
+- **Issues by enumerator.** A catalogue entry's optional `by_enumerator`
+  function, one per check in `checks/enumerator_flags.py` (Duplicates,
+  Outliers & Constraints, GPS Checks, Backchecks), returns the check's
+  outstanding issues by enumerator as `IssueCounts`
+  (`checks/enumerator/attention.py`), for an `EnumeratorScope`
+  (`checks/headline.py`: the enumerator column and the team chosen on the
+  page). The Enumerator report's "Needs attention" list adds them to its
+  own reasons through `catalogue.enumerator_other_checks`, which asks only
+  ready checks, caches each result on the page fingerprint
+  (`health.cached_on_page`, keyed with the scope and the check's
+  `headline_view`) and returns a check whose numbers or status raise as an
+  `attention.LeftOut` the list shows (deferred display). Each function
+  starts from the check's headline through Summary's cache
+  (`health.cached_headline`, same key as `health_rows`), so the counts use
+  the headline's basis and agree with the check, and the page computes
+  nothing Summary already did. Each check module keeps the counting itself
+  (`duplicate_records_by_enumerator`, `outliers_by_enumerator`,
+  `GPSOutlierSummary.unreviewed_by`, `backcheck_mismatches_by_enumerator`),
+  returning a `headline.ByEnumerator`: the counts plus the issues with no
+  enumerator, which add up to the check's own total. A check finds its
+  issues on all its records and counts only those in the scope's team. The
+  rules that turn counts and the report's own numbers into Flagged or Watch
+  reasons, against the rest of the team, are in `attention.py` and listed
+  in the user guide; `attention_rows` runs each rule on its own and returns
+  one that raises in `AttentionList.left_out`.
 - **Render wrapper.** Every check renders through `nav_ui.run_guarded`. An
   exception becomes an error state with the traceback in an expander, is
   logged, and is remembered so the navigation marks the check until it
@@ -345,17 +401,21 @@ On a check page this is the page settings file
   Data" header.
 - **Not saved.** Pagination, search boxes and inputs inside dialogs or
   popovers are never bound, so they start fresh in a new session. Bound
-  today: Summary's "Progress by" column and time period; the Progress time
-  period and extra attempted-interview columns; the Missing Values
+  today: Summary's "Progress by" column and time period; the Progress
+  chart view, time period and follow-up queue filters (last outcome and
+  minimum attempts); the
+  Missing Values
   threshold, date column, group-by and compare columns, all-columns toggle
   and correlation columns;
   the duplicates dataset switcher, card sort, column selector and extra
   report columns; the outliers table toggles, inspected column and extra
   constraint violation columns; the GPS map colour, filter and category
   values, configuration choices, detection method, clustering column,
-  distance threshold and Show reviewed toggle; the enumerator summary
-  information pills, productivity period and week start, and the statistics
-  columns, statistics, period and week start; the backcheck comparison
+  distance threshold and Show reviewed toggle; the enumerator page's
+  period, week start and team, summary information pills, and statistics
+  columns, statistics, column and statistic (the period and week start
+  Productivity and Statistics Over Time once saved separately move to the
+  page's on first load, Productivity's first); the backcheck comparison
   filters, productivity period and week start, and staff statistics view;
   the Descriptive Stats histogram and value counts choices; and the Prepare
   Data preview's "Columns to show". Descriptive
@@ -369,8 +429,13 @@ On a check page this is the page settings file
   `ViewState.adopt_legacy` when opened: a legacy value moves into the
   check's scope (unless one is already there) and leaves the settings
   section, so old files still load and the value then behaves as view
-  state. Configuration (Progress and Summary columns and targets, Progress
-  consent and outcome) stays with the check's settings.
+  state. Configuration (Progress and Summary columns and targets, the
+  Progress field end date and completion condition) stays with the check's
+  settings. Progress targets
+  saved under the old `target` and `target_per_period` keys are read as
+  `survey_target` and `target_submissions_per_period`
+  (`progress.LEGACY_TARGET_KEYS`), but only when the page config has no
+  value for that field.
 - **Not shared.** View state is personal. `without_view_state` drops it from
   project configuration exports, together with legacy values not yet moved
   (`LEGACY_VIEW_KEYS`, which `view_factory` checks each check's legacy keys
@@ -441,8 +506,12 @@ Per project (UUID-keyed):
   correction logs `corr_log_{alias}`, the backcheck attribution logs
   `bc_attribution_{page_name_id}`, see [Correction log](#correction-log),
   each check page's check tables, such as the Descriptive Stats column
-  selection `descriptive_columns_{page_name_id}`, and the project's missing
-  codes `missing_codes_{project_id}`), JSON settings (including
+  selection `descriptive_columns_{page_name_id}`, the project's missing
+  codes `missing_codes_{project_id}`, the Stata names chosen on the
+  Replication page `stata_names_{alias}`, and the SurveyCTO form XML
+  `form_definitions`: XML and cast Arrow schema, one row per alias and form
+  version), JSON settings
+  (including
   each check page's, Prepare Data's and Corrections'
   [view state](#view-state)), and credential metadata
 - `cache/projects.json` — the project registry: `name`, `created_at`, and
@@ -604,7 +673,9 @@ selecting an encrypted backend with `PYTHON_KEYRING_BACKEND`.
 ## DataFrames and SQL
 
 Polars is the primary DataFrame library; pandas appears only at interop
-boundaries (some checks, DuckDB `fetchdf`, matplotlib/seaborn charts). DuckDB
+boundaries (some checks, DuckDB `fetchdf`, matplotlib/seaborn charts). The
+`surveycto` modules work on pyarrow tables; `pl.from_arrow` converts
+at the boundary. DuckDB
 table names pass through `_validate_table_name()`; user-supplied values in SQL
 must be parameterized, never f-string interpolated.
 

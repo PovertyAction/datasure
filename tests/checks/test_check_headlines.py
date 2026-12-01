@@ -6,6 +6,7 @@ number the check shows.
 """
 
 import json
+import sys
 from datetime import date, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
@@ -76,16 +77,17 @@ SURVEY = pl.DataFrame(
 class TestProgressHeadline:
     CONFIG = {"survey_key": "key", "survey_id": "hhid"}  # noqa: RUF012
 
-    def test_submissions_without_a_target(self, setting_file):
+    def test_completed_ids_without_a_target(self, setting_file):
+        # Without a completion condition every one of the 3 IDs is completed.
         assert progress_headline(SURVEY, setting_file, self.CONFIG) == (
-            CheckHeadline("5", "submitted interviews", informational=True, count=5)
+            CheckHeadline("3", "completed", informational=True, count=3)
         )
 
-    def test_submitted_out_of_the_target_from_the_page_config(self, setting_file):
+    def test_completed_out_of_the_target_from_the_page_config(self, setting_file):
         config = {**self.CONFIG, "survey_target": 20}
 
         assert progress_headline(SURVEY, setting_file, config) == (
-            CheckHeadline("5 / 20", "25.00% of target", informational=True, count=5)
+            CheckHeadline("3 / 20", "15.00% of target", informational=True, count=3)
         )
 
     def test_a_target_saved_in_the_check_settings_wins(self, setting_file):
@@ -94,7 +96,18 @@ class TestProgressHeadline:
 
         headline = progress_headline(SURVEY, setting_file, config)
 
-        assert (headline.value, headline.detail) == ("5 / 8", "62.50% of target")
+        assert (headline.value, headline.detail) == ("3 / 8", "37.50% of target")
+
+    def test_only_ids_meeting_the_saved_completion_condition_count(self, setting_file):
+        # h2 (age 31) and h3 (age 33) have a qualifying record; h1 does not.
+        _save_settings(
+            setting_file, "progress", {"outcome": "age", "outcome_vals": [31, 33]}
+        )
+        config = {**self.CONFIG, "survey_target": 4}
+
+        headline = progress_headline(SURVEY, setting_file, config)
+
+        assert (headline.value, headline.count) == ("2 / 4", 2)
 
 
 class TestMissingHeadline:
@@ -575,50 +588,74 @@ class TestEnumeratorHeadline:
 
     @staticmethod
     def _report_overview(data: pl.DataFrame, setting_file: str, config: dict):
-        """Run the Enumerator report; return its overview metrics by label.
+        """Run the Enumerator report; return its overview figures by label.
 
-        Streamlit and the sections after the overview are mocked; the
-        settings panel returns the page configuration as its settings.
+        Each figure is its value and its note. Streamlit and the sections
+        after the overview are mocked; the settings panel returns the page
+        configuration as its settings.
         """
-        metrics: dict[str, str] = {}
+        figures: dict[str, tuple[str, str | None]] = {}
 
         def column(*_args, **_kwargs):
             col = MagicMock()
-            col.metric.side_effect = lambda label, value, **_: metrics.update(
-                {label: value}
+            col.metric.side_effect = lambda label, value, **kw: figures.update(
+                {label: (value, kw.get("delta"))}
             )
             return col
 
         st = MagicMock()
+        st.segmented_control.return_value = None
+        st.selectbox.return_value = None
         st.columns.side_effect = lambda spec, **_: [
             column() for _ in range(spec if isinstance(spec, int) else len(spec))
         ]
-        with patch.multiple(
-            enumerator_ui,
-            st=st,
-            demo_callout=MagicMock(),
-            enumerator_report_settings=MagicMock(
-                return_value=enumerator_ui.EnumeratorSettings(**config)
+        with (
+            patch.dict(sys.modules, {"streamlit": st}),
+            patch.multiple(
+                enumerator_ui,
+                st=st,
+                demo_callout=MagicMock(),
+                enumerator_report_settings=MagicMock(
+                    return_value=enumerator_ui.EnumeratorSettings(**config)
+                ),
+                compute_enumerator_summary=MagicMock(return_value=pl.DataFrame()),
+                cached_response_patterns=MagicMock(return_value=None),
+                _render_needs_attention=MagicMock(),
+                _render_enumerator_summary_table=MagicMock(),
+                _render_enumerator_productivity=MagicMock(),
+                _render_enumerator_statistics_table=MagicMock(),
+                _render_enumerator_statistics_overtime_table=MagicMock(),
+                render_response_patterns=MagicMock(),
             ),
-            _render_enumerator_summary_table=MagicMock(),
-            _render_enumerator_productivity=MagicMock(),
-            _render_enumerator_statistics=MagicMock(),
-            _render_enumerator_statistics_overtime=MagicMock(),
         ):
             enumerator_ui.enumerator_report(
                 PROJECT_ID, data, setting_file, config, get_df_columns(data)
             )
-        return metrics
+        return figures
 
     def test_matches_the_enumerator_report_overview(self, setting_file):
         data = self._data(["e1", "e1", "e2", "e3", "e4"], [1, 20, 2, 30, 3])
 
         headline = enumerator_headline(PROJECT_ID, data, setting_file, self.CONFIG)
-        shown = self._report_overview(data, setting_file, self.CONFIG)
+        active, of_total = self._report_overview(data, setting_file, self.CONFIG)[
+            "Active in the past 7 days"
+        ]
+        assert of_total == "of 4 enumerators"
+        assert headline.value == f"{active} / 4"
 
-        active = shown[r"\# of Active enumerators (past 7 days)"]
-        total = shown[r"\# of enumerators"]
-        assert headline.value == f"{active} / {total}"
+    def test_matches_the_overview_with_future_dates_and_no_enumerator(
+        self, setting_file
+    ):
+        # e3's only submission is dated 2 days ahead, and one row has no
+        # enumerator: neither counts as active or in the total.
+        data = self._data(["e1", "e2", "e3", None], [1, 20, -2, 1])
+
+        headline = enumerator_headline(PROJECT_ID, data, setting_file, self.CONFIG)
+        active, of_total = self._report_overview(data, setting_file, self.CONFIG)[
+            "Active in the past 7 days"
+        ]
+        assert headline.value == "1 / 3"
+        assert (active, of_total) == ("1", "of 3 enumerators")
 
 
 class TestBackchecksHeadline:

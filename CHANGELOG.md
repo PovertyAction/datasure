@@ -11,9 +11,425 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Python replication scripts**: replication packages include Polars
   scripts, Parquet copies of the datasets and `data-dict.yaml` alongside the
-  Stata do-files, and the package README is Markdown (`README.md`). A step
-  the Python generator cannot translate gets a `NOTE` instead of stopping
+  Stata do-files, and the package README is Markdown (`README.md`)
+  - `py_prep_script_generator` embeds the app's own logic in
+    `3_prepare_data.py` instead of re-deriving it: `_remove_rows` (the
+    remove-masks of `RemoveRowsOperation._remove_by_condition`, rows with an
+    unknown condition kept, `""` as missing), `_drop_rows_by_index`
+    (`row_index.parse_row_indices` spans resolved against the row count at
+    run time, so negative positions work) and `_parse_flexible_datetime`
+    with `models.enums.DATETIME_FORMATS`, the list `prep.py` now reads too.
+    It translates every transform the app has, `to string` and `to number`
+    included, plus copy-of-column and rename steps
+  - `4_corrections.py` writes each new value as text and `_set_value` casts
+    it to the column's type at run time, as
+    `CorrectionProcessor._apply_modify_value` does, so `"007"` in a text
+    column stays `"007"`. Corrections and prep steps whose log `status` is
+    `Failed` are written as skipped comments
+  - A step the Python generator cannot translate gets a `NOTE` instead of
+    stopping the build, and `generate_prepare_data_script_py(on_warning=…)`
+    reports it on the Replication page, as the Stata generator does
+  - The scripts write `{survey}_prepped_replicated.parquet` and
+    `{survey}_corrected_replicated.parquet` (`REPLICATED_SUFFIX`), so a run
+    never overwrites the bundled copies of DataSure's own data
+  - Free text in generated comments (a correction's reason, a step's
+    description) is put on one line, so a line break in it can't become code
+- **Why a GPS point is an outlier** (#487, `checks/gpschecks/compute.py`):
+  `detect_outliers_with_clusters` and `detect_outliers_with_lof` add an
+  `outlier_reason` column (None for points that are not outliers), shown in
+  the outliers table, its CSV download and the map tooltip. Cluster by
+  Column gives the distance from the group center and the group's usual
+  range ("2,950 m from the E01 group center; points in this group are
+  usually within 1,210 m"); LOF gives the neighbor count and LOF score.
+  The cluster method now keeps the clustering column, with its source
+  values (missing points are grouped together and their reason says `points
+  with no <column>`), so its value shows in the table and tooltip, as they already
+  intended; it was dropped by the former `groupby().apply()`. GPS map
+  tooltips wrap at 360px (`_build_tooltip_config`) so long values stay on
+  the map, and the map names its own `outlier_status` and `color` columns
+  so they never replace a source column
+
+- **SurveyCTO data dictionary** (#398, `processing/form_dictionary.py`):
+  `build_form_dictionary(project_id, alias, raw, missing_codes)` builds an alias's
+  variable dictionary, rule-based PII flags (trusting publishable fields; no
+  Presidio, so what the rules leave open is `may_contain_pii` / `unscanned`)
+  and `stats_rows`, which count each column only over the rows where its
+  question was asked and set the project's whole-number missing codes apart
+  (`sentinels_from_missing_codes`; a code under two labels raises). `None`
+  without a stored form definition. `form_table` raises when raw's columns
+  and the stored schema differ, instead of dropping columns.
+  `dictionary_xlsx` writes the workbook (Instructions, Variables, Choices,
+  Summary stats) with `save_codebook`; flagged columns show counts, never
+  values. Instructions describes each sheet and each Variables column
+  (`VARIABLE_DESCRIPTIONS`). A calculate's label is blank and its formula is
+  in the Variables `calculation` column.
+  Choices lists each select's codes and labels once per list (`list_name`,
+  `value`, `label`), and the Variables sheet's `choices` column names the
+  list. The compiled XML does not keep XLSForm list names, so a list is
+  named after its question; withheld `search()` lists are left out
+- **Replication package** (#398): SurveyCTO aliases get
+  `1_docs/2_codebooks/{survey}_dictionary.xlsx`, listed in the README
+  (`generate_readme(include_form_dictionary=...)`), in place of
+  `codebook.csv`: `replication.codebook.final_columns` adds each final-data
+  column's `stata_name`, `final_missing_rate` and `final_unique` to the
+  Variables sheet, by name (no sample values), and columns added in Prepare
+  Data are appended. Other datasets keep `codebook.csv`. A SurveyCTO dataset
+  (`form_id` set) without a stored form definition gets no workbook and an
+  `on_warning` note (`NO_FORM_DICTIONARY`) saying to refresh the import. A
+  form the dictionary cannot read (`ValueError`, `KeyError`,
+  `pa.ArrowException` from `build_form_dictionary`) is logged and leaves the
+  workbook out with a note (`NO_FORM_DICTIONARY_BUILD`) instead of stopping
   the build
+- **Dictionary types for media SurveyCTO fills itself** (#398):
+  `build_questions` typed a `binary` field with no body control (comments,
+  text audit, audio audit) as an error, which stopped the replication
+  package. It now uses `surveycto.xlsform.binary_type` (was `_binary_type`),
+  which reads the bind's `class=`, for uploads and these fields alike
+- **Typed SurveyCTO import** (#397): `SurveyCTOClient._import_regular_form`
+  (`connectors/scto.py`) downloads the deployed form's compiled XML
+  (`SurveyCTOAPIClient.download_form_xml`, `GET /forms/{id}/xml` with the same
+  Basic auth as the data), parses it with `parse_contract` and casts the wide
+  JSON with `cast_wide`. `typed_frame` converts the Arrow table to Polars,
+  strips the UTC zone from timestamps (stored naive, as before) and keeps
+  `formdef_version` as `Int64` for the enumerator check
+- **Form definitions** (#397): `save_form_definition` / `load_form_definition`
+  (`utils/duckdb_utils.py`) keep the XML in `form_definitions` in
+  `logs.duckdb`, one row per alias and form version. Removing an import
+  removes its rows
+- **`datasure.surveycto`** (#397): the form contract (`xml_contract`,
+  `xpath`) and the typed cast (`cast`), adapted from surveycto_python_dict at
+  `d6f54f9` and maintained in DataSure from now on; `parse_contract` also
+  reads XML bytes. Upstream's offline tests for them are in
+  `tests/surveycto/`. Changes from upstream: a `search()` select's items are
+  split into its literal choices (integer values, as in ODK Collect) and
+  `Node.choice_columns`, the item naming its dataset's value and label
+  columns, and `Node.choices_known` is False until its dataset's codes are
+  read. A `search()` dataset named by a field whose calculate is not a
+  literal (`concat(...)`, `if(...)`) is left unknown (`data_source["dataset"]`
+  is `None`, `dataset_field` names the field) instead of failing the parse.
+  XPath `round` takes a halfway value toward positive infinity
+  (`round(2.5)` is 3), not to the even neighbour. A static choice filter
+  using XPath the evaluator does not implement (`normalize-space(...)`) keeps
+  every item and is marked `"unresolved"` in `Node.choice_filter`, with the
+  list read per submission, instead of failing the import
+- **`SurveyCTOAPIError.status_code`**: the HTTP status, or `None` when there
+  was no response. Every HTTP error from `SurveyCTOAPIClient` also includes up
+  to 500 characters of the response body, where SurveyCTO explains statuses
+  such as its non-standard 430. A failed submission download keeps the
+  status instead of becoming an "Unexpected error"
+- **Form definitions keep the cast's Arrow schema** (#398):
+  `save_form_definition` / `load_form_definition` also store the
+  cast's serialized Arrow schema. `form_table` casts raw back to it,
+  restoring the field metadata Polars drops. When raw holds earlier
+  batches, `merged_schema` adds their columns, so a refresh with few or no
+  new rows keeps them; earlier batches with no stored schema add raw's own
+  columns, without form metadata. The schema is worked out before raw is
+  saved, so a failure leaves raw unchanged. A `form_definitions` table from
+  1.3.0a4 gains the `arrow_schema` column on first use; its rows load with
+  no schema, and `build_form_dictionary` returns `None` for them until the
+  form is imported again. Importing an alias as a server dataset deletes its
+  definitions (`delete_form_definitions`)
+- **`utils/missing_codes.py`** (#398): `codes_by_label` and
+  `whole_number_code`, moved from `checks/missing.py` (were
+  `_get_missing_code_pairs`, `_whole_number_code`) so non-UI code can parse
+  missing codes without importing the Missing tab
+- **`datasure.surveycto` dictionary modules** (#398): the dictionary
+  (`questions`, `dictionary`, `survey`), skip-logic stats (`stats`),
+  workbook writer (`codebook`) and PII rules (`pii`), adapted from
+  surveycto_python_dict at `d6f54f9` and maintained in DataSure from now
+  on. `stats_rows`, `save_codebook` and `classify(analyzer=None)` run from
+  in-memory objects
+
+- **Enumerator Report: Needs attention**: a list near the top of the report
+  of the enumerators any check singles out, each with Flagged or Watch
+  reasons
+  - `checks/enumerator/attention.py` (Streamlit-free): `attention_rows`
+    merges reasons from the report's own numbers (activity, interview
+    length, missing answers, consent, completion, form version), Response
+    Patterns' High and Moderate badges, and other checks' `IssueCounts`.
+    Rules compare each enumerator with the rest of the team in view; rates
+    need `MIN_SUBMISSIONS` (5). Thresholds are module constants
+  - `checks/enumerator_flags.py`: one `by_enumerator` function per check
+    (Duplicates, Outliers & Constraints, GPS Checks, Backchecks), named by
+    the new `CheckEntry.by_enumerator` field. `catalogue.enumerator_other_checks`
+    asks the ready checks, caches each on the page fingerprint and returns
+    a failing check, or one whose status errors, as an `attention.LeftOut`
+    the list shows
+  - Each rule runs on its own: `attention_rows` returns an `AttentionList`
+    whose `left_out` names a rule that raised (logged), and
+    `report_ui._list_patterns` does the same for Response Patterns, so one
+    failure names itself under the list and the other reasons still show
+  - New per-check counters: `duplicates.duplicate_records_by_enumerator`,
+    `outliers.report_ui.outliers_by_enumerator`,
+    `GPSOutlierSummary.unreviewed_by`,
+    `backchecks.report_ui.backcheck_mismatches_by_enumerator` (mismatches
+    attributed to the backchecker or respondent left out). Each also counts
+    the issues on records with no enumerator (`headline.ByEnumerator`,
+    `EnumeratorMismatches.unattributed`), which `IssueCounts.unattributed`
+    carries and `attention.unattributed_notes` names under the list, so
+    each check's numbers add up to its own total. Duplicates counts records,
+    so they add up to the tab's "Records involved", not its duplicate IDs
+  - `health.cached_headline` returns a headline with its basis from Summary's
+    cache; `health.cached_on_page` caches other page-level results with it
+- **Enumerator Report: page controls**: one Period, Week starts on and Team
+  control for every section (`report_ui._render_page_controls`). The Team
+  filter narrows every section's data. The period and week start that
+  Productivity and Statistics Over Time saved separately move to the page's
+  `period` and `week_start` view state on first load
+  (`_adopt_shared_controls`)
+- **Response Patterns: Digit Preference** (#418, part of #158): a new
+  section at the bottom of the Enumerator Report, in
+  `checks/enumerator/response_patterns/` (`models.py`, `compute.py`,
+  `settings_ui.py`, `report_ui.py`). `report_ui.enumerator_report` calls
+  `render_response_patterns`, a fragment
+  - `compute.compute_response_patterns(data, settings, enumerator_col,
+    missing_codes)` (Streamlit-free) returns a `ResponsePatternResults`
+    model; the UI only renders it. Missing codes are masked before types are
+    inferred or answers scored
+  - Digit Preference pools the terminal digit of the integer part
+    (`floor(abs(x)) % 10`) across the selected integer and continuous
+    variables, skipping those with a range under 10, no variation or no
+    answers. A text column the user types as integer or continuous is
+    converted to numbers, and answers that aren't numbers count as missing
+  - Each enumerator's share of answers ending in 0 or 5 is divided by the
+    rest of the team's (everyone but that enumerator), rounded to two
+    decimals. `DIGIT_PREFERENCE_LEVELS` sets three sensitivity levels: High
+    flags at 1.25× with at least 100 responses, Medium (default) at 1.5×,
+    Low at 2×. Moderate means the next more sensitive level would flag the
+    enumerator, its response minimum included. N/A means fewer responses
+    than the minimum, or a team with no 0 or 5 endings
+  - `ResponsePatternSettings` (selected variables, type overrides, minimum
+    and warning sample sizes, and `digit_preference_sensitivity`,
+    `range_compression_sensitivity` and `categorical_sensitivity`) is saved
+    under `enumerators.response_patterns` in the page settings file;
+    settings that no longer validate fall back to the defaults
+  - `utils/column_references` lists the selected variables
+    (`_NESTED_SURVEY_SETTING_KEYS`), so renaming one in Prep warns that the
+    Enumerator stats settings use it
+- **Response Patterns: Range Compression** (#419, part of #158): a second
+  sub-tab, `compute._compute_range_compression`, on the same integer and
+  continuous variables as Digit Preference (text columns typed as numeric
+  are parsed the same way)
+  - Per variable, `sd_ratio = enum_sd / team_sd` against the rest of the
+    team, each side capped at its own 5th and 95th percentiles
+    (`TRIM_QUANTILES`) first and the ratio rounded to two decimals. An
+    enumerator's SD ratio is their lowest across variables
+    (`RangeCompressionEnumerator.variables[0]`). Mean shift is not flagged;
+    the 0–100 compression/shift score in #158 was dropped
+  - `RANGE_COMPRESSION_LEVELS`: flagged at an SD ratio of 0.65 or less
+    (High), 0.5 (Medium, default) or 0.35 (Low); `range_badge_band` gives
+    Moderate when the next more sensitive level would flag
+  - A variable is skipped for one enumerator below the minimum (or with
+    fewer than 2 answers) or when the rest of the team has no spread
+    (`SkipReason.TEAM_NO_VARIATION`)
+  - The detail's histogram (`RangeVariable.bucket_edges`) shares buckets
+    between the two series over the rest of the team's 1st to 99th
+    percentile (`HISTOGRAM_QUANTILES`), with outlying values in the end
+    buckets and whole-number edges when every answer is whole
+- **Response Patterns: Categorical Response Patterns** (#420, part of
+  #158): a third sub-tab, `compute._compute_categorical`, on categorical
+  variables
+  - Per question, each option's share for the enumerator and the rest of
+    the team, over the union of options (an option one side never chose is
+    0%). The gap is the difference in percentage points, rounded to one
+    decimal; a question's result is its largest absolute gap and the
+    enumerator's their largest across questions
+  - `CATEGORICAL_LEVELS`: flagged at a gap of 15 pp (High), 25 (Medium,
+    default) or 35 (Low); `categorical_badge_band` gives Moderate as the
+    other checks do. Options are ordered numerically where they parse as
+    numbers (`_option_counts`), so codes sort 1, 2, 10
+  - `SkipReason.TEAM_NO_RESPONSES` marks a question only the enumerator
+    answered
+- **Progress tracking-file and master-list modes**: new pure module
+  `checks/progress_tracking.py`. `TrackingSettings` (mixed into
+  `ProgressSettings`) adds `tracking_target`, `tracking_unit`,
+  `survey_unit`, `tracking_id`, `tracking_parents`, `strip_leading_zeros`
+  and `tracking_display`. `detect_mode` works the mode out from the
+  settings (never stored): no tracking dataset → `fixed`, a target column →
+  `tracking file`, none → `master list`. `normalize_keys` casts IDs and
+  units to text, trims spaces, treats blanks as missing, reads whole-number
+  floats as integers and, with the toggle, strips leading zeros; no case
+  folding. `read_tracking` returns a `TrackingReference` with
+  `TrackingIssue`s: a repeated unit or ID, a setting not chosen or a column
+  no longer there is a blocking error; a missing key drops the row with a
+  warning and count; a missing, non-numeric or negative target counts as 0
+  with a warning listing the units. `assign_units` takes units from the
+  survey's unit column (tracking file) or through the ID (master list);
+  `unit_levels` rolls parents up as sums and puts rows of units not in the
+  dataset or with a target of 0, and unexpected IDs, in an `Untracked`
+  group; `respondents` gives each master-list ID its status (Completed,
+  Attempted not completed, Pending) and lists Unexpected IDs with their
+  last submission date — #410
+- **Progress result**: `compute_progress` uses its `tracking` argument.
+  `ProgressResult` gains `issues`, `unit_levels`, `untracked_units` and
+  `respondents`; `mode` and `sections` follow the mode (By unit with a
+  tracking dataset, Respondents with a master list). In file modes the
+  target is the dataset's total and the fixed target is kept but unused; a
+  usable master list normalizes survey IDs the same way. New to-do cards:
+  Unexpected IDs, Units below 50% of target and Untracked units.
+  `compute_counts` and `progress_headline` take the tracking dataset, so
+  Summary's Progress row and its delta agree with the page. With a
+  tracking dataset's target, Completed, Remaining, % complete, the series
+  and the pace count only rows in tracked units; other completed IDs go in
+  the new `ProgressCounts.untracked_completed`, which the header names, so
+  unexpected IDs and untracked units can't reach the target. Summary's
+  headline cache key (`_page_fingerprint`) includes the tracking data. The
+  page warns when a saved Target source column is no longer offered
+  (`stale_tracking_columns`), and Prep's rename warning
+  (`find_column_references`) covers a tracking dataset's Progress settings
+  and `survey_unit` — #410
+- **`resolve_progress(ctx)`**: returns a `ProgressResolution` (mode,
+  target, achieved, basis "completed interviews" or "unique IDs", and the
+  unit and parent `unit_levels`) for Project Overview (#431, #435) — #410
+- **Progress UI**: `checks/progress_tracking_ui.py` draws By unit (level
+  and filter as per-page view state, a table sorted lowest % complete first
+  with a `ProgressColumn` bar, CSV export) and Respondents (status counts,
+  one To visit table grouped by unit lowest progress first with each unit's
+  % complete, Unexpected and Completed lists, extra master-list
+  columns, CSV exports), and the tracking issues. The settings expander
+  gains a Target source section; Total Expected Interviews is read-only in
+  file modes. The header strip names the mode and dataset, and an
+  attention pill links to the to-do cards. `progress_report` takes a
+  `TrackingSource` (alias and rows) — #410
+- **Tracking Dataset in the page config**: `render_tracking_dataset_selector`
+  in the add and edit forms (excludes the survey and backcheck datasets).
+  `CheckData` gains `tracking_data`, `tracking_state` and
+  `tracking_data_with_rows`; `load_check_data` loads it with the corrected
+  → prep → raw fallback — #410
+
+- **Progress compute layer**: `compute_progress(data, settings, as_of,
+  period="Day", tracking=None)` in `checks/progress.py` is the single, pure
+  function the Progress page and headline draw from. It returns a Pydantic
+  `ProgressResult` with `ProgressCounts` (Submissions, Unique, Completed,
+  Remaining, percentage), the over-time `series` (`SeriesPoint`: each ID
+  counted once, in the period of its first qualifying submission, with the
+  current period marked `partial`), the cumulative `target_path`, the
+  `CurrentPeriod` count against the per-period target, the `Pace`
+  (projected finish, counting today as the first day, as the days left
+  do, at the mean completions per day
+  over the 7 days up to the last submission, hidden with fewer than 3 days
+  of data or a zero pace; need-per-day
+  to the field end date), the `ProgressStatus` the header's status box
+  draws (on track, behind, no field end date, target reached, field end
+  date passed, too little data or no recent completions), the mode, the
+  visible tabs and the to-do items (none yet). `tracking` is unused until
+  tracking-file and master-list modes land — #408
+- **Progress settings**: `ProgressSettings` gains the completion condition
+  (`consent`, `consent_vals`, `outcome`, `outcome_vals`, read through
+  `condition()` and `has_condition`) and `field_end_date`. The consent and
+  outcome pickers list only categorical columns, since a date value can't be
+  saved as JSON and a failed save would leave the settings file truncated.
+  When the column changes, the saved values the new column has are saved
+  again, so `progress_headline` applies the same condition as the page.
+  With the same column, saved values missing from refreshed data stay
+  selected, so a refresh can't empty the condition. A selected null value
+  matches null rows. When a prep step removes a saved consent or outcome
+  column, the page warns that it counts without it
+  (`stale_condition_columns`) — #408
+- **Stata names in the replication package** (#449): every column name the
+  package uses that Stata can't use gets a Stata name when the package is
+  built
+  - `processing/column_names.stata_name_map(names, edits)` (Streamlit-free)
+    proposes the names: characters outside `[A-Za-z0-9_]` become `_`
+    (accented letters are NFKD-folded to ASCII), a leading digit gets a `_`
+    prefix, a reserved name gets a `_` suffix, names are cut to 32
+    characters, and taken names get `_2`, `_3` … Valid names are never
+    changed and are never taken by a proposal, nor are `reserved` names
+    (`stata_names.PACKAGE_VARIABLES`, the variables the import scripts
+    create). `edits` without an error from `stata_name_edit_errors` (rules,
+    an unchanged or reserved name, or another edit) claim their names first
+  - `replication/stata_names.py`: `package_column_names` lists the raw
+    columns, then the names prep steps use and create
+    (`prep_script_generator.prep_log_column_names`). Edits are stored per
+    dataset in `stata_names_{alias}` in `logs.duckdb`
+    (`load_stata_name_edits`, `save_stata_name_edits`).
+    `updated_stata_name_edits` decides which table values count as edits:
+    a value is an edit when it differs from the name the column gets without
+    its own edit, so typing a proposal another edit took is reported as a
+    clash
+  - `build_replication_package(stata_name_edits=…)` builds the map and passes
+    it to the generators. `generate_import_script` and
+    `generate_scto_import_script` take `columns` and `name_map` and rename
+    mapped columns right after import by CSV position (one group `rename`
+    using `` `:word k of `ds_vars'' ``), labelling each with its DataSure
+    name; the SurveyCTO script also uses the Stata names in its field lists
+    and keeps the question text of a mapped field in its note only.
+    `generate_prepare_data_script(name_map=…)` maps `source_columns` and
+    `column_names` and labels columns created under a mapped name.
+    `generate_corrections_script(name_map=…)` maps the corrected column and
+    the key. The codebook lists Stata names. With nothing to map, the
+    package is unchanged
+  - The Replication page lists the mapped names in an editable table
+    (`_render_stata_names`). It saves edits only when all of them can be
+    used, otherwise shows the errors and disables the build; it warns when a
+    saved edit no longer applies, and blocks the build when the column names
+    can't be read. The names are read fresh on every render, as the build
+    reads them (the raw columns through the new
+    `duckdb_utils.duckdb_get_columns`, which reads no rows). Edits aren't part of the exported project configuration
+- **Rename columns** (#446): new Prep action **rename column(s)**
+  (`PrepActions.rename_column`), with methods **by name** and **by pattern**
+  (`PrepMethods.by_name`, `PrepMethods.by_pattern`)
+  - `processing/rename_plan.py` (Streamlit-free) holds the rename plan:
+    `plan_rename(columns, spec)` resolves a `ByName`, `Wildcard`,
+    `ChangeCase` or `RegexRename` spec into a `RenamePlan`. The plan has the
+    pairs in column order, the collisions, invalid (empty) names, missing by-name
+    columns, the matched columns, per-row `problems`, and a spec-level
+    `error`. Renames apply all at once, so swaps and chains are allowed. Names
+    are compared ignoring case, as DuckDB does. Wildcards are Stata's `*` and
+    `?`, matched against the whole name, with earlier `*`s matching greedily;
+    `#` and `=` are rejected. Regex uses `re.fullmatch` and `Match.expand`.
+    `spec_to_args`/`spec_from_args` are the logged form, and
+    `describe_pattern` is the readable form
+  - `processing/prep.RenameColumnsOperation` applies the plan with
+    `DataFrame.rename`, which keeps column positions. By name skips old
+    columns that are gone (`failed_count`, `additional_info`) and fails when
+    none are left. A pattern that matches nothing fails. Collisions and empty
+    names fail the step, so replay never overwrites a column. The request is
+    logged in `value` (`[[old, new], …]` by name, `[mode, a, b]` by pattern).
+    Each run's resolved pairs go in `source_columns` → `column_names`, and
+    `_build_log_from_outcomes` keeps a successful rename's args from that
+    run, so pattern steps record what they matched on the latest re-import.
+    `PrepConfirmationMessages.rename_columns` describes the step
+  - `prep_script_generator._stata_rename_columns` writes one
+    `rename (old …) (new …)` from the recorded pairs, with a `* Pattern:`
+    comment for pattern steps. With no recorded pairs, or a new name Stata
+    can't use, the step is a NOTE with a warning. A step of any kind whose
+    log status is `Failed` is written as a skipped-step comment, since it
+    changed nothing (#449: a failed copy-of-column step used to be written
+    as a live `clonevar` and stopped the do-file with r(110))
+  - `utils/column_references.py` (Streamlit-free, read-only):
+    `find_column_references(project_id, alias, columns)` reports where a
+    dataset's check pages use the columns, as survey or backcheck data. It
+    reads the `check_config` fields, the duplicates, outliers, backchecks, GPS
+    and descriptive check tables, and the check settings files without view
+    state. It also counts `corr_log_{alias}` entries per column, including GPS
+    acceptances' coordinate columns
+  - The Prep form (`PrepStepHandler.rename_column_handler`) has a by-name
+    `st.data_editor` table and wildcard, change-case and regex inputs. It
+    shows a live old → new preview (`_rename_preview`) with problems on their
+    rows, and `_is_rename_incomplete` disables **Add** unless
+    `RenamePlan.can_apply`. Before adding, `_add_rename_step` opens
+    `confirm_dialog` listing any references; nothing is rewritten
+- **Duplicate a column** (#445): Add new column has a new **copy of column**
+  method (`PrepFunctions.copy`). `AddNewColumnOperation._add_copy_column`
+  inserts a copy of one source column right after it, keeping its dtype and
+  nulls. It raises `ValidationError` when the source is missing or the new
+  name already exists, including on replay. The step is
+  logged with the new name in `column_names` and the source in
+  `source_columns`. `prep_script_generator._stata_add_column` translates it
+  to `clonevar <new> = <old>` plus `order <new>, after(<old>)`. The Prep form
+  picks the source first and prefills the name as `<source>_copy`
+- **Stata name rules for the replication package** (#445): new
+  `processing/column_names.stata_name_error` (Streamlit-free) reports names
+  Stata can't use: over 32 characters, not starting with a letter or `_`,
+  characters outside `[A-Za-z0-9_]`, or a reserved name
+  (`STATA_RESERVED_NAMES`, from [U] 11.3, plus `str#` types; matched
+  case-sensitively). Prep doesn't apply these rules, since not every user
+  exports to Stata. `prep_script_generator._stata_add_column` uses them to
+  write an add-column step whose new name Stata can't use as a NOTE with a
+  Replication page warning, instead of a line that fails in Stata. Mapping
+  names to Stata-safe ones when the package is built is tracked in #449
+
 - **Headless keyring guidance**: `secure_credentials.keyring_backend_problem`
   detects a keyring backend that can't hold credentials safely: keyring's
   "fail" backend (headless Linux with no Secret Service) and plaintext file
@@ -41,8 +457,355 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   registry that can't be written is logged and doesn't block opening the
   project
 
+- **Progress Follow-up section**: `compute_progress` now returns the
+  Follow-up section's numbers in `ProgressResult`: `follow_up` (`FollowUpMetrics`: need
+  follow-up, first-try rate, average attempts per completion and open after
+  3+ attempts, plus the repeat-ID metrics that hold without a completion
+  condition), `attempts_to_outcome` (`AttemptBucket` for attempts 1, 2, 3 and
+  4+: completed at, open with exactly that many attempts, and submitted
+  that many times; the average counts attempts up to the first completion) and
+  `follow_up_queue` (`QueueRow` per open ID, sorted by attempts then days
+  since the last attempt, each with its `Attempt` history; empty without a
+  completion condition). The last outcome comes from the condition's outcome
+  column, or reads "not complete" without one; the enumerator comes from the
+  page config's enumerator column, now in `progress_config`. The new
+  `display_follow_up` draws the metrics, a grouped attempts-to-outcome chart
+  (`attempts_figure`) and the queue with last-outcome and minimum-attempts
+  filters (saved view state), a CSV download (`filter_queue`, `queue_frame`)
+  and the selected row's attempt history. The Follow-up section title
+  carries a count badge when the queue has rows (`follow_up_title`), and
+  Overview shows a "Respondents open after 3+ attempts" to-do card, only
+  above zero, that links down to the section. `section_header` gains an
+  `anchor` argument so the link survives the badge changing the title.
+  Without a survey ID column the follow-up fields stay empty, because each
+  row would count as its own ID — #409
+
+### Changed
+
+- **GPS distances are vectorized** (#485, `checks/gpschecks/compute.py`):
+  `detect_outliers_with_clusters` and `_calculate_comparison_distances` use
+  the new `haversine_meters` Polars expression instead of geopy's per-row
+  `geodesic`, and the cluster IQR step runs as Polars group expressions
+  (linear quartiles, as pandas). At 100k rows, cluster outliers take 0.09s
+  (were 10.2s) and GPS comparison 0.01s (was 7.2s). Distances are spherical,
+  so they differ from the WGS-84 geodesic by up to about 0.6%; a point right
+  at a threshold or IQR fence can change flag status. Rows with an
+  out-of-range coordinate (`valid_coordinates`) are left out; in the cluster
+  check they used to raise. The output shape is unchanged
+
+- **Breaking, SurveyCTO column types** (#397): columns take the form's types
+  instead of `DataProcessor`'s. Integers are `Int64` (were `Float64`), dates
+  `Date` (were `Datetime`), numeric select_one codes `Int64` (on a `select1`
+  or a `string` bind) and select_multiple binaries `Int8` with 0 for unchosen
+  options of an answered question (both were `String`), `duration` `Int64`
+  (was `Float64`). A field the cast cannot parse in every row stays `String`.
+  A `search()` select takes its codes from a dataset, so its select_one stays
+  `String` and its select_multiple gets binaries only for the codes someone
+  picked. A choice binary whose choice cannot be recovered
+  (`ambiguous_choice`) stays `String` under its own name. A select_multiple
+  exported raw and blank in every row keeps its binaries, all missing; one
+  whose choices are only known when picked keeps its raw column, all
+  missing, so an unanswered question stays visible. Prep or correction
+  steps that relied on the old types report `Failed` on the next replay
+- **Form or dataset routing** (#397): `import_data` imports an ID as a server
+  dataset only when its form XML cannot be downloaded or parsed and the ID is
+  on `list_datasets()`. The status SurveyCTO answers for a dataset ID's form
+  XML is undocumented, so any XML failure checks the list, not only a 404.
+  Submission, decryption and save errors raise instead of being retried as a
+  dataset, which had turned them into a silent untyped CSV import or a
+  misleading 403 from the dataset endpoint. When the dataset list itself
+  fails (an account without dataset access), the form's own XML error is
+  raised, not the listing's. A form import makes no dataset call, so accounts
+  without dataset access import forms as before
+- **Connection errors are classified by HTTP status**:
+  `SurveyCTOClient._handle_api_error` maps 401, 403 and 404 from
+  `status_code`, and matches keywords only for errors with no status. The
+  message now carries SurveyCTO's response body, whose words could match an
+  unrelated keyword
+- **`SurveyCTOAPIClient.list_datasets`** (#397) follows `nextCursor` and
+  returns the `data` entries (it returned the first raw page)
+
+- **Needs attention layout** (`checks/enumerator/report_ui.py`): metrics for
+  Flagged and Watch enumerators (an enumerator with both counts under both,
+  `attention.attention_totals`) and enumerators listed replace the "N flagged
+  and N to watch" caption. "Show Flagged" and "Show Watch" toggles, saved as
+  view state, filter the list (`attention.shown_rows`); rows are labelled
+  "2 flagged · 1 watch" (`attention.row_label`, replacing `flag_counts`), and
+  reasons within a row sort Flagged first, then by check
+- **Needs attention rules** (`checks/enumerator/attention.py`):
+  - Interview length and missing answers count only consented and completed
+    interviews when consent or outcome is set up (`counted_interviews`,
+    `ColumnRoles.consent`/`completed`); missing answers then read
+    `compute.compute_attention_summary` over those interviews,
+    passed to `attention_rows` as `missing`
+  - Form version: older-version submissions all within `FORM_VERSION_GRACE`
+    (1 day) of the newest version's release are Watch, not Flagged
+  - Response Patterns: a High badge on a low-sample result is Watch
+  - GPS: fewer than `GPS_FLAG_POINTS` (3) unreviewed points are Watch, via
+    the new `IssueCounts.flag_from`
+  - Missing answers read "% Null values" when the project has no missing
+    codes (`missing_column`); before, the rule needed "% Total Missing" and
+    never ran without codes
+- **Enumerator Report overview**: four figures with comparisons
+  (`compute.compute_overview_figures`, `models.OverviewFigures`) replace
+  the eight metrics. The old Fewest/Highest/Average "enumerator submissions"
+  were per enumerator per day; the new figure uses each enumerator's total
+- **Enumerator Report layout**: a caption names the columns in use; one
+  message replaces the five "requires a date and enumerator" boxes;
+  sections use `section_header` and `st.divider()`; selector labels lose
+  "Select ..:"; `response_patterns.report_ui.cached_response_patterns` is
+  public so the list reuses the section's cache
+- **Progress page**: Rebuilt as the settings expander
+  (`progress_report_settings`, with "Reset filters" beside it, as on
+  Summary), then a header shown on every tab (`display_progress_header`:
+  the percentage and completed count above an `st.progress` bar, capped at
+  full by `progress_fraction` when completions pass the target, a status box
+  saying whether fieldwork will finish on time, and a `metric_row` of
+  Submissions, Unique, the current period, Pace and Days left, replacing the
+  six-column row that cut off the projected finish date; the "Need N/day"
+  line under the chart moves into the status box) above Overview (`display_overview`, with the Cumulative / Per period chart
+  from `progress_figure`) and Follow-up (the unchanged attempted
+  interviews). The chart's series ends at the period of the last
+  submission, not today's. Submissions dated after today are left out of
+  the series, the current period and the pace (they still count as
+  Completed), so a wrong device clock can't stretch the chart past today.
+  `progress_headline` uses the new `compute_counts`, which skips the series
+  and pace, so a mis-keyed date can't slow Summary. The open tab (`progress_tab`) and chart view
+  (`progress_chart_view`) are saved view state with the time period — #408
+- **Progress headline and delta**: `progress_headline` now reports
+  Completed out of the target. The delta re-runs it on the rows dated on or
+  before the period start, so it counts IDs first completed in the period;
+  `DeltaKind.SUBMISSIONS` is renamed `DeltaKind.COMPLETIONS` ("▲ 3 new
+  completions since …") — #408
+
+- **Progress page layout**: Overview and Follow-up are now sections one
+  after the other on the page instead of tabs. `ProgressResult.tabs` is
+  renamed `sections` (`SECTIONS_BY_MODE`) and `TodoItem.tab` is renamed
+  `section`; the open tab (`progress_tab`) is no longer saved view state —
+  #409
+
+- **No more NOTE for names Stata can't use** (#449): `_stata_add_column` and
+  `_stata_rename_columns` no longer write a step whose new name Stata can't
+  use as a NOTE with a warning (the #445 stopgap); the step is written with
+  the mapped Stata name
+- **Add new column never overwrites a column** (#445): every Add new column
+  method now refuses a new step whose name already exists, ignoring case
+  (DuckDB would otherwise store `Age` beside `age` as `Age_1`). The form and
+  `_apply_single_action` share `column_names.existing_name_error`. Before, a
+  constant, calculated, concat, index, uuid or random column with an existing
+  name replaced that column. Replays don't run the check, so steps saved
+  before this change still replay as they did; a copy step whose name is
+  taken on replay fails instead
+- **Add new column form order** (#445): `PrepStepHandler.add_column_handler`
+  now asks for the method before the column name, so **copy of column** can
+  prefill the name from the chosen source
+
+### Removed
+
+- **`geopy` dependency** (#485): replaced by `haversine_meters`
+
+- **`DataProcessor`** and `SurveyCTOConfig.date_format`
+  (`connectors/scto.py`): replaced by `surveycto.cast`, which also replaces
+  the 1.2.1 date parsing fix (#395)
+- **`get_repeat_columns`**: replaced by `media_columns(contract, columns)`,
+  which picks a media field's columns through `FormContract.map_column`, so
+  a sibling field sharing the prefix (`photo_1` beside `photo`) is never read
+  as media. Typed siblings crashed the import. `MediaDownloader` now takes
+  column names and skips a column that is missing (no submissions, an empty
+  repeat) or not a string
+- **`SurveyCTOClient.get_form_definition`**: the import no longer reads the
+  design endpoint. `SurveyCTOAPIClient.download_form_definition` stays for
+  the Replication page's XLSForm
+
+- **Progress**: The Enumerator setting (dropped from `ProgressSettings` and
+  `progress_config`; saved values are ignored, so existing projects need no
+  migration), the never-shown consent and completion donut code
+  (`compute_progress_chart`, `display_progress_chart`, `ProgressChartMetrics`
+  and `utils/chart_utils.py`), and the code replaced by `compute_progress`
+  (`compute_progress_summary`, `display_progress_summary`,
+  `compute_progress_overtime`, `compute_average_interviews`,
+  `display_progress_overtime`, `ProgressSummary`,
+  `AttemptedInterviewsMetrics`) — #408
+- **Progress**: The per-ID attempted interviews table with its "Attempt
+  Date N" columns and its model and helpers (`AttemptedInterviewsResult`,
+  `compute_attempted_interviews`, `display_attempted_interviews` and their
+  private helpers), replaced by the Follow-up section — #409
+
 ### Fixed
 
+- **Import page crash on an empty dataset**: the preview's Missing Data
+  metric divided null cells by `rows * columns`, so a dataset with no rows
+  (for example a SurveyCTO form with no submissions) raised
+  `ZeroDivisionError` and the Import page failed on every rerun.
+  `_percent_missing` (`views/import_view.py`) now returns 0% when there are
+  no cells, and the preview shows a "no rows yet" note instead of an empty
+  table
+- **Outliers & Constraints crash on a blank bound** (#483):
+  `compute_constraint_violations` (`checks/outliers/compute.py`) wrote each
+  bound with an untyped `pl.lit`, so a blank bound became a `Null` column and
+  `vstack` failed with `type Float64 is incompatible with expected type Null`
+  when an earlier constraint row left a bound blank and a later row set it.
+  Bound literals are now typed `Float64`
+- **`4_corrections.do` type mismatch** (#482): `_emit_stata`
+  (`replication/script_generators.py`) chose the Stata literal from the new
+  value, so `replace age = 40` failed on a string `age` (the generic import
+  reads every column as text with `stringcols(_all)`), and "remove value"
+  always wrote `= ""`, which failed on a numeric variable. A numeric-looking
+  "modify value" and every "remove value" now check the variable's type at
+  run time (`capture confirm string variable`, via `_by_variable_type`) and
+  write the quoted or unquoted form to match, as DataSure stores a number
+  in a text column as text. A non-numeric value is still written quoted
+  with no check
+- **Replication package replaying corrections DataSure skipped** (#480):
+  `generate_corrections_script` (`replication/script_generators.py`)
+  dropped only "accept" rows, so a correction whose log `status` is
+  `Failed` (say, a "modify value" on a column a prep step now drops) was
+  written as a `replace` and stopped `4_corrections.do` with `variable ...
+  not found`. Such a row now gets its comment and a "Skipped" note, as
+  `prepare_data.do` already did for failed prep steps.
+  `package_builder._applied_corrections` leaves failed rows out too, so the
+  README's correction count and per-action summary match the do-file
+- **Progress consent and outcome settings not restored** (#450): the old
+  pickers saved both columns under one `chart` key and never preselected
+  the saved values, so both were empty when the check reopened. The #408
+  completion condition (`checks/progress.py`, `_render_condition_part`) saves them under
+  `consent` / `consent_vals` and `outcome` / `outcome_vals` and restores
+  both; a regression test covers the round trip. A project saved before
+  this has only `chart`, which is ignored, so its consent and outcome
+  columns must be chosen once more
+- **Stata name mapping edge cases** (#463)
+  - A valid column could keep Stata's `v#` name after import: Stata imports
+    `visit date` as `visitdate`, so a later real `visitdate` column became
+    `v3`. `script_generators._rename_imported_columns` now writes every
+    column's package name in order (`local ds_names`), and the do-file
+    renames each CSV position whose imported name differs, valid names
+    included, in one group `rename`. It stops with an error (`exit 459`)
+    when Stata imported a different number of columns than the CSV has
+  - Variables rebuilt with `gen` + `drop` + `rename` lost their label, so a
+    mapped SurveyCTO date or datetime field, or a mapped column after a
+    Prep "to string" / "to number" step, had none.
+    `scto_import_generator._emit_format_date_fields`,
+    `prep_script_generator._stata_to_string` and `_stata_to_number` now save
+    the label in `ds_label` and restore it with `macval`
+- **Aliases and check page names sharing storage or breaking file names**
+  (#350): `baseline-1`, `baseline_1` and `Baseline 1` were all accepted but
+  mapped to one DuckDB table, so importing one replaced the other; page
+  names such as `HH HFC` and `hh-hfc` shared a settings file and check
+  tables; `HH/HFC`, `HH?` and `Round 1: HH` crashed the check page or wrote
+  settings to an NTFS alternate data stream; and aliases with `-`, `.`, a
+  leading digit or a SQL keyword were missing from the Import preview list
+  - Root cause: duplicates were checked on raw names while storage used the
+    cleaned ID, and callers built IDs in different ways
+  - Solution: new `utils/names.py` holds the one name rule. `name_problem`
+    allows a leading letter then letters, digits, spaces, `_` and `-`, up to
+    `NAME_MAX_LENGTH` (20, now shared by local and SurveyCTO aliases).
+    `name_id` (moved from `duckdb_utils`, unchanged formula, so no
+    migration) gives the storage ID, and `name_clash` compares IDs and names
+    the clashing entry. `FileConfig`, `FormConfig` and `CheckConfiguration`
+    enforce the rule through `validate_name`; validating with the
+    `STORED_NAME` context skips it and returns the name exactly as saved, so
+    names saved before the rule still load and refresh into their own table,
+    and unchanged names can still be edited. Aliases are compared with
+    `duckdb_utils.alias_clash`, which uses the final DuckDB table name
+    (`alias_table`), so `select` and `select_table`, or a saved `baseline.1`
+    and a new `baseline_1`, are caught; bundle import compares the trimmed
+    alias the importer saves. `ConfigurationService`
+    (`page_name_exists`, new `page_name_problem`, add and edit validation),
+    the local import form and `SurveyCTOUI._add_form_to_project` reject
+    clashes by ID; a case-only rename of a page's own name is allowed.
+    `apply_project_config` skips a bundled dataset or page that clashes by
+    ID with an existing one, naming it, keeps bundled SurveyCTO aliases over
+    20 characters, and writes page settings and check tables under the
+    trimmed page name. `ConfigurationService.page_name_exists` is replaced
+    by `page_name_clash`, which returns the message. `validation_message`
+    turns a model's validation errors into plain text.
+    `duckdb_get_imported_datasets` matches aliases with the same
+    `_validate_table_name(name_id(...))` used to create tables. The
+    SurveyCTO alias suggested from the form title uses `suggest_name`, empty
+    when no valid name results. Replication package file names use `name_id`
+    for the page part
+- **SurveyCTO imports and replication questionnaires failing with HTTP
+  430** (#469): SurveyCTO refuses the form design endpoint with 430, "your
+  Excel form cannot be loaded until it is optimized", for some forms, and
+  the console offers no way to optimize them
+  - Root cause: the import read column types and attachment media fields
+    from the design endpoint (`get_form_definition`), and the Replication
+    page built the questionnaire XLSX and `import_data.do` from it
+    (`SurveyCTOAPIClient.download_form_xlsx`)
+  - Solution: types come from the compiled XML (#397), and the media fields
+    from it too: `media_field_names(contract)` lists every `binary` bind,
+    uploads as well as comments, text and audio audits and sensor streams.
+    On a 430, `download_form_xlsx` rebuilds the design-shaped definition from
+    the XML with the new `surveycto.xlsform.design_from_xml` (XLSForm types,
+    begin/end group and repeat rows, `${field}` references outside quoted
+    string literals, one choice list per select named after it, default
+    language only; a `search()` select's list keeps the row naming its
+    dataset columns and a `pulldata()` select its choices; a filtered list
+    keeps its `choice_filter`, and the choices sheet the item columns the
+    filter reads) and marks it
+    `rebuilt_from_xml`; the Replication page says the questionnaire was
+    rebuilt. `Node.bind_appearance` keeps the bind's appearance, which names
+    comments and audit fields. A 430 from `download_form_definition` itself
+    says the form must be optimized and to contact SurveyCTO support
+
+- **Enumerator Summary**: % Consent and % Completed showed the 0 to 1 rate
+  with a % sign (0.94%); they now use the `percent` format (94%)
+- **Summary's Enumerator Stats row**: it could disagree with the Enumerator
+  Report's "Active in the past 7 days". Root cause: the row used
+  `compute.compute_enumerator_overview`, which counted any submission after
+  the cut-off as active (including dates after today) and counted rows with
+  no enumerator as an enumerator, while the overview used its own rule.
+  Both now call `compute.count_active_enumerators` (in
+  `checks/enumerator/compute.py`): the 7 days up to and including today,
+  rows with no enumerator left out. `compute_enumerator_overview` and
+  `models.EnumeratorOverviewMetrics` are removed; `report_ui.enumerator_headline`
+  uses the new function, and the overview's help says when a chosen team
+  makes it differ from Summary
+- **Needs attention: Form version**: `attention.form_version_reasons` took
+  the newest version as the text maximum, so with versions stored as text
+  "9" beat "10" and the enumerators on the real newest version were
+  flagged. It also compared by day, so older-version submissions made
+  earlier on the update day counted as outdated. Versions now compare as
+  numbers when they all are (as text otherwise); with a datetime date
+  column only submissions after the newest version's first one count, and
+  with a date-only column only those from the next day
+- **Needs attention: Interview length**: `attention.duration_reasons`
+  compared each enumerator with the median over every submission,
+  including their own, so an enumerator who did most of the interviews set
+  their own benchmark and was never flagged. Each is now compared with the
+  median of the rest of the team's submissions, and the finding says "for
+  the rest of the team"
+- **Needs attention: Missing answers, Consent, Completion**:
+  `attention.missing_reasons` and `rate_reasons` took the team median over
+  every enumerator, including the one being judged, so in a small team an
+  enumerator's own share pulled the benchmark towards them (two
+  enumerators at 2% and 30% missing gave a 16% median, and 30% was not
+  flagged). Each is now compared with the median of the other enumerators
+  (`_rest_of_team_median`), and the finding says "for the rest of the
+  team". The rate gap is rounded, so a 15-point gap is not read as 14.99
+- **Needs attention: Team filter**: with a team chosen, other checks still
+  counted each enumerator's issues across every team, against that team's
+  submissions only, so an enumerator who worked in two teams brought the
+  other team's issues along. The per-enumerator counters
+  (`duplicate_records_by_enumerator`, `outliers_by_enumerator`,
+  `GPSOutlierSummary.unreviewed_by`, `backcheck_mismatches_by_enumerator`)
+  now take a `headline.EnumeratorScope` (enumerator column, team column,
+  chosen team) in place of the enumerator column, and count only the
+  chosen team's records; checks still find their issues on all records.
+  `catalogue.enumerator_other_checks` caches on the scope, and the
+  catalogue's `ByEnumerator` callable alias is renamed `CountIssues` so it
+  no longer shares a name with `headline.ByEnumerator`
+- **Progress targets**: Targets entered on the Progress page did not load
+  back, so the page config's survey target always won on reload
+  - Root cause: `progress_report_settings` saved the targets under `target`
+    and `target_per_period`, but `ProgressSettings` reads `survey_target`
+    and `target_submissions_per_period`, so `load_default_settings` ignored
+    them
+  - Solution: the targets are now saved under the `ProgressSettings` field
+    names, and `load_default_settings` maps the old keys
+    (`LEGACY_TARGET_KEYS`) so targets already saved still load. An old
+    target loads only when the page config has no value for that field,
+    because the config may have been set after it — #407
 - **A failed write could empty the project registry, and sessions sharing
   a cache could undo each other's changes**: every read and write of
   `cache/projects.json` now goes through `utils/project_registry.py`, which
@@ -89,6 +852,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     no-op
   - The row-index help text on the Prep page now describes this syntax.
     `TestStataRemoveRows` expected the 0-based output and is corrected
+- **Enumerator Report: overview without named enumerators**: data where no
+  submission names an enumerator (such as a team whose enumerator values are
+  all blank) stopped the report at `compute_overview_figures`, before Needs
+  attention. `OverviewFigures.median_per_enumerator`, `fewest` and `most` are
+  now None then, and "Submissions per enumerator" shows a dash
+- **Needs attention: enumerators in two teams**: with a team column and "All
+  teams", the rules read the summary table's one row per enumerator and team,
+  so an enumerator could get two "Missing answers" reasons, or a Consent or
+  Completion reason from one team's work only. The rules now read
+  `compute.compute_attention_summary` (replacing
+  `compute_enumerator_missing_shares`), grouped by enumerator alone; the
+  summary table still groups by team
+- **Needs attention: GPS with numeric enumerator IDs**: an integer
+  enumerator or team column with a blank came back from detection's
+  `to_pandas` as floats, so `GPSOutlierSummary.unreviewed_by` named ID 101
+  "101.0" and every GPS reason was dropped without an error. It now takes
+  the survey data's schema and reads the names and teams back with their
+  polars dtype before casting to text, so IDs stored as floats keep "101.0"
+- **Needs attention: Response Patterns settings**: the list ran Response
+  Patterns on the raw saved settings, so a variable since set as the team,
+  survey ID or survey key column (which the section drops) could flag every
+  enumerator. `settings_ui.effective_response_pattern_settings` applies the
+  section's variable-editor filtering without rendering, and
+  `report_ui._list_patterns` uses it with `excluded_columns` (was
+  `_excluded_columns`), so both run on the same settings and cache entry
+- **Needs attention: relative rule** (`attention.count_reasons`): an
+  enumerator's rate was compared with the team's including their own
+  issues, so one doing most of the interviews could hide (30 outliers in 90
+  against a colleague's 1 in 10 gave no reason), and the rule did not need
+  `MIN_SUBMISSIONS`. Rates now compare with the rest of the team's, need 5
+  submissions, and any issues against none for the rest of the team are
+  Flagged
+- **Needs attention: submissions with no enumerator**:
+  `attention.activity_reasons` and `form_version_reasons` dropped them
+  before finding the latest submission and the newest version's release, so
+  an unnamed newest submission hid inactivity and outdated forms. They now
+  count for those dates and are left out only when attributing reasons
 
 ## [1.2.1] - 2026-11-06
 

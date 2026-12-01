@@ -10,6 +10,7 @@ from datasure.connectors.scto import (
 from datasure.processing.corrections import CorrectionProcessor
 from datasure.processing.prep import prep_apply_action
 from datasure.utils.duckdb_utils import (
+    delete_form_definitions,
     duckdb_delete_rows,
     duckdb_get_aliases,
     duckdb_get_imported_datasets,
@@ -18,6 +19,7 @@ from datasure.utils.duckdb_utils import (
     duckdb_save_table,
     duckdb_table_exists,
 )
+from datasure.utils.names import STORED_NAME
 from datasure.utils.navigations_utils import (
     add_demo_navigation,
     demo_callout,
@@ -184,15 +186,19 @@ def _load_from_surveycto(project_id: str, row: dict) -> None:
 
 def _create_form_config(row: dict) -> FormConfig:
     """Create FormConfig from import log row."""
-    return FormConfig(
-        alias=row["alias"],
-        form_id=row["form_id"],
-        server=row["server"],
-        username=row["username"] if row["username"] else None,
-        private_key=row["private_key"] if row["private_key"] else None,
-        save_to=row["save_to"] if row["save_to"] else None,
-        attachments=row["attachments"],
-        refresh=row["refresh"],
+    return FormConfig.model_validate(
+        {
+            "alias": row["alias"],
+            "form_id": row["form_id"],
+            "server": row["server"],
+            "username": row["username"] if row["username"] else None,
+            "private_key": row["private_key"] if row["private_key"] else None,
+            "save_to": row["save_to"] if row["save_to"] else None,
+            "attachments": row["attachments"],
+            "refresh": row["refresh"],
+        },
+        # Aliases saved before the name rule still load.
+        context=STORED_NAME,
     )
 
 
@@ -204,6 +210,18 @@ def _add_to_session_state(alias: str) -> None:
         # Demo success message
         if is_demo_project():
             demo_callout(ImportDemoInfo.get_info_message("add_to_session_info"))
+
+
+def _percent_missing(data: pl.DataFrame) -> float:
+    """Return the share of cells in `data` that are null, as a percentage.
+
+    A dataset with no rows or no columns has no cells, so it reports 0%
+    rather than dividing by zero.
+    """
+    total_cells = data.height * data.width
+    if total_cells == 0:
+        return 0.0
+    return data.null_count().sum_horizontal().item() / total_cells * 100
 
 
 # --- Update import log in the cache file --- #
@@ -412,6 +430,7 @@ with st.container(border=True):
                 value=alias,
             )
             duckdb_remove_table(project_id, alias=alias, db_name="raw")
+            delete_form_definitions(project_id, alias)
             # check if the table exist in prep, if yes remove it
             if duckdb_table_exists(project_id, alias=alias, db_name="prep"):
                 duckdb_remove_table(project_id, alias=alias, db_name="prep")
@@ -504,11 +523,7 @@ if not import_log.is_empty():
             border=True,
         )
 
-        num_missing = preview_data.null_count().sum()
-        num_missing = num_missing.with_columns(
-            pl.sum_horizontal(pl.all()).alias("row_total")
-        )
-        perc_missing = (num_missing["row_total"][0] / (num_rows * num_columns)) * 100
+        perc_missing = _percent_missing(preview_data)
 
         mb3.metric(
             label="Missing Data",
@@ -517,7 +532,13 @@ if not import_log.is_empty():
             border=True,
         )
 
-        st.dataframe(preview_data, width="stretch")
+        if preview_data.is_empty():
+            st.info(
+                f"**{selected_dataset}** has no rows yet. If it comes from "
+                "SurveyCTO, the form may have no submissions."
+            )
+        else:
+            st.dataframe(preview_data, width="stretch")
 
         # Demo next action
         if is_demo_project():

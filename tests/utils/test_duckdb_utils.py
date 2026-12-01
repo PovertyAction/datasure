@@ -10,14 +10,18 @@ from datasure.utils.duckdb_utils import (
     CHECK_TABLE_PREFIXES,
     _validate_column_name,
     _validate_table_name,
+    alias_clash,
     check_table_name,
     duckdb_delete_rows,
     duckdb_get_aliases,
+    duckdb_get_columns,
     duckdb_get_imported_datasets,
     duckdb_get_table,
     duckdb_save_table,
+    load_form_definition,
     missing_codes_table_name,
     name_id,
+    save_form_definition,
 )
 
 
@@ -347,6 +351,62 @@ class TestDuckdbGetAliases:
         assert result == []
 
 
+class TestImportedDatasetsPreviewList:
+    """Every imported dataset appears in the preview list, whatever its alias."""
+
+    @pytest.fixture
+    def project(self, tmp_path):
+        def fake_cache_path(*parts):
+            path = tmp_path.joinpath(*map(str, parts))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            return path
+
+        with patch("datasure.utils.duckdb_utils.get_cache_path", fake_cache_path):
+            yield "proj"
+
+    def test_aliases_whose_table_names_are_cleaned_appear(self, project):
+        aliases = ["baseline-1", "Household Survey", "select", "2024 HH"]
+        log = pl.DataFrame(
+            {"refresh": [True] * 4, "load": [True] * 4, "alias": aliases}
+        )
+        duckdb_save_table(project, log, "import_log", "logs")
+        for alias in aliases:
+            duckdb_save_table(project, pl.DataFrame({"x": [1]}), alias, "raw")
+
+        assert sorted(duckdb_get_imported_datasets(project)) == sorted(aliases)
+
+    def test_alias_without_a_table_is_left_out(self, project):
+        log = pl.DataFrame(
+            {"refresh": [True, True], "load": [True, True], "alias": ["a-1", "b"]}
+        )
+        duckdb_save_table(project, log, "import_log", "logs")
+        duckdb_save_table(project, pl.DataFrame({"x": [1]}), "a-1", "raw")
+
+        assert duckdb_get_imported_datasets(project) == ["a-1"]
+
+
+class TestAliasClash:
+    """Aliases clash when they would be stored in the same DuckDB table."""
+
+    @pytest.mark.parametrize(
+        ("new", "existing"),
+        [
+            ("select_table", "select"),
+            ("select", "select_table"),
+            ("baseline_1", "baseline.1"),
+            ("baseline-1", "baseline_1"),
+        ],
+    )
+    def test_aliases_sharing_a_table_clash(self, new, existing):
+        assert alias_clash(new, [existing]) == (
+            f"'{new}' is too similar to existing alias '{existing}'. "
+            "Please choose a different name."
+        )
+
+    def test_aliases_with_their_own_tables_do_not_clash(self):
+        assert alias_clash("baseline_2", ["baseline_1", "select"]) is None
+
+
 class TestDuckdbGetImportedDatasets:
     """Test the duckdb_get_imported_datasets function."""
 
@@ -463,6 +523,15 @@ class TestIntegration:
                 retrieved_df.to_pandas().sort_values("id").reset_index(drop=True)
             )
             pd.testing.assert_frame_equal(test_pd, retrieved_pd)
+
+    def test_get_columns_lists_names_in_order_without_rows(self, tmp_path):
+        with patch("datasure.utils.duckdb_utils.get_cache_path") as mock_path:
+            mock_path.return_value = tmp_path / "test.duckdb"
+            df = pl.DataFrame({"visit date": [1], "b": ["x"], "a": [2.0]})
+            duckdb_save_table("p", df, "survey", "raw")
+
+            assert duckdb_get_columns("p", "survey", "raw") == ["visit date", "b", "a"]
+            assert duckdb_get_columns("p", "missing", "raw") == []
 
 
 class TestValidateColumnName:
@@ -583,3 +652,56 @@ class TestDuckdbDeleteRows:
 
             remaining = duckdb_get_table("test_project", "import_log", "logs")
             assert remaining.shape[0] == 2
+
+
+class TestFormDefinitions:
+    """SurveyCTO form XML stored per alias and form version in logs."""
+
+    @pytest.fixture(autouse=True)
+    def logs_in_tmp(self, tmp_path):
+        with patch(
+            "datasure.utils.duckdb_utils.get_cache_path",
+            return_value=tmp_path / "logs.duckdb",
+        ):
+            yield
+
+    def test_no_definition_is_none(self):
+        assert load_form_definition("p", "farm") is None
+
+    def test_round_trip(self):
+        save_form_definition("p", "farm", "farm", "3", b"<v3/>", b"s-v3")
+
+        assert load_form_definition("p", "farm") == (b"<v3/>", b"s-v3")
+        assert load_form_definition("p", "other") is None
+
+    def test_latest_version_wins(self):
+        save_form_definition("p", "farm", "farm", "3", b"<v3/>", b"s-v3")
+        save_form_definition("p", "farm", "farm", "4", b"<v4/>", b"s-v4")
+
+        assert load_form_definition("p", "farm") == (b"<v4/>", b"s-v4")
+
+    def test_same_version_replaces_its_row(self):
+        save_form_definition("p", "farm", "farm", "3", b"<old/>", b"s-old")
+        save_form_definition("p", "farm", "farm", "3", b"<new/>", b"s-new")
+
+        assert load_form_definition("p", "farm") == (b"<new/>", b"s-new")
+
+    def test_a_1_3_0a4_table_is_upgraded(self, tmp_path):
+        """1.3.0a4's table has no arrow_schema; its rows load with no schema."""
+        import duckdb
+
+        with duckdb.connect(str(tmp_path / "logs.duckdb")) as conn:
+            conn.execute(
+                "CREATE TABLE form_definitions (alias VARCHAR, form_id VARCHAR, "
+                "formdef_version VARCHAR, xml BLOB, downloaded_at TIMESTAMP, "
+                "PRIMARY KEY (alias, formdef_version))"
+            )
+            conn.execute(
+                "INSERT INTO form_definitions VALUES "
+                "('farm', 'farm', '3', '<v3/>'::BLOB, '2026-11-19 00:00:00')"
+            )
+
+        assert load_form_definition("p", "farm") == (b"<v3/>", None)
+
+        save_form_definition("p", "farm", "farm", "4", b"<v4/>", b"s-v4")
+        assert load_form_definition("p", "farm") == (b"<v4/>", b"s-v4")

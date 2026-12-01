@@ -43,7 +43,7 @@ Version 1.2 - Comprehensive Guide to Survey Data Quality Management
 - **Interactive Visualizations**: Charts, tables, and heatmaps for easy interpretation
 - **Audit Trails**: Complete tracking of all data corrections and modifications
 - **Demo Mode**: Guided tutorial with sample household survey data
-- **Replication Package Export**: Generate Stata or Python scripts that reproduce your complete data pipeline for sharing or archiving
+- **Replication Package Export**: Generate Stata or Python scripts that reproduce your complete data pipeline for sharing or archiving. For a SurveyCTO dataset the package also holds a data dictionary to share with PIs: each question's label, choices and relevance, with summary stats counted only where the question was asked
 
 ---
 
@@ -169,6 +169,16 @@ When you import a configuration file:
 
 Import sources are added via the **"Add Import Configuration"** popover. Click it and select the import type from the **Import Type** dropdown.
 
+**Naming rules.** Dataset aliases and check page names follow the same rules:
+
+- Start with a letter
+- Use only letters, digits, spaces, underscores (`_`) and hyphens (`-`)
+- Use at most 20 characters
+- Don't reuse a name that differs from an existing one only in case, spaces
+  or hyphens. `Baseline 1`, `baseline-1` and `baseline_1` count as the same
+  name, so DataSure rejects the second one and names the existing one it
+  clashes with
+
 ##### Option A: SurveyCTO Integration
 
 First save your SurveyCTO sign-in, once per server:
@@ -192,7 +202,7 @@ Then add each form:
 3. Choose the saved sign-in under **Select Server Credentials**
 4. Choose the form under **Select Form ID**
 5. Configure import settings:
-   - **Alias**: A short name for the dataset
+   - **Alias**: A short name for the dataset (see **Naming rules** above)
    - **Download attachments** (optional)
    - **File path for Private Key** (encrypted forms only)
    - **File path to save data** (optional)
@@ -213,7 +223,7 @@ you update in place is picked up on the next load.
 1. Click **Add Import Configuration**
 2. Select **"local storage"** from the Import Type dropdown
 3. Enter:
-   - **Alias**: A short name for the dataset (up to 20 characters)
+   - **Alias**: A short name for the dataset (see **Naming rules** above)
    - **File Path**: The file's full path, for example `C:/data/survey.dta`.
      Supported formats: .csv, .xlsx, .json, .dta (Stata), .parquet. Save
      legacy Excel (.xls) files as .xlsx first
@@ -326,14 +336,43 @@ Create new calculated or derived columns:
 - Generate summary statistics
 - Create categorical groupings
 - Build a composite ID or full name by joining text columns (**concat**)
+- Keep a column's original values next to a transformed version
+  (**copy of column**)
 
 **Steps**:
 
 1. Click "Add data prep step"
 2. Choose "Add Column"
-3. Enter new column name
-4. Define calculation or value
-5. Click "Add"
+3. Choose a method
+4. Enter new column name
+5. Define calculation or value
+6. Click "Add"
+
+**Column names**: a new column can have any name except one that is already
+a column in the dataset. Upper and lower case don't count as different, so
+`Age` is taken if the dataset has `age`. Adding a column never overwrites one:
+the name box explains the clash and **Add** stays disabled until you change
+the name. Steps you saved in earlier versions keep working when your steps are
+re-applied, even if they replaced a column. A **copy of column** step whose
+name is now taken, for example after a re-import adds a column with that name,
+fails and appears in the re-apply failure notice.
+
+Stata has stricter rules for names. If a name breaks them, the replication
+package gives the column a Stata name instead; see
+[Stata variable names](#stata-variable-names).
+
+**Copying a column (copy of column)**:
+
+1. Choose the **copy of column** method.
+2. Select the column to copy.
+3. Keep the suggested name, `<column>_copy`, or type another one.
+
+The copy is placed right after the column it copies. It has the same values,
+data type and missing values. To keep the original values next to a
+transformed version, copy the column, then transform the copy. In the
+replication package the step becomes `clonevar` followed by
+`order ..., after(...)`. If a re-import removes the copied column, the step
+fails with a message naming it, and the rest of your steps still run.
 
 **Joining text columns (concat)**:
 
@@ -372,6 +411,76 @@ Delete unnecessary or problematic data:
 2. Choose "Remove Column" or "Remove Row"
 3. Select column(s) or define row filter
 4. Click "Add"
+
+##### Rename Columns
+
+Rename columns either **by name** (the default) or **by pattern**. Every
+rename form shows a live preview of each old → new name before you add the
+step. A renamed column keeps its place in the dataset.
+
+**By name**: pick one column to rename. The **New name** box starts with the
+column's current name, so you can edit it rather than retype it. To rename
+several columns, add one step for each, or use a pattern.
+
+**By pattern** has three types:
+
+- **Wildcard**, as in Stata's `rename`: `*` matches any run of characters
+  (including none) and `?` matches exactly one character. The old pattern
+  must match the whole name. Each `*` or `?` in the new pattern is filled, in
+  order, with what the old pattern's wildcards matched, so both patterns need
+  the same number of wildcards. When a name could match in more than one way,
+  earlier `*`s take as much as they can. Stata's `#` and `=` aren't supported.
+  Examples:
+
+  | Old pattern | New pattern | Renames |
+  | --- | --- | --- |
+  | `x*` | `y*` | `x1` → `y1`, `x_b` → `y_b` |
+  | `*_old` | `*_new` | `age_old` → `age_new` |
+  | `grp_*` | `*` | `grp_age` → `age` |
+  | `*` | `*_r` | every column, `age` → `age_r` |
+  | `q?` | `Q?` | `q1` → `Q1`, but not `q10` |
+  | `q*_*` | `*_q*` | `q1_a` → `a_q1` |
+
+- **Change case**: make names lowercase or uppercase. To change only some
+  columns, give a wildcard filter such as `Q*`; the default `*` means every
+  column. Names that are already in that case aren't counted as renamed.
+- **Regex**: a Python regular expression matched against the whole name, so
+  `q1` renames `q1` but not `q10` or `aq1`. The replacement can use `\1`,
+  `\2` and so on for the regex's groups. For example, `q(\d+)_(\w+)` with
+  replacement `\2_q\1` renames `q1_age` to `age_q1`. A regex that can't be
+  used is explained under the form.
+
+**Add** stays disabled until the preview has at least one rename and no
+problems. A problem is shown on its row: a new name that is already a column
+that isn't renamed, two columns given the same new name, or an empty name.
+Upper and lower case don't count as different, so `age` clashes with `Age`.
+
+**When your steps are re-applied** (for example after a new import):
+
+- A **by name** step renames the columns that still exist. If some are gone,
+  they are skipped and the step's log entry lists them; when none are left,
+  the step fails.
+- A **by pattern** step is matched again, so a column added by a later form
+  version, such as a new `x_5` for the pattern `x_*`, is renamed too. A
+  pattern that matches nothing fails.
+- A step whose new names would clash with a column, or be empty, fails and
+  names the columns involved. Re-applying never overwrites a column.
+
+The log entry shows the renames each run actually made.
+
+**Columns used by checks or corrections**: if a column you rename is used by
+a check page's settings (such as the survey ID, enumerator, duplicate or GPS
+columns, or Progress's Target source columns in a tracking dataset) or by entries in the correction log, clicking **Add** lists those
+uses in a warning in the same dialog before the step is added. Choose **Rename anyway** to go ahead or **Cancel**
+to stop. DataSure doesn't update those settings or corrections for you, so
+update them afterwards. Renames that touch no such columns add the step
+straight away.
+
+**In the replication package**, each rename step becomes one
+`rename (old …) (new …)` line in `prepare_data.do`, using the renames the
+step last made. Pattern steps also get a comment showing the pattern. A new
+name Stata can't use is written as its Stata name; see
+[Stata variable names](#stata-variable-names).
 
 #### Change Log
 
@@ -416,7 +525,8 @@ Convert `submissiondate` column to datetime format for both survey and backcheck
 
 1. Click "Add New Check Configuration" (+ button)
 2. **Configuration Details**:
-   - **Name**: Descriptive name of up to 20 characters (e.g., "Household HFCs")
+   - **Name**: Descriptive name (e.g., "Household HFCs"), following the same
+     naming rules as dataset aliases
    - **Survey Dataset**: Select main survey dataset (e.g., "demo_survey")
 
 3. **Configure Key Columns**:
@@ -444,7 +554,14 @@ Convert `submissiondate` column to datetime format for both survey and backcheck
    - Must have matching ID column
    - Used for validation comparisons
 
-6. Click "Add Check Configuration"
+6. **Optional: Add Tracking Dataset**:
+   - A tracking file (one row per unit, such as a village, with its target)
+     or a master list (one row per expected respondent)
+   - Import it on the Import Data page like any other dataset
+   - The Progress check takes its target from it; see
+     [Target from a tracking dataset](#target-from-a-tracking-dataset)
+
+7. Click "Add Check Configuration"
 
 #### What Happens Next
 
@@ -852,6 +969,64 @@ click **Build Replication Package**. Confirm the PII notice and click
 [Correction Audit Trail](#correction-audit-trail) for the **Exclude reviewer
 names** option.
 
+#### Data dictionary (SurveyCTO forms)
+
+For a SurveyCTO form, the package's codebook is
+`1_docs/2_codebooks/{survey}_dictionary.xlsx`, a data dictionary to share
+with PIs. It replaces `codebook.csv`, which other datasets still get. It has
+four sheets:
+
+- **Instructions**: what each sheet holds and what each Variables column means
+- **Variables**: one row per raw column, with its question label, type,
+  relevance, calculation, choice list, missing rate and PII status, then its
+  Stata name and missing rate and distinct values in the final data (after
+  Prepare Data and corrections). Columns added in Prepare Data come last,
+  without form details. Unlike `codebook.csv`, it shows no sample values
+- **Choices**: each choice list's codes and labels. A list is named after its
+  question, because SurveyCTO's compiled form doesn't keep XLSForm list names
+- **Summary stats**: counted only over the rows where the question was asked
+
+DataSure builds the dictionary from the form definition it stores when it
+loads the data. A dataset loaded before version 1.3 has none, so the package
+is built without the dictionary and the page shows a note. To add it, turn
+**Refresh** on for the dataset on the Import page, click **Load data**, then
+build the package again. Server datasets and local files have no dictionary.
+
+#### Stata variable names
+
+DataSure accepts any column name, but Stata accepts a name only if it:
+
+- has at most 32 characters
+- starts with a letter or `_`
+- uses only plain letters, digits and `_`
+- isn't a name Stata reserves, such as `in`, `byte` or `str80`
+
+When the package uses a name that breaks these rules, whether it came from
+your imported data or from a Prepare Data step, the page lists it under
+**Stata variable names** with the name the package will use instead. The
+proposed name:
+
+- replaces spaces and punctuation with `_`, and accented letters with plain
+  ones (`visit date` becomes `visit_date`, `âge` becomes `age`)
+- puts `_` before a leading digit (`2nd_visit` becomes `_2nd_visit`)
+- puts `_` after a reserved name (`in` becomes `in_`)
+- is cut to 32 characters
+- gets `_2`, `_3` and so on if another column, or a variable the package's
+  scripts create such as `_ds_row`, already has the name
+
+Names Stata accepts never change. To choose your own name, edit it in the
+table. DataSure checks it against the same rules and against the other
+columns, and saves it with the project for later builds. If an edited name
+can't be used, **Build Replication Package** stays disabled until you fix it.
+If a saved name stops working, for example because a re-import added a column
+with that name, the page tells you and uses the proposed name instead. Saved
+names aren't included when you export the project configuration.
+
+In the package, `import_data.do` renames these columns right after import, and
+`prepare_data.do`, `corrections.do` and the codebook use the Stata names. A
+column a Prepare Data step creates gets its Stata name in that step. Each
+renamed variable is labelled with its DataSure name.
+
 ---
 
 ## Quality Check Reports
@@ -931,7 +1106,7 @@ one shared column header, and each check sits in its own box. Each row shows:
 
 | Check | Outstanding | Detail | Resolved |
 | --- | --- | --- | --- |
-| Progress | Submissions out of the target, for example "310 / 500", or the submissions when no target is set | Share of the target reached | — |
+| Progress | Completed IDs out of the target, for example "310 / 500", or the completed IDs when no target is set. With a tracking dataset the target is its total | Share of the target reached | — |
 | Missing Values | Share of columns where every value is missing, counting missing codes | "of columns all missing (5 of 40)" | — |
 | Duplicates | Duplicate survey IDs not yet resolved, after Records to Include | "duplicate IDs" | Duplicate IDs resolved through corrections |
 | Outliers & Constraints | Outliers plus constraint violations, leaving out accepted flags | For example "3 outliers (1.4% of values), 1 constraint violation" | Flags accepted as valid, and corrected values that were flagged before the correction and are no longer flagged, once for each check that flagged them. Correcting a value that was never flagged does not count |
@@ -980,7 +1155,7 @@ as new.
 
 | Check | Change shows |
 | --- | --- |
-| Progress | New submissions dated in the period, for example "▲ 12 new submissions since yesterday" |
+| Progress | IDs first completed in the period, for example "▲ 12 new completions since yesterday". An ID completed before the period does not count again when it is submitted again |
 | Missing Values | The change in the share of columns all missing, in percentage points, for example "▼ 2.50 pp since yesterday" |
 | Duplicates | Unresolved duplicate IDs held by a submission dated in the period, for example "▲ 3 new since yesterday". An ID that was already duplicated before the period counts when a submission in the period joins it |
 | Outliers & Constraints | Flags on submissions dated in the period that are not accepted or corrected. The flags are not worked out again on the earlier submissions, since that would move the outlier bounds |
@@ -1027,58 +1202,260 @@ have no button; their row says why.
 
 ### Progress Report
 
-**Purpose**: Detailed submission tracking and progress monitoring
+**Purpose**: Track completed interviews against the target, and see whether
+fieldwork will finish on time
 
-#### Sections
+#### Counts
 
-##### Progress Settings
+Progress counts three things:
 
-Configure parameters:
+- **Submissions**: every submission
+- **Unique**: distinct survey IDs
+- **Completed**: distinct survey IDs with at least one submission that meets
+  the completion condition. With no completion condition, Completed equals
+  Unique
 
-- **Survey ID**: Respondent identifier
-- **Survey Key**: Unique row identifier
-- **Date**: Submission date column
-- **Enumerator**: Data collector column
-- **Target Number of Interviews**: Expected total
-- **Target Submissions Per Period**: Target rate per time interval
+The percentage complete, the progress bar and the Progress row on Summary use
+Completed out of the target, so duplicate submissions, refusals and partial
+interviews don't overstate progress.
 
-##### Progress Summary
+#### Header
 
-High-level metrics:
+The header sits at the top of the page, above the sections. It shows:
 
-- Submission progress (%)
-- Target interviews
-- Total submitted interviews
+- any problems with the tracking dataset (see
+  [Target from a tracking dataset](#target-from-a-tracking-dataset))
+- where the target comes from (a fixed number, a tracking file or a master
+  list, with the dataset's name) and the completion condition the numbers
+  are based on
+- a **things need attention** pill when Overview has to-do cards. Select it
+  to jump to them
+- the percentage complete and the completed IDs out of the target, with how
+  many are still to go, above a progress bar. Past the target the bar stays
+  full and the percentage goes above 100%
+- a status box that says in a sentence whether fieldwork will finish on
+  time. The projected finish is when the target is reached at the current
+  pace, counting today as a day of fieldwork, as **Days left** does:
+  - **On track** (green): the projected finish and how many days before the
+    field end date it falls
+  - **Behind schedule** (amber): how many days after the field end date the
+    projected finish falls, and the completions a day needed to finish on
+    time
+  - With no field end date, the projected finish alone
+  - It also tells you when the target is reached, when the field end date
+    has passed, when there are fewer than 3 days of submissions to work out
+    a pace, and when nothing was completed in the last 7 days
+- a row of smaller numbers:
+  - **Submissions** and **Unique**, and **Completed** when no target is set
+  - **Today**, **This week** or **This month**: IDs first completed in the
+    current period against the per-period target, following the period
+    chosen on Overview. Shown only when a per-period target is set
+  - **Pace**: the mean completions per day over the 7 days up to the last
+    submission (or since the first submission, when fieldwork lasted less
+    than 7 days). A pause in submissions doesn't lower the pace. Shown as
+    "—" with fewer than 3 days of submissions
+  - **Days left**: days to the field end date, counting today. Shown only
+    when a field end date is set
 
-##### Submission Trends
+#### Overview
 
-Visualize collection patterns:
+To-do cards come first, each shown only when its count is above zero and
+linking to the section with the detail:
 
-- **Time Interval Toggle**: Day, Week, Month
-- Line chart showing cumulative submissions
-- Identify collection peaks and gaps
+- **Unexpected IDs**: survey IDs not on the master list (Respondents)
+- **Units below 50% of target** (By unit)
+- **Untracked units**: survey units the tracking file has no target for
+  (By unit)
+- **Respondents open after 3+ attempts** (Follow-up)
 
-##### Attempted Interviews
+Then a chart of completions against the target, with a **Daily**,
+**Weekly** or **Monthly** choice:
 
-Track multiple attempts:
+- **Cumulative** (the default): completed IDs over time against the target
+  path. With a field end date the target path rises from 0 to the target on
+  that date; without one, or when the field end date is before the first
+  completion, it is a flat line at the target
+- **Per period**: completions in each period against the per-period target.
+  Green bars meet the target, red bars fall short
 
-- Total submitted interviews
-- Number of unique IDs
-- Min/Max attempts per respondent
-- **Bar chart**: Attempts over time
-- **Data table**: Attempts by respondent ID
+Each ID counts once, in the period of its first submission that meets the
+completion condition. The chart runs from the first completion to the
+period of the last submission, so periods after data collection stopped are
+not shown; periods in between with no completions show 0. A submission
+dated after today, for example from a device with a wrong clock, counts as
+Completed but is left out of the chart, the current period and the pace, so
+the chart never runs past today. When the last
+period is the current one it is drawn as unfinished: a dotted line or a
+faded bar.
 
-##### Consent and Completion Progress
+The chart view and period are remembered for the page.
 
-Monitor survey completion:
+#### Follow-up
 
-- **Consent Rate**: % who provided consent
-- **Completion Rate**: % who completed survey
+Who needs another visit, and how many tries a completion takes. An attempt
+is a submission of an ID; an ID's attempts are numbered from 1 in date order.
 
-**Setup**:
+- **Need follow-up**: IDs attempted but never completed
+- **Done on 1st try**: completions at the first attempt, as a share of all
+  completions
+- **Avg attempts per completion**: the mean attempt number completions came at.
+  Submissions after an ID's first completion are not counted
+- **3+ attempts, still open**: IDs still open after 3 or more attempts. When
+  there are any, Overview shows a **Respondents open after 3+ attempts** card
+  with a link down to this section
+- **Attempts to outcome**: a chart that shows, for attempts 1, 2, 3 and 4+, how
+  many IDs were completed at that attempt and how many are still open after
+  exactly that many attempts (4 or more for 4+), so each open ID is in one bar
+- **Follow-up queue**: one row per open ID, with its number of attempts and
+  the outcome, date, days since and enumerator of its last attempt. The IDs
+  with the most attempts come first, then those waiting longest since their
+  last attempt. Filter it by last outcome and minimum attempts, and download
+  it as CSV with the filters applied. Select a row to see each of its
+  attempts: number, date, outcome and enumerator
 
-- Consent column and value (e.g., "consent" = "yes")
-- Completion column and value (e.g., "completion_status" = "complete")
+The last outcome is the value of the outcome column in the completion
+condition. Without an outcome column it shows "not complete". The enumerator
+is the page's enumerator column.
+
+The section's title shows how many IDs are in the queue when there are any.
+
+Without a completion condition there is no queue. The section shows repeat IDs
+(IDs submitted more than once), the submissions per ID and the most
+submissions of one ID, with a chart of how many IDs were submitted 1, 2, 3 or
+4+ times, and a note that setting a completion condition turns on the queue.
+
+Follow-up needs the survey ID column. Without it the section asks you to
+choose one, and shows no queue, badge or to-do card.
+
+The queue filters are remembered for the page.
+
+#### Target from a tracking dataset
+
+The target is a fixed number unless the page configuration sets a
+**Tracking Dataset**. The settings then decide how it is read:
+
+| Tracking dataset | Target column chosen | Target |
+| --- | --- | --- |
+| none | — | Fixed number |
+| set | yes | **Tracking file**: one row per unit with its target |
+| set | no | **Master list**: one row per expected respondent |
+
+- **Tracking file**: each unit's target is its target column. Submissions
+  get their unit from the survey's unit column.
+- **Master list**: each unit's target is its number of respondents.
+  Submissions get their unit by matching their survey ID to the master
+  list's ID column, so the survey needs no unit column. The master list's
+  unit column is optional: without one, the first parent column is the
+  unit, and without either, everyone is in a single **All** unit.
+- **Parent columns** (optional, finest first, such as district then region)
+  add levels to By unit. A parent's target is the sum of its units'.
+- The total target is the sum of the units' targets. **Total Expected
+  Interviews** then shows that total and can't be edited.
+- **Completed**, **Remaining** and **% complete** count only completions in
+  units with a target, as do the chart and the pace. Completions in
+  untracked units, or by survey IDs not on the master list, have no share
+  of the target, so they are left out and the header says how many there
+  are. They are still in **Submissions** and **Unique**, and in the
+  Untracked group on By unit.
+
+IDs and units are matched as text with spaces trimmed, so `R-0012 ` matches
+`R-0012`. Case matters. **Ignore leading zeros in IDs and units** also matches
+`0123` to `123`.
+
+The page tells you about any problem with the tracking dataset:
+
+- A unit (tracking file) or ID (master list) that appears more than once
+  stops the dataset being used, and the repeated values are listed. Fix the
+  dataset and import it again.
+- A row with no unit or ID is left out, and the page says how many.
+- A missing, non-numeric or negative target counts as 0, and the page lists
+  those units. A fractional target is rounded down, with its own warning.
+- A master-list respondent with no unit is counted in a "(blank)" unit, with
+  a warning. A unit whose rows disagree on a parent column is placed under
+  the first value, and the page lists those units.
+
+A tracking dataset that is set but not imported, or has no rows, leaves the
+fixed target in use until it is imported. If a re-imported tracking
+dataset, or a prep step on the survey, removes or renames a column chosen in
+Target source, the page warns you and counts without it until you pick the
+column again; Summary's Progress row won't match until you do.
+
+#### By unit
+
+Shown with a tracking file or a master list. A table of each unit's target,
+submissions, unique and completed IDs, % complete and remaining
+completions, with the lowest % complete first and the Untracked group last:
+
+- **Level**: units, or a parent level, when parent columns are set
+- **Show**: all units, those **behind** (below 50% of target), those **over
+  target** (above 100%, tagged "Over target"), or the **Untracked** group
+- **% complete** is a bar that fills at 100% and is red below 50%
+- **Untracked** counts submissions whose unit isn't in the tracking
+  dataset or has a target of 0, and survey IDs not on the master list
+- Download the table as CSV, with the filter applied
+
+The level and filter are remembered for the page.
+
+#### Respondents
+
+Shown with a master list. Each respondent on the list has a status:
+
+- **Completed**: has a submission that meets the completion condition
+- **Attempted not completed**: has submissions, none that meet it
+- **Pending**: has no submissions
+
+A survey ID not on the master list is **Unexpected**. Unexpected IDs have
+no unit and are counted in the Untracked group.
+
+- **To visit**: one table of the Pending and Attempted-not-completed
+  respondents, grouped by unit with the unit furthest behind first, and
+  each unit's % complete. Download it as a CSV
+- **Unexpected IDs**: with their number of submissions and last submission
+  date
+- **Completed**: the respondents who completed
+
+Choose **Extra columns for respondent lists** in the settings to show and
+export master-list columns, such as a landmark, with each list.
+
+Master lists often hold names and phone numbers. Treat them as
+confidential, and check your organization's data rules before choosing them
+as extra columns or sharing the exported lists.
+
+#### Settings
+
+The **settings** expander at the top of the page, as on Summary, holds every
+Progress setting. Each is saved for the page as you change it:
+
+- **Survey Key**, **Survey ID** and **Survey Date** columns
+- **Target source**: with a tracking dataset, the target column, the unit
+  column in the tracking dataset, the unit column in the survey (tracking
+  file) or the ID column in the master list, the parent columns, the
+  leading-zero toggle and the extra columns for respondent lists. To clear
+  the target column or either unit column, choose **None**: a master list
+  has no target column, and its unit column is optional. Without
+  one, a note that adding a tracking dataset turns on By unit (and
+  Respondents for a master list)
+- **Total Expected Interviews**: the target number of completed IDs. It
+  starts from the page's survey target. With a tracking dataset it shows the
+  dataset's total and can't be edited
+- **Target Completions Per Period**: completions per day, week or month; 0
+  sets no target
+- **Field End Date** (optional): the day fieldwork should finish
+- **Completion condition** (optional): a consent column and the values that
+  mean consent, and an outcome column and the values that mean a completed
+  interview (for example `consent` = "yes" and `completion_status` =
+  "complete"). A submission meets the condition when it has one of the
+  values in each column set. Text, category, whole-number and true/false
+  columns are offered, including decimal columns whose values are all whole
+  numbers (as Stata's `gen` stores 0/1 codes). Date columns and columns with
+  fractions are not. If refreshed data changes a column's type, saved values
+  are converted to it (1 becomes "1" for a text column); values that can't
+  be converted are dropped and the page warns you. When you change a column,
+  values the new column doesn't have are dropped, so Summary's Progress row
+  counts the same condition as the page. Values you chose stay chosen when
+  refreshed data no longer has them. If a prep step removes or renames a
+  column the condition uses, or it starts holding fractions, the page warns
+  you and counts without it until you pick another column
 
 ---
 
@@ -1411,62 +1788,339 @@ page keeps its own consent and outcome settings. The % consent and %
 completed columns appear in the Enumerator Summary only once you choose both
 a column and its values.
 
-##### Enumerator Overview
+##### Columns in use, period and team
 
-High-level metrics:
+Under the settings, a line names the columns the report uses and the ones
+not set yet. Below it:
 
-- Total enumerators
-- Total teams
-- Active enumerators (past 7 days)
-- % active enumerators
-- Min/Max/Average submissions
-- Total submissions
+- **Period** (Daily, Weekly, Monthly) and **Week starts on** set how
+  Productivity and Statistics Over Time group submissions. One choice applies
+  to both.
+- **Team** shows one team only. Every section then uses that team's
+  submissions, and Needs attention compares each enumerator with the rest of
+  that team.
 
-##### Enumerator Summary Table
+These choices are remembered for you, like the other filters. The line under
+them shows the latest submission date ("Data as of") and how many
+submissions, enumerators and teams are in view.
 
-Detailed performance by enumerator:
+##### Overview
 
-- Enumerator ID
-- First/Last submission dates
-- \# submissions (total, today, this week, this month)
-- \# unique dates active
-- \# null values in submissions
-- Duration stats (min, max, mean, median)
-- % consent rate
-- % completion rate
+Four figures, each with what it compares with:
 
-Today, this week and this month are counted from your computer's date, not the
-latest submission in the data, and so is "active in the past 7 days" in the
-Enumerator Overview. Weeks start on Monday. If fieldwork has paused or the data
-hasn't been refreshed, these counts can be 0. The note under the table shows
-the latest submission date ("Data as of").
+- **Active in the past 7 days**: enumerators with a submission in the 7 days
+  up to today, out of all enumerators. Submissions dated after today and rows
+  with no enumerator don't count. With **All teams** chosen it matches the
+  Enumerator Stats row on Summary; with one team chosen it counts only that
+  team, while Summary counts every team
+- **Submissions in the past 7 days**: against the 7 days before
+- **Submissions per enumerator**: the median of each enumerator's total, with
+  who has the fewest and the most
+- **Interview length**: the median, with the middle half of interviews (or
+  the number of teams, without a duration column)
 
-##### Enumerator Productivity
+"The past 7 days" and "today" count from your computer's date, not the latest
+submission in the data. If fieldwork has paused or the data hasn't been
+refreshed, these counts can be 0.
 
-Visualize productivity over time:
+##### Needs attention
 
-- Heatmap showing submissions per enumerator
-- Toggle: Day, Week, Month views
-- Identify high/low performers
+The enumerators that one or more checks single out, most flags first, with
+each reason in plain words. A **Flagged** reason is worth reviewing now; a
+**Watch** reason is worth keeping an eye on.
 
-##### Enumerator Statistics
+Three figures sit above the list: **Flagged enumerators** and **Watch
+enumerators** (with the number of flags and Watch reasons under each), and
+**Enumerators listed** out of all enumerators in view. An enumerator with both
+kinds of reason counts under both, so the first two can add up to more than
+the third. Turn off **Show Flagged** or **Show Watch** to list only the other
+kind; the figures still count both. The page remembers your choice.
 
-Compare statistics by enumerator:
+Each row lists its Flagged reasons first and is labelled with its counts, such
+as "2 flagged · 1 watch". Ten enumerators are shown; the rest are under
+**more**. The line under the list names what was checked.
 
-- Select column to analyze
-- Select statistics (count, mean, median, min, max, std, 25th, 75th percentile)
-- Table showing values per enumerator
-- Identify outlier enumerators
+Reasons compare the enumerator with the rest of the team (or the chosen
+team), so a project where everyone has a few outliers doesn't flag everyone.
+Rates need at least 5 submissions. When consent or outcome is set up, interview
+length and missing answers count only consented and completed interviews, since
+refusals and partial interviews are short and sparse by nature; their reasons
+say so ("over 20 completed interviews"), and missing answers can then differ
+from the summary table's **% Total Missing**, which counts every submission.
+Missing answers use **% Total Missing** when the project has missing codes,
+and **% Null values** (blank answers only) when it has none.
 
-##### Enumerator Statistics Over Time
+| Reason | Flagged | Watch |
+| --- | --- | --- |
+| Activity | | No submission for 3 or more days before the latest submission in the data, and for at least 3× their usual gap between working days (so someone who works once a week isn't marked after a quiet few days) |
+| Interview length | Median 60% or less of the rest of the team's median | 75% or less |
+| Missing answers | 10 points and 2× above the rest of the team's median share | 5 points and 1.5× |
+| Consent, Completion | 15 points or more below the rest of the team's median rate | 8 points |
+| Form version | Any submission on an older version more than a day after the newest version's first submission. Versions compare as numbers, so 10 is newer than 9 | Older-version submissions only within a day of it: 24 hours, or the next day if the date column has no times (the release day itself doesn't count) |
+| Response patterns | A High result | A Moderate result, or a High result on a low sample |
+| Duplicates | Any record holding an unresolved duplicate ID | |
+| GPS | 3 or more GPS outliers not yet accepted or corrected | 1 or 2 |
+| Outliers, Constraints | 3 or more, at 2× the rest of the team's rate per submission, or any rate when the rest of the team has none | 1.5× |
+| Backchecks | 3 or more mismatches, at 2× the rest of the team's rate per value compared, or any rate when the rest of the team has none | 1.5× |
 
-Temporal performance trends:
+Duplicates, Outliers, Constraints, GPS and Backchecks count only when those
+checks are set up on the page, and use their own settings, corrections and
+acceptances, so the numbers match their tabs. With a team chosen, they count
+only issues on that team's submissions, so an enumerator who also works in
+another team doesn't bring its issues along; a duplicate ID shared with
+another team still counts. Duplicates counts records, not
+IDs: an ID held by three records counts three times, so the enumerators'
+records add up to **Records involved** on the Duplicates tab rather than to
+its **Duplicate IDs**. Backcheck mismatches you attributed to the backchecker
+or the respondent don't count. Issues on a record with no enumerator can't
+appear on any row; a line under the list says how many each check has, so the
+numbers still add up. If a check's numbers, or one of this page's reasons
+(such as Activity or Response patterns), can't be computed, a message under
+the list names it, the reason and where to review its settings; it drops out
+of the **Checked** line, and the rest of the list still shows.
 
-- Select column
-- Select statistic
-- Toggle: Day, Week, Month
-- Line chart per enumerator
-- Track performance changes
+Changing the response pattern settings updates the list the next time the
+page reloads, for example when you change the period or open another tab and
+come back.
+
+##### Enumerator Summary
+
+Detailed performance by enumerator. Use the pills above the table to choose
+what it shows:
+
+- **Submissions**: first and last submission dates, submissions (total,
+  today, this week, this month) and days worked
+- **Missing Data**: the share of missing answers
+- **Duration**: shortest, longest, mean and median interview
+- **Form Version**: the form versions each enumerator used
+- **Consent & Outcome**: % consent and % completed
+
+Today, this week and this month are counted from your computer's date. Weeks
+start on Monday.
+
+##### Productivity
+
+Submissions per enumerator in each period of the page's **Period**.
+
+##### Column Statistics
+
+Choose numeric **Columns** and the **Statistics** to show for each
+enumerator (count, mean, median, min, max, std, 25th and 75th percentile).
+
+##### Statistics Over Time
+
+A table of one **Statistic** of one **Column** for each enumerator, period by
+period, using the page's **Period**.
+
+##### Response Patterns
+
+The last section of the report. It compares each enumerator's answers with
+the rest of the team (every other enumerator in view) to spot rounding,
+answers anchored on a typical value, or one answer option dominating. With a
+**Team** chosen, the rest of the team is the other enumerators in that team.
+
+The section has three sub-tabs, one per check: **Digit Preference**, **Range
+Compression** and **Categorical Response Patterns**. It needs the
+**Enumerator** column and at least 2 enumerators.
+
+###### Response pattern settings
+
+The **Response pattern settings** expander at the top of the section holds
+the settings all three checks share. Your choices are saved with the project.
+
+- **Include**: tick each survey question to check. None are ticked at first.
+  The ID, enumerator and team columns, date columns and GPS coordinates
+  (names containing latitude, longitude, altitude or geopoint, a word lat,
+  lon or lng, or ending in `-Accuracy`) aren't listed. A GPS-measured answer
+  such as `plot_area_gps` is listed.
+- **Inferred type**: integer if every answer is a whole number, otherwise
+  continuous. Text columns are categorical.
+- **Type**: the type the checks use. Change it if the inferred one is wrong,
+  for example to categorical for a single-choice question stored as numeric
+  codes. A text column of numbers can be set to integer or continuous;
+  answers in it that aren't numbers are left out.
+
+Each check uses the ticked variables of its type: **Digit Preference** and
+**Range Compression** use integer and continuous variables, and
+**Categorical Response Patterns** uses categorical ones. Check single-choice
+questions: a question that allows several answers is compared one
+combination of answers at a time.
+
+**Minimum responses** sets how many non-missing answers a result needs:
+
+- **Hide results below** (15 by default): enumerators with fewer answers get
+  no result (N/A). Digit Preference's High sensitivity raises this to 100.
+- **Warn below** (30 by default): results with fewer answers carry "Low
+  sample size — treat results with caution."
+
+Digit Preference counts an enumerator's answers across all the checked
+variables together. Range Compression and Categorical Response Patterns
+count each variable on its own, so a question an enumerator answered too
+few times is skipped for that enumerator only, and their other questions are
+still checked.
+
+**Flag sensitivity** has one setting per check: **Digit Preference
+sensitivity**, **Range Compression sensitivity** and **Categorical Response
+Patterns sensitivity**. Each is High, Medium (the default) or Low. Higher
+sensitivity flags smaller differences from the rest of the team. The line
+under each setting, and at the top of each sub-tab, says what the current
+level flags.
+
+Missing codes, such as -99, are left out before types are inferred and
+before anything is checked.
+
+###### Reading the results
+
+Each sub-tab lists the enumerators, the most notable first, with a **Flag**
+for each:
+
+- **High**: flagged at the chosen sensitivity. Consider reviewing their
+  interviews.
+- **Moderate**: one level higher sensitivity would flag them. Keep an eye on
+  them. At High sensitivity there is no Moderate.
+- **Low**: consistent with the rest of the team.
+- **N/A**: too few answers, or nothing to compare with.
+
+The first enumerator is selected. Select another row to see that
+enumerator's detail, headed by their score and flag: a verdict in plain
+words and a chart of the enumerator (dark green) against the **Rest of
+team** (grey). Digit Preference and Range Compression also show figures;
+Categorical Response Patterns shows a verdict and chart for each question.
+Charts are always on a 0–100% scale, so they compare at a glance across
+enumerators.
+
+High and Moderate results also appear in [Needs attention](#needs-attention)
+as **Flagged** and **Watch** reasons. A High result with fewer answers than
+**Warn below** appears under **Watch** instead, marked "(low sample)".
+
+###### Digit Preference
+
+Checks whether an enumerator's numeric answers end in 0 or 5 more often than
+the rest of the team's. The last digit of the whole-number part of each
+answer is counted across the ticked integer and continuous variables
+together, so each enumerator gets one result.
+
+The **Ratio** is the enumerator's share of answers ending in 0 or 5 divided
+by the rest of the team's: 1× is the same rate, and 1.5× means half as often
+again.
+
+| Sensitivity | Flagged (High) at | Responses needed |
+| --- | --- | --- |
+| High | 1.25× or more | 100 |
+| Medium (default) | 1.5× or more | **Hide results below** (15) |
+| Low | 2× or more | **Hide results below** (15) |
+
+Moderate also needs the next level's responses: at Medium, a ratio of 1.25×
+is Moderate only with at least 100 responses.
+
+The table shows **Interviews**, **Responses**, **Ending in 0 or 5 (%)**,
+**Rest of team (%)**, **Ratio** and **Flag**, highest ratio first. The detail
+shows how often the enumerator's answers end in each digit 0–9 against the
+rest of the team. When the enumerator is flagged, their 0 and 5 bars are
+red-orange where they are above the rest of the team.
+
+###### Range Compression
+
+Checks whether an enumerator's numeric answers are spread much less widely
+than the rest of the team's, as when an enumerator records a typical value
+instead of asking. Each ticked integer and continuous variable is compared
+on its own.
+
+The **SD ratio** is the enumerator's standard deviation divided by the rest
+of the team's: 1 is the same spread, and 0.5 is half as wide. Before the
+standard deviations are taken, each side's answers are capped at its own 5th
+and 95th percentiles, so one extreme answer can't dominate. An enumerator's
+result is their lowest SD ratio on any variable, so one problem question is
+never averaged away.
+
+| Sensitivity | Flagged (High) at an SD ratio of |
+| --- | --- |
+| High | 0.65 or less |
+| Medium (default) | 0.5 or less |
+| Low | 0.35 or less |
+
+The check looks at spread only. An enumerator whose answers are all higher
+or lower than the rest of the team's, but spread as widely, isn't flagged.
+
+The table shows **Interviews**, **Top variable** (the variable with the
+narrowest spread compared with the rest of the team), **SD ratio** and
+**Flag**, lowest SD ratio first. The detail's verdict names every flagged
+variable. Choose a **Variable** (listed lowest SD ratio first) to see its
+**Mean**, **Standard deviation** and **SD ratio**, and a histogram of the
+enumerator's answers against the rest of the team's. The histogram spans the
+rest of the team's 1st to 99th percentile; answers beyond it count in the end
+buckets. The enumerator's bars are amber when that variable is flagged.
+Whole-number answers get whole-number buckets, such as "10 to 19"; other
+buckets read "1.50 to <3.50", up to but not including the upper value.
+
+###### Categorical Response Patterns
+
+Checks whether one answer option dominates an enumerator's answers compared
+with the rest of the team's. Each ticked categorical question is compared on
+its own.
+
+For each option, the enumerator's share of answers is compared with the rest
+of the team's. The gap is the difference in percentage points (pp). An
+option only one side chose counts as 0% on the other side, so both
+never-used and only-used options show up. A question's result is its largest
+gap on any option, whether the enumerator chose it more or less often than
+the rest of the team. An enumerator's result is their largest gap on any
+question, so one badly asked question is enough to flag them.
+
+| Sensitivity | Flagged (High) at a gap of |
+| --- | --- |
+| High | 15 pp or more |
+| Medium (default) | 25 pp or more |
+| Low | 35 pp or more |
+
+The table shows **Interviews**, **Top question** (the question with the
+largest gap), **Most over-chosen option** (on that question),
+**Largest gap (pp)** and **Flag**, largest gap first. The detail shows one
+card per question, largest gap first. A flagged question is labelled
+**ANOMALY** and its verdict suggests checking how the enumerator asks it;
+when the largest gap is on an option the enumerator avoids, the verdict also
+names the option they chose instead. Each card's chart shows every option's
+share for the enumerator and the rest of the team, with options in the order
+of their values (codes 1, 2, 10). The enumerator's bars are red-orange on
+options whose gap reaches the sensitivity's. Options show the values stored
+in the data, such as numeric codes, not their labels.
+
+###### When results don't show
+
+Messages across the section:
+
+| Message | What to do |
+| --- | --- |
+| Response patterns require an enumerator column | Choose the **Enumerator** column in the settings at the top of the page |
+| Select one or more variables in the response pattern settings above to run these checks | Tick **Include** for one or more variables |
+| Response patterns compare each enumerator with the rest of the team, so they need at least 2 enumerators | Choose **All teams**, or a team with more than one enumerator, or wait for more data |
+
+Messages in a sub-tab, where *type* is numeric or categorical:
+
+| Message | What to do |
+| --- | --- |
+| None of the selected variables are *type*, so the check has nothing to check | Tick variables of the check's type, or change their **Type** |
+| None of the selected *type* variables can be checked for the check. See the notes above | Read the skipped-variable notes above the message |
+| Every enumerator has fewer than *N* responses on the selected variables, so the check can't run yet | Lower **Hide results below** (or, for Digit Preference, the sensitivity), or wait for more data |
+
+A variable that can't be checked is named in a note, "Skipped
+**variable**: reason". Notes for the whole check sit at the top of the
+sub-tab; notes for one enumerator sit under their detail.
+
+| Reason | Meaning |
+| --- | --- |
+| no answers are numbers | A text column set to integer or continuous has no numbers in it |
+| no responses | Every answer is blank or a missing code |
+| no variation across the project | Everyone in view (the chosen team, if any) gave the same answer |
+| observed range under 10 | Digit Preference only: the answers span less than 10 (such as number of children), so endings in 0 or 5 say little about rounding |
+| fewer responses than the minimum | Range Compression and Categorical Response Patterns: the enumerator has fewer answers on this variable than **Hide results below** |
+| no variation in the rest of the team's responses | Range Compression: the rest of the team's answers don't vary, so there is no spread to compare with |
+| no responses from the rest of the team | Categorical Response Patterns: only this enumerator answered the question |
+
+An enumerator without a result (N/A) gets a message in place of their
+detail: they don't have enough responses, none of their variables could be
+compared, or, for Digit Preference, none of the rest of the team's answers
+end in 0 or 5.
 
 ---
 
