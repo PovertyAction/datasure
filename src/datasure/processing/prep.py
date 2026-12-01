@@ -17,6 +17,7 @@ import polars as pl
 import streamlit as st
 
 from datasure.models.enums import (
+    DATETIME_FORMATS,
     PrepActions,
     PrepFunctions,
     PrepMethods,
@@ -463,73 +464,7 @@ class TransformColumnsOperation(PrepOperation):
     @staticmethod
     def _parse_flexible_datetime(data: pl.DataFrame, col_name: str) -> pl.Expr:
         """Try multiple datetime formats and return the first successful one"""
-        formats_to_try = [
-            {
-                "format": "%d%b%Y %H:%M:%S",
-                "validator": r"^\d{1,2}[a-zA-Z]{3}\d{4} \d{2}:\d{2}:\d{2}$",
-                "example": "18aug2025 19:49:00",
-            },
-            {
-                "format": "%d%b%Y %H:%M",
-                "validator": r"^\d{1,2}[a-zA-Z]{3}\d{4} \d{1,2}:\d{2}$",
-                "example": "18aug2025 19:49",
-            },
-            {
-                "format": "%d-%b-%Y %H:%M:%S",
-                "validator": r"^\d{1,2}-[a-zA-Z]{3}-\d{4} \d{2}:\d{2}:\d{2}$",
-                "example": "18-aug-2025 19:49:00",
-            },
-            {
-                "format": "%d-%b-%Y %H:%M",
-                "validator": r"^\d{1,2}-[a-zA-Z]{3}-\d{4} \d{1,2}:\d{2}$",
-                "example": "18-aug-2025 19:49",
-            },
-            {
-                "format": "%Y-%m-%d %H:%M:%S",
-                "validator": r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$",
-                "example": "2025-08-18 19:49:00",
-            },
-            {
-                "format": "%Y-%m-%d %H:%M",
-                "validator": r"^\d{4}-\d{2}-\d{2} \d{1,2}:\d{2}$",
-                "example": "2025-08-18 19:49",
-            },
-            {
-                "format": "%m/%d/%Y %H:%M:%S",
-                "validator": r"^\d{1,2}/\d{1,2}/\d{4} \d{2}:\d{2}:\d{2}$",
-                "example": "08/18/2025 19:49:00",
-            },
-            {
-                "format": "%m/%d/%Y %H:%M",
-                "validator": r"^\d{1,2}/\d{1,2}/\d{4} \d{1,2}:\d{2}$",
-                "example": "3/15/2026 17:28",
-            },
-            {
-                "format": "%d/%m/%Y %H:%M:%S",
-                "validator": r"^\d{1,2}/\d{1,2}/\d{4} \d{2}:\d{2}:\d{2}$",
-                "example": "18/08/2025 19:49:00",
-            },
-            {
-                "format": "%d/%m/%Y %H:%M",
-                "validator": r"^\d{1,2}/\d{1,2}/\d{4} \d{1,2}:\d{2}$",
-                "example": "18/08/2025 19:49",
-            },
-            {
-                "format": "%Y-%m-%d",
-                "validator": r"^\d{4}-\d{2}-\d{2}$",
-                "example": "2025-08-18",
-            },
-            {
-                "format": "%m/%d/%Y",
-                "validator": r"^\d{1,2}/\d{1,2}/\d{4}$",
-                "example": "08/18/2025",
-            },
-            {
-                "format": "%d-%m-%Y",
-                "validator": r"^\d{1,2}-\d{1,2}-\d{4}$",
-                "example": "18-08-2025",
-            },
-        ]
+        formats_to_try = DATETIME_FORMATS
 
         for fmt in formats_to_try:
             # check that all non-missing values match the format using regex

@@ -9,6 +9,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Python replication scripts**: replication packages include Polars
+  scripts, Parquet copies of the datasets and `data-dict.yaml` alongside the
+  Stata do-files, and the package README is Markdown (`README.md`)
+  - `py_prep_script_generator` embeds the app's own logic in
+    `3_prepare_data.py` instead of re-deriving it: `_remove_rows` (the
+    remove-masks of `RemoveRowsOperation._remove_by_condition`, rows with an
+    unknown condition kept, `""` as missing), `_drop_rows_by_index`
+    (`row_index.parse_row_indices` spans resolved against the row count at
+    run time, so negative positions work) and `_parse_flexible_datetime`
+    with `models.enums.DATETIME_FORMATS`, the list `prep.py` now reads too.
+    It translates every transform the app has, `to string` and `to number`
+    included, plus copy-of-column and rename steps
+  - `4_corrections.py` writes each new value as text and `_set_value` casts
+    it to the column's type at run time, as
+    `CorrectionProcessor._apply_modify_value` does, so `"007"` in a text
+    column stays `"007"`. Corrections and prep steps whose log `status` is
+    `Failed` are written as skipped comments
+  - A step the Python generator cannot translate gets a `NOTE` instead of
+    stopping the build, and `generate_prepare_data_script_py(on_warning=…)`
+    reports it on the Replication page, as the Stata generator does
+  - The scripts write `{survey}_prepped_replicated.parquet` and
+    `{survey}_corrected_replicated.parquet` (`REPLICATED_SUFFIX`), so a run
+    never overwrites the bundled copies of DataSure's own data
+  - Free text in generated comments (a correction's reason, a step's
+    description) is put on one line, so a line break in it can't become code
 - **Why a GPS point is an outlier** (#487, `checks/gpschecks/compute.py`):
   `detect_outliers_with_clusters` and `detect_outliers_with_lof` add an
   `outlier_reason` column (None for points that are not outliers), shown in
