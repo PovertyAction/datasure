@@ -189,14 +189,8 @@ def _record_last_used(project_id: str) -> None:
     for a session ending. A host should treat a change in ``last_used`` as
     that project being opened, and judge whether a project is still in use
     from its own signals. See docs/ARCHITECTURE.md.
-
-    A registry that can't be written is logged, never fatal: opening the
-    project matters more.
     """
-    try:
-        stamp_last_used(get_cache_path(PROJECTS_FILE), project_id)
-    except (OSError, ValueError):
-        logger.warning("Could not record last_used for project %s", project_id)
+    stamp_last_used(get_cache_path(PROJECTS_FILE), project_id)
 
 
 def _activate_project(project_id: str) -> None:

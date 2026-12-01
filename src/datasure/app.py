@@ -57,14 +57,11 @@ if "st_url_project_applied" not in st.session_state:
     _url_project = st.query_params.get("project", "")
     _projects_file = get_cache_path("projects.json")
     if _url_project and _url_project in read_registry(_projects_file):
-        st.session_state.st_project_id = _url_project
-        try:
-            stamp_last_used(_projects_file, _url_project)
-        except (OSError, ValueError):
-            logging.getLogger(__name__).warning(
-                "Could not record last_used for project %s", _url_project
-            )
+        # Sync before activating: if it raises, the session falls back to
+        # Start Here instead of holding a project whose views never synced.
         ConfigurationService(_url_project).sync_output_view_files()
+        st.session_state.st_project_id = _url_project
+        stamp_last_used(_projects_file, _url_project)
 
 # start page
 start_page = st.Page(

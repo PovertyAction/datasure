@@ -149,7 +149,8 @@ def stamp_last_used(projects_file: Path, project_id: str) -> bool:
     """Record now as ``last_used`` for a registered project.
 
     Returns ``False``, leaving the registry untouched, if ``project_id`` is
-    not registered.
+    not registered. A registry that can't be written is logged and returns
+    ``False``, never raises: opening the project matters more.
     """
 
     def _stamp(projects: dict) -> bool:
@@ -158,4 +159,8 @@ def stamp_last_used(projects_file: Path, project_id: str) -> bool:
         projects[project_id]["last_used"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         return True
 
-    return update_registry(projects_file, _stamp)
+    try:
+        return update_registry(projects_file, _stamp)
+    except (OSError, ValueError):
+        logger.warning("Could not record last_used for project %s", project_id)
+        return False
