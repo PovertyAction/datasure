@@ -13,13 +13,17 @@ directly instead of falling back to a "could not be translated" note.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 
 import polars as pl
 
+from datasure.models.enums import DATETIME_FORMATS
+from datasure.processing.row_index import parse_row_indices
 from datasure.replication.prep_script_generator import (
     _ACT_ADD_COL,
     _ACT_REMOVE_COL,
     _ACT_REMOVE_ROW,
+    _ACT_RENAME,
     _ACT_TRANSFORM,
     _COND_BETWEEN,
     _COND_EQ,
@@ -34,131 +38,162 @@ from datasure.replication.prep_script_generator import (
     _COND_NOT_LIKE,
     _COND_NOT_MISSING,
     _METH_BY_INDEX,
+    _METH_COPY,
     _cols,
     _parse_prep_args,
+    _UntranslatableStepError,
     _val_list,
 )
-from datasure.replication.py_script_generators import _py_header, _safe_survey
+from datasure.replication.py_script_generators import (
+    REPLICATED_SUFFIX,
+    _py_comment,
+    _py_header,
+    _safe_survey,
+)
 
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# Embedded helper for "string to date"/"string to datetime" transforms.
-# Mirrors TransformColumnsOperation._parse_flexible_datetime in prep.py.
-# Only included in the generated script when actually needed.
+# Helpers embedded in the generated script. Each mirrors the code the app
+# itself runs (datasure.processing.prep and row_index) and is included only
+# when a step calls it.
 # ---------------------------------------------------------------------------
 
-_DATETIME_HELPER_SRC = r'''
+
+def _datetime_helper_src() -> str:
+    """``_parse_flexible_datetime`` with the app's own format list."""
+    formats = "\n".join(
+        f"    ({fmt['format']!r}, {fmt['validator']!r})," for fmt in DATETIME_FORMATS
+    )
+    return f'''
+_DATETIME_FORMATS = [
+{formats}
+]
+
+
 def _parse_flexible_datetime(frame: pl.DataFrame, col_name: str) -> pl.Expr:
-    """Try multiple datetime formats and return the first that matches."""
-    formats_to_try = [
-        {"format": "%d%b%Y %H:%M:%S", "validator": r"^\d{1,2}[a-zA-Z]{3}\d{4} \d{2}:\d{2}:\d{2}$"},
-        {"format": "%d-%b-%Y %H:%M:%S", "validator": r"^\d{1,2}-[a-zA-Z]{3}-\d{4} \d{2}:\d{2}:\d{2}$"},
-        {"format": "%Y-%m-%d %H:%M:%S", "validator": r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$"},
-        {"format": "%m/%d/%Y %H:%M:%S", "validator": r"^\d{1,2}/\d{1,2}/\d{4} \d{2}:\d{2}:\d{2}$"},
-        {"format": "%d/%m/%Y %H:%M:%S", "validator": r"^\d{1,2}/\d{1,2}/\d{4} \d{2}:\d{2}:\d{2}$"},
-        {"format": "%Y-%m-%d", "validator": r"^\d{4}-\d{2}-\d{2}$"},
-        {"format": "%m/%d/%Y", "validator": r"^\d{1,2}/\d{1,2}/\d{4}$"},
-        {"format": "%d-%m-%Y", "validator": r"^\d{1,2}-\d{1,2}-\d{4}$"},
-    ]
-    for fmt in formats_to_try:
-        validator = fmt["validator"]
+    """Parse with the first format every non-missing value matches."""
+    for fmt, validator in _DATETIME_FORMATS:
         ok = (
             frame.filter(pl.col(col_name).is_not_null())
-            .select(pl.col(col_name).str.contains(f"^{validator.strip('^$')}$").all())
+            .select(pl.col(col_name).str.contains(f"^{{validator.strip('^$')}}$").all())
             .item()
         )
         if ok:
-            return pl.col(col_name).str.to_datetime(format=fmt["format"], strict=False)
-    raise ValueError(f"Failed to parse datetime for column '{col_name}'.")
+            return pl.col(col_name).str.to_datetime(format=fmt, strict=False)
+    raise ValueError(f"Failed to parse datetime for column '{{col_name}}'.")
 '''
 
+
+_REMOVE_ROWS_HELPER_SRC = '''
+def _bound(frame: pl.DataFrame, col: str, raw):
+    """A comparison bound in the column's type; date bounds are saved as text."""
+    dtype = frame.schema[col]
+    if dtype.is_temporal():
+        return pl.lit(raw).str.strptime(dtype) if isinstance(raw, str) else raw
+    return float(raw)
+
+
+def _remove_rows(frame: pl.DataFrame, cols: list[str], mask) -> pl.DataFrame:
+    """Drop rows where ``mask`` is true in any of ``cols``, as DataSure does.
+
+    A row whose condition is unknown because of a missing value is kept, and
+    an empty string counts as missing.
+    """
+    view = frame.select(
+        pl.col(c).replace("", None) if frame.schema[c] == pl.String else pl.col(c)
+        for c in dict.fromkeys(cols)
+    )
+    hit = view.select(pl.any_horizontal([mask(c) for c in cols])).to_series()
+    return frame.filter(~hit.fill_null(False))
+'''
+
+_DROP_BY_INDEX_HELPER_SRC = '''
+def _drop_rows_by_index(frame: pl.DataFrame, spans: list) -> pl.DataFrame:
+    """Drop inclusive spans of 0-based row positions.
+
+    A negative position counts back from the end (-1 is the last row), and
+    positions outside the table are ignored.
+    """
+    n = frame.height
+    drop: set[int] = set()
+    for start, end in spans:
+        start = start + n if start < 0 else start
+        end = end + n if end < 0 else end
+        drop.update(range(max(start, 0), min(end, n - 1) + 1))
+    return (
+        frame.with_row_index("__row_idx__")
+        .filter(~pl.col("__row_idx__").is_in(list(drop)))
+        .drop("__row_idx__")
+    )
+'''
+
+
+def _helpers_for(step_lines: list[str]) -> list[str]:
+    """Source of each embedded helper the step lines call."""
+    helpers = {
+        "_parse_flexible_datetime(": _datetime_helper_src(),
+        "_remove_rows(": _REMOVE_ROWS_HELPER_SRC,
+        "_drop_rows_by_index(": _DROP_BY_INDEX_HELPER_SRC,
+    }
+    code = [line for line in step_lines if not line.startswith("#")]
+    return [src for call, src in helpers.items() if any(call in line for line in code)]
+
+
 # ---------------------------------------------------------------------------
-# Row-removal condition translation (mirrors RemoveRowsOperation._filter_by_*)
+# Row-removal translation (mirrors RemoveRowsOperation)
 # ---------------------------------------------------------------------------
 
 
 def _drop_by_index_py(values: list) -> list[str]:
-    row_indices: list[int] = []
-    for item in values:
-        if item in (",", None):
-            continue
-        text = str(item)
-        if ":" in text:
-            start, end = text.split(":")
-            row_indices.extend(range(int(start), int(end) + 1))
-        else:
-            row_indices.append(int(item))
+    """Spans are parsed here and resolved against the row count at run time."""
+    try:
+        spans = parse_row_indices(values)
+    except ValueError as e:
+        raise _UntranslatableStepError(str(e)) from e
+    if not spans:
+        return ["# No row indices recorded: nothing to remove."]
+    return [f"df = _drop_rows_by_index(df, {[(s.start, s.end) for s in spans]!r})"]
 
-    if not row_indices:
-        return ["# NOTE: no row indices provided for drop"]
 
-    return [
-        'df = df.with_row_index("__row_idx__")',
-        f'df = df.filter(~pl.col("__row_idx__").is_in({row_indices!r})).drop("__row_idx__")',
-    ]
+_COMPARE_OP = {_COND_GT: ">", _COND_GTE: ">=", _COND_LT: "<", _COND_LTE: "<="}
+
+
+def _remove_mask_py(condition: str, values: list) -> str:
+    """Expression that is true where column ``c`` meets the remove condition.
+
+    These are the remove-masks of ``RemoveRowsOperation._remove_by_condition``;
+    the embedded ``_remove_rows`` combines them exactly as the app does.
+    """
+    if condition == _COND_MISSING:
+        return "pl.col(c).is_null()"
+    if condition == _COND_NOT_MISSING:
+        return "pl.col(c).is_not_null()"
+    if condition in _COMPARE_OP:
+        if not values:
+            raise _UntranslatableStepError("the comparison has no value")
+        return f"pl.col(c) {_COMPARE_OP[condition]} _bound(df, c, {values[0]!r})"
+
+    if condition in (_COND_EQ, _COND_NEQ):
+        mask = f"pl.col(c).is_in({values!r})"
+    elif condition in (_COND_BETWEEN, _COND_NOT_BETWEEN):
+        bounds = values * 2 if len(values) == 1 else values
+        if len(bounds) != 2:
+            raise _UntranslatableStepError("a range needs exactly two values")
+        lo, hi = bounds
+        mask = f"pl.col(c).is_between(_bound(df, c, {lo!r}), _bound(df, c, {hi!r}))"
+    elif condition in (_COND_LIKE, _COND_NOT_LIKE):
+        mask = f"pl.col(c).str.contains({(values[0] if values else '')!r})"
+    else:
+        raise _UntranslatableStepError(f"unknown condition '{condition}'")
+
+    negated = condition in (_COND_NEQ, _COND_NOT_BETWEEN, _COND_NOT_LIKE)
+    return f"~{mask}" if negated else mask
 
 
 def _drop_by_condition_py(cols: list[str], condition: str, values: list) -> list[str]:
-    cols_src = repr(cols)
-
-    if condition == _COND_MISSING:
-        return [f"df = df.filter(~pl.any_horizontal(pl.col({cols_src}).is_null()))"]
-    if condition == _COND_NOT_MISSING:
-        return [f"df = df.filter(pl.any_horizontal(pl.col({cols_src}).is_null()))"]
-
-    if condition in (_COND_EQ, _COND_NEQ):
-        value_list = values if isinstance(values, list) else [values]
-        expr = (
-            f"pl.any_horizontal([pl.col(c).is_in({value_list!r}) for c in {cols_src}])"
-        )
-        return [
-            f"df = df.filter({'~(' + expr + ')' if condition == _COND_NEQ else expr})"
-        ]
-
-    if condition in (_COND_GT, _COND_GTE, _COND_LT, _COND_LTE):
-        if not values:
-            return ["# NOTE: comparison condition is missing a value"]
-        raw_value = values[0] if isinstance(values, list) else values
-        op = {_COND_GT: "<=", _COND_GTE: "<", _COND_LT: ">=", _COND_LTE: ">"}[condition]
-        value_use = float(raw_value)
-        return [
-            "df = df.filter(pl.any_horizontal("
-            f"[pl.col(c) {op} {value_use!r} for c in {cols_src}]))"
-        ]
-
-    if condition in (_COND_BETWEEN, _COND_NOT_BETWEEN):
-        value_list = values if isinstance(values, list) else [values, values]
-        if len(value_list) != 2:
-            return ["# NOTE: between condition requires exactly two values"]
-        lo, hi = value_list
-        if condition == _COND_BETWEEN:
-            expr = (
-                "pl.any_horizontal([(pl.col(c) < "
-                f"{lo!r}) | (pl.col(c) > {hi!r}) for c in {cols_src}])"
-            )
-        else:
-            expr = (
-                "pl.any_horizontal([(pl.col(c) >= "
-                f"{lo!r}) & (pl.col(c) <= {hi!r}) for c in {cols_src}])"
-            )
-        return [f"df = df.filter({expr})"]
-
-    if condition in (_COND_LIKE, _COND_NOT_LIKE):
-        pattern = values[0] if values else ""
-        if condition == _COND_LIKE:
-            expr = (
-                f"pl.all_horizontal([~pl.col(c).str.contains({pattern!r}) "
-                f"for c in {cols_src}])"
-            )
-        else:
-            expr = (
-                f"pl.any_horizontal([pl.col(c).str.contains({pattern!r}) "
-                f"for c in {cols_src}])"
-            )
-        return [f"df = df.filter({expr})"]
-
-    return [f"# NOTE: condition {condition!r} could not be translated"]
+    mask = _remove_mask_py(condition, values)
+    return [f"df = _remove_rows(df, {cols!r}, lambda c: {mask})"]
 
 
 def _py_remove_columns(args: dict, _desc: str) -> list[str]:
@@ -176,7 +211,7 @@ def _py_remove_rows(args: dict, _desc: str) -> list[str]:
         return _drop_by_index_py(values)
 
     if not cols or not condition:
-        return ["# NOTE: remove row step could not be translated"]
+        raise _UntranslatableStepError("the step has no columns or no condition")
 
     return _drop_by_condition_py(cols, condition, values)
 
@@ -213,10 +248,6 @@ _STRING_OPS_PY = {
 }
 
 _ARITH_OPS_PY = {"add": "+", "subtract": "-", "multiply": "*", "divide": "/"}
-
-
-def _uses_datetime_helper(method: str) -> bool:
-    return method in ("string to date", "string to datetime")
 
 
 def _py_transform_column(args: dict, _desc: str) -> list[str]:
@@ -257,10 +288,22 @@ def _py_transform_column(args: dict, _desc: str) -> list[str]:
             f".alias({col_src}))"
         ]
 
-    if _uses_datetime_helper(method):
+    if method in ("string to date", "string to datetime"):
         return [
             f"df = df.with_columns(_parse_flexible_datetime(df, {col_src}).alias({col_src}))"
         ]
+
+    if method == "to string":
+        # Whole-number floats drop the trailing ".0" (12.0 -> "12"), as in the app
+        return [
+            f"_text = pl.col({col_src}).cast(pl.String)",
+            f"if df.schema[{col_src}].is_float():",
+            r'    _text = _text.str.replace(r"\.0$", "")',
+            f"df = df.with_columns(_text.alias({col_src}))",
+        ]
+
+    if method == "to number":
+        return [f"df = df.with_columns(pl.col({col_src}).cast(pl.Int64))"]
 
     if method == "get dummies":
         return [f"df = df.to_dummies(columns=[{col_src}])"]
@@ -286,7 +329,7 @@ def _py_transform_column(args: dict, _desc: str) -> list[str]:
             f".str.extract({pattern!r}).alias({col_src}))"
         ]
 
-    return [f"# NOTE: transform {method!r} on {col!r} could not be translated"]
+    raise _UntranslatableStepError(f"transform '{method}' on '{col}' is not supported")
 
 
 # ---------------------------------------------------------------------------
@@ -356,7 +399,7 @@ def _py_add_special_column(method: str, new_col_src: str, seed: str) -> list[str
             "# hash values will differ from the in-app output.",
         ]
 
-    return [f"# NOTE: add column method {method!r} could not be translated"]
+    raise _UntranslatableStepError(f"add column method '{method}' is not supported")
 
 
 def _py_add_column(args: dict, _desc: str, seed: str = "") -> list[str]:
@@ -372,6 +415,14 @@ def _py_add_column(args: dict, _desc: str, seed: str = "") -> list[str]:
     if method in ("index", "uuid", "random"):
         return _py_add_special_column(method, new_col_src, seed)
 
+    if method == _METH_COPY and len(src_cols) == 1:
+        # The copy goes right after its source, as in the app
+        src = repr(src_cols[0])
+        return [
+            f"df = df.insert_column(df.get_column_index({src}) + 1, "
+            f"df[{src}].alias({new_col_src}))"
+        ]
+
     if method in _AGG_FUNCS_PY and src_cols:
         expr = _AGG_FUNCS_PY[method](src_cols)
         return [f"df = df.with_columns(({expr}).alias({new_col_src}))"]
@@ -383,7 +434,19 @@ def _py_add_column(args: dict, _desc: str, seed: str = "") -> list[str]:
             f"pl.col({src_cols[1]!r})).alias({new_col_src}))"
         ]
 
-    return [f"# NOTE: add column {new_col!r} ({method!r}) could not be translated"]
+    raise _UntranslatableStepError(
+        f"add column '{new_col}' ({method}) is not supported"
+    )
+
+
+def _py_rename_columns(args: dict, _desc: str) -> list[str]:
+    """One ``rename`` from the pairs the step last renamed, applied at once."""
+    old_names = _cols(args)
+    new_cols = args.get("column_names") or []
+    new_names = [new_cols] if isinstance(new_cols, str) else list(new_cols)
+    if not old_names or len(old_names) != len(new_names):
+        raise _UntranslatableStepError("the step has no recorded renames")
+    return [f"df = df.rename({dict(zip(old_names, new_names, strict=True))!r})"]
 
 
 # ---------------------------------------------------------------------------
@@ -396,6 +459,7 @@ def generate_prepare_data_script_py(
     project_name: str,
     survey_name: str,
     datasure_version: str,
+    on_warning: Callable[[str], None] | None = None,
 ) -> str:
     """Generate a Python prepare_data script from the prep log.
 
@@ -409,6 +473,8 @@ def generate_prepare_data_script_py(
         Human-readable survey name.
     datasure_version : str
         Version of DataSure.
+    on_warning : Callable[[str], None] | None
+        Called with a message for each step that could not be translated.
 
     Returns
     -------
@@ -424,7 +490,13 @@ def generate_prepare_data_script_py(
     )
     safe_survey = _safe_survey(survey_name)
 
-    preamble = [
+    step_lines: list[str] = []
+    for i, row in enumerate(prep_log.iter_rows(named=True), start=1):
+        step_lines += _py_emit_prep_step(i, row, survey_name, on_warning)
+    if prep_log.is_empty():
+        step_lines = ["# No preparation steps recorded."]
+
+    lines = [
         header,
         "from pathlib import Path",
         "",
@@ -432,66 +504,91 @@ def generate_prepare_data_script_py(
         "",
         "PKG_ROOT = Path(__file__).resolve().parents[1]",
         f'RAW = PKG_ROOT / "3_data" / "1_raw" / "{safe_survey}_raw.parquet"',
-        f'OUT = PKG_ROOT / "3_data" / "2_intermediate" / "{safe_survey}_prepped.parquet"',
+        "# DataSure's own prepped data is bundled in the same folder as",
+        f"# {safe_survey}_prepped.parquet; this script never overwrites it.",
+        "OUT = (",
+        '    PKG_ROOT / "3_data" / "2_intermediate"',
+        f'    / "{safe_survey}_prepped{REPLICATED_SUFFIX}.parquet"',
+        ")",
         "",
+        *_helpers_for(step_lines),
+        "df = pl.read_parquet(RAW)",
+        "",
+        *step_lines,
+        "df.write_parquet(OUT)",
+        'print(f"Wrote {OUT} — {df.height:,} rows")',
     ]
-
-    if prep_log.is_empty():
-        lines = [
-            *preamble,
-            "df = pl.read_parquet(RAW)",
-            "# No preparation steps recorded.",
-            "df.write_parquet(OUT)",
-            'print(f"Wrote {OUT} — {df.height:,} rows")',
-        ]
-        return "\n".join(lines) + "\n"
-
-    steps = []
-    needs_datetime_helper = False
-    for i, row in enumerate(prep_log.iter_rows(named=True), start=1):
-        action = str(row.get("action") or "")
-        description = str(row.get("description") or "")
-        args = _parse_prep_args(row.get("prep_args") or "{}")
-        if action == _ACT_TRANSFORM and _uses_datetime_helper(
-            (args.get("method") or "").lower()
-        ):
-            needs_datetime_helper = True
-        steps.append((i, action, description, args))
-
-    lines = list(preamble)
-    if needs_datetime_helper:
-        lines.append(_DATETIME_HELPER_SRC)
-
-    lines += ["df = pl.read_parquet(RAW)", ""]
-
-    for i, action, description, args in steps:
-        lines.append(f"# Step {i}: {description or action}")
-        # Per-step boundary, as in the Stata generator: one bad step gets a
-        # NOTE instead of stopping the whole package (the Stata generator
-        # already reports it to the user through on_warning).
-        try:
-            lines += _py_step_body(action, description, args, survey_name)
-        except Exception as e:
-            logger.exception("Could not translate prep step %d (%s)", i, action)
-            lines.append(
-                f"# NOTE: step {i} could not be translated ({e}). Reproduce it by hand."
-            )
-        lines.append("")
-
-    lines += ["df.write_parquet(OUT)", 'print(f"Wrote {OUT} — {df.height:,} rows")']
     return "\n".join(lines) + "\n"
 
 
-def _py_step_body(
-    action: str, description: str, args: dict, survey_name: str
-) -> list[str]:
-    """Return the Python lines for one prep step."""
-    if action == _ACT_REMOVE_COL:
-        return _py_remove_columns(args, description)
-    if action == _ACT_REMOVE_ROW:
-        return _py_remove_rows(args, description)
-    if action == _ACT_TRANSFORM:
-        return _py_transform_column(args, description)
+_PY_EMITTERS = {
+    _ACT_REMOVE_COL: _py_remove_columns,
+    _ACT_REMOVE_ROW: _py_remove_rows,
+    _ACT_TRANSFORM: _py_transform_column,
+    _ACT_RENAME: _py_rename_columns,
+}
+
+
+def _py_step_body(action: str, description: str, args: dict, seed: str) -> list[str]:
+    """Return the Python lines for one prep step, or raise if it has none."""
     if action == _ACT_ADD_COL:
-        return _py_add_column(args, description, seed=survey_name)
-    return [f"# NOTE: unknown action {action!r}"]
+        return _py_add_column(args, description, seed=seed)
+    if action not in _PY_EMITTERS:
+        raise _UntranslatableStepError(f"unknown action '{action}'")
+    return _PY_EMITTERS[action](args, description)
+
+
+def _py_emit_prep_step(
+    i: int,
+    row: dict,
+    survey_name: str,
+    on_warning: Callable[[str], None] | None = None,
+) -> list[str]:
+    """Return the Python lines for one prep-log row.
+
+    As in the Stata generator, a step that failed in DataSure is skipped, and
+    a step that cannot be translated, or raises while being translated, gets
+    a ``NOTE`` line and ``on_warning`` is told, so one bad step does not stop
+    the whole package.
+    """
+    action = str(row.get("action") or "")
+    description = str(row.get("description") or "")
+    args = _parse_prep_args(row.get("prep_args") or "{}")
+
+    comment = [_py_comment(f"Step {i}: {description or action}")]
+    if row.get("status") == "Failed":
+        return [
+            *comment,
+            "# Skipped: this step failed the last time DataSure applied it, "
+            "so it changed nothing.",
+            "",
+        ]
+    try:
+        body = _py_step_body(action, description, args, survey_name)
+    except _UntranslatableStepError as e:
+        body = _untranslated_step_py(i, action, description, e, on_warning)
+    except Exception as e:
+        logger.exception("Could not translate prep step %d (%s)", i, action)
+        body = _untranslated_step_py(i, action, description, e, on_warning)
+    return [*comment, *body, ""]
+
+
+def _untranslated_step_py(
+    i: int,
+    action: str,
+    description: str,
+    error: Exception,
+    on_warning: Callable[[str], None] | None,
+) -> list[str]:
+    """NOTE line for a step with no Python translation; also tells on_warning."""
+    if on_warning is not None:
+        on_warning(
+            f"Step {i} ({description or action}) could not be "
+            f"translated to Python: {error}. `3_prepare_data.py` has a NOTE "
+            "in its place."
+        )
+    return [
+        _py_comment(
+            f"NOTE: step {i} could not be translated ({error}). Reproduce it by hand."
+        )
+    ]

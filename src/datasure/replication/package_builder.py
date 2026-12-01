@@ -420,6 +420,7 @@ def build_replication_package(
         project_name=project_name,
         survey_name=survey_name,
         datasure_version=datasure_version,
+        on_warning=on_warning,
     )
     corrections_script_py = generate_corrections_script_py(
         correction_log=correction_log,

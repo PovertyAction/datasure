@@ -14,9 +14,35 @@ from datetime import date
 
 import polars as pl
 
-from datasure.replication.script_generators import _is_numeric
+from datasure.utils.names import name_id
 
 SCRIPT_EXT_PY = "py"
+# The scripts write {survey}_prepped_replicated.parquet and
+# {survey}_corrected_replicated.parquet, so running them never overwrites the
+# bundled copies of DataSure's own data.
+REPLICATED_SUFFIX = "_replicated"
+
+# Embedded in 4_corrections.py; mirrors CorrectionProcessor._apply_modify_value.
+_SET_VALUE_HELPER_SRC = '''
+def _set_value(frame: pl.DataFrame, key_val: str, col: str, new_val: str) -> pl.DataFrame:
+    """Set ``col`` to ``new_val`` in the row with this key, as DataSure does.
+
+    The log stores every new value as text: a text column gets it unchanged
+    ("007" stays "007"), any other column gets it cast to the column's type.
+    """
+    hit = pl.col(KEY) == key_val
+    dtype = frame.schema[col]
+    if dtype != pl.String:
+        try:
+            return frame.with_columns(
+                pl.when(hit).then(pl.lit(new_val).cast(dtype)).otherwise(pl.col(col)).alias(col)
+            )
+        except Exception:
+            pass  # DataSure falls back to the value as text
+    return frame.with_columns(
+        pl.when(hit).then(pl.lit(new_val)).otherwise(pl.col(col)).alias(col)
+    )
+'''
 
 
 # ── Shared utilities ──────────────────────────────────────────────────────────
@@ -55,24 +81,32 @@ def _py_header(
 
 
 def _safe_survey(survey_name: str) -> str:
-    return survey_name.lower().replace(" ", "_")
+    # The same ID the package builder names the bundled data files with
+    return name_id(survey_name)
 
 
 # ── Corrections helpers ───────────────────────────────────────────────────────
 
 
-def _py_lit(value: str | None) -> str:
-    """Render a correction-log value as a Python literal.
+def _py_comment(text: str) -> str:
+    """``text`` as one comment line.
 
-    Numeric-looking strings are emitted as numbers (matching the target
-    column's likely dtype); everything else is emitted as a quoted string.
+    Free text (a correction's reason, a step's description) can hold line
+    breaks, and whatever followed one would be run as code.
     """
-    if value is None:
-        return "None"
-    if _is_numeric(value):
-        num = float(value)
-        return repr(int(num)) if num.is_integer() else repr(num)
-    return repr(value)
+    return "# " + " ".join(text.split())
+
+
+def _correction_comment_py(
+    action: str, key_col: str, key_val: str, col: str | None, reason: str
+) -> str:
+    """Return the comment line that describes one correction."""
+    comment = f"{action}: {key_col}=={key_val!r}"
+    if col:
+        comment += f" | {col}"
+    if reason:
+        comment += f" | {reason}"
+    return _py_comment(comment)
 
 
 def _emit_py(
@@ -83,25 +117,19 @@ def _emit_py(
     new_val: str | None,
     reason: str,
 ) -> list[str]:
-    comment = f"# {action}: {key_col}=={key_val!r}"
-    if col:
-        comment += f" | {col}"
-    if reason:
-        comment += f" | {reason}"
+    comment = _correction_comment_py(action, key_col, key_val, col, reason)
 
     if action == "modify value" and col and new_val is not None:
-        stmt = (
-            f"df = df.with_columns(pl.when(pl.col({key_col!r}) == {key_val!r})"
-            f".then(pl.lit({_py_lit(new_val)})).otherwise(pl.col({col!r}))"
-            f".alias({col!r}))"
-        )
+        # The value is written as text and cast to the column's type at run
+        # time, so "007" in a text column is not turned into 7
+        stmt = f"df = _set_value(df, {key_val!r}, {col!r}, {str(new_val)!r})"
     elif action == "remove value" and col:
         stmt = (
-            f"df = df.with_columns(pl.when(pl.col({key_col!r}) == {key_val!r})"
+            f"df = df.with_columns(pl.when(pl.col(KEY) == {key_val!r})"
             f".then(None).otherwise(pl.col({col!r})).alias({col!r}))"
         )
     elif action == "remove row":
-        stmt = f"df = df.filter(pl.col({key_col!r}) != {key_val!r})"
+        stmt = f"df = df.filter(pl.col(KEY) != {key_val!r})"
     else:
         return []
 
@@ -154,29 +182,54 @@ def generate_corrections_script_py(
         "import polars as pl",
         "",
         "PKG_ROOT = Path(__file__).resolve().parents[1]",
-        f'PREPPED = PKG_ROOT / "3_data" / "2_intermediate" / "{safe_survey}_prepped.parquet"',
-        f'OUT = PKG_ROOT / "3_data" / "3_final" / "{safe_survey}_corrected.parquet"',
-        "",
-        "df = pl.read_parquet(PREPPED)",
+        "# Reads what 3_prepare_data.py wrote. DataSure's own corrected data is",
+        f"# bundled as {safe_survey}_corrected.parquet; this script never",
+        "# overwrites it.",
+        "PREPPED = (",
+        '    PKG_ROOT / "3_data" / "2_intermediate"',
+        f'    / "{safe_survey}_prepped{REPLICATED_SUFFIX}.parquet"',
+        ")",
+        "OUT = (",
+        '    PKG_ROOT / "3_data" / "3_final"',
+        f'    / "{safe_survey}_corrected{REPLICATED_SUFFIX}.parquet"',
+        ")",
+        f"KEY = {key_col!r}",
         "",
     ]
+    read = ["df = pl.read_parquet(PREPPED)", ""]
 
     if not key_col:
         lines = [
             *preamble,
+            *read,
             "# WARNING: no key column configured — corrections script is a no-op.",
         ]
     elif correction_log.is_empty():
-        lines = [*preamble, "# No corrections recorded."]
+        lines = [*preamble, *read, "# No corrections recorded."]
     else:
-        lines = preamble
+        body: list[str] = []
         for row in correction_log.iter_rows(named=True):
             action = str(row.get("action") or "")
             key_val = str(row.get("KEY") or "")
             col = row.get("column")
             new_val = row.get("new_value")
             reason = str(row.get("reason") or "")
-            lines += _emit_py(action, key_col, key_val, col, new_val, reason)
+            # DataSure skipped this correction the last time it reapplied the
+            # log (its column is gone, or the value changed since): running
+            # it here would differ from the data, and can stop the script
+            if row.get("status") == "Failed":
+                body += [
+                    _correction_comment_py(action, key_col, key_val, col, reason),
+                    "# Skipped: this correction failed the last time DataSure "
+                    "applied it, so it changed nothing.",
+                    "",
+                ]
+                continue
+            body += _emit_py(action, key_col, key_val, col, new_val, reason)
+        helper = (
+            [_SET_VALUE_HELPER_SRC] if any("_set_value(" in b for b in body) else []
+        )
+        lines = [*preamble, *helper, *read, *body]
 
     lines += ["df.write_parquet(OUT)", 'print(f"Wrote {OUT} — {df.height:,} rows")']
     return "\n".join(lines) + "\n"
@@ -244,6 +297,7 @@ def generate_master_script_py(
         '    print(f"--- Running {step} ---")',
         '    subprocess.run(["uv", "run", str(SCRIPTS_DIR / step)], check=True)',
         "",
-        'print("Done. Datasets written to 3_data/2_intermediate/ and 3_data/3_final/.")',
+        'print("Done. *_replicated.parquet datasets written to "',
+        '      "3_data/2_intermediate/ and 3_data/3_final/.")',
     ]
     return "\n".join(lines) + "\n"
