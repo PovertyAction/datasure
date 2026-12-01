@@ -59,7 +59,7 @@ def page_header(title: str, subtitle: str | None = None, *, divider: bool = True
         st.divider()
 
 
-def section_header(text: str, icon: str | None = None):
+def section_header(text: str, icon: str | None = None, anchor: str | None = None):
     """Render a standard section subheader.
 
     Parameters
@@ -71,11 +71,14 @@ def section_header(text: str, icon: str | None = None):
     icon : str, optional
         A Material Symbols shortcode (e.g. ``":material/key:"``) rendered
         before the label.
+    anchor : str, optional
+        A fixed anchor, so a ``[link](#anchor)`` reaches the section even
+        when its label changes. By default Streamlit makes one from the label.
     """
     import streamlit as st
 
     label = f"{icon} {text}" if icon else text
-    st.subheader(label)
+    st.subheader(label, anchor=anchor)
 
 
 def metric_row(metrics: Sequence[tuple]):
@@ -87,7 +90,9 @@ def metric_row(metrics: Sequence[tuple]):
     Parameters
     ----------
     metrics : sequence of tuple
-        Each tuple is ``(label, value)`` or ``(label, value, help_text)``.
+        Each tuple is ``(label, value)``, ``(label, value, help_text)`` or
+        ``(label, value, help_text, note)``. A note, such as a comparison
+        value, shows under the value as grey text without an arrow.
     """
     import streamlit as st
 
@@ -96,7 +101,18 @@ def metric_row(metrics: Sequence[tuple]):
         label = metric[0]
         value = metric[1]
         help_text = metric[2] if len(metric) > 2 else None
-        col.metric(label, value, help=help_text)
+        note = metric[3] if len(metric) > 3 else None
+        if note is None:
+            col.metric(label, value, help=help_text)
+        else:
+            col.metric(
+                label,
+                value,
+                help=help_text,
+                delta=note,
+                delta_color="off",
+                delta_arrow="off",
+            )
 
 
 def confirm_dialog(

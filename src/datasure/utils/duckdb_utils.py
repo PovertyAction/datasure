@@ -7,18 +7,10 @@ import pandas as pd
 import polars as pl
 
 from .cache_utils import get_cache_path
+from .names import name_clash, name_id
 
 # Set up logging
 logger = logging.getLogger(__name__)
-
-
-def name_id(name: str) -> str:
-    """Return the identifier form of a page or dataset name.
-
-    Lower case, with spaces and hyphens as underscores. Used for table names,
-    settings file names and the Corrections ``page`` URL value.
-    """
-    return name.lower().replace(" ", "_").replace("-", "_")
 
 
 # Per-page check tables in the ``logs`` database are named
@@ -104,6 +96,16 @@ def _validate_table_name(table_name: str) -> str:
     return sanitized
 
 
+def alias_table(alias: str) -> str:
+    """Return the DuckDB table a dataset alias is stored in."""
+    return _validate_table_name(name_id(alias))
+
+
+def alias_clash(alias: str, existing: list[str]) -> str | None:
+    """Return a message if ``alias`` would share a table with an existing alias."""
+    return name_clash(alias, existing, kind="alias", id_of=alias_table)
+
+
 def database_path(project_id: str, db_name: str) -> Path:
     """Return the path of a project's DuckDB database file.
 
@@ -133,7 +135,7 @@ def duckdb_save_table(
     db_path = database_path(project_id, db_name)
 
     # convert alias to table name format and validate
-    table_id = _validate_table_name(name_id(alias))
+    table_id = alias_table(alias)
 
     with duckdb.connect(db_path) as conn:
         table_exists = (
@@ -173,7 +175,7 @@ def duckdb_get_table(
         )
     db_path = database_path(project_id, db_name)
 
-    table_id = _validate_table_name(name_id(alias))
+    table_id = alias_table(alias)
 
     with duckdb.connect(db_path) as conn:
         # Check if the table exists
@@ -197,6 +199,22 @@ def duckdb_get_table(
                 return pl.DataFrame()
 
 
+def duckdb_get_columns(project_id: str, alias: str, db_name: str) -> list[str]:
+    """Return a table's column names without reading its rows.
+
+    Returns an empty list when the table does not exist, as
+    ``duckdb_get_table`` returns an empty frame.
+    """
+    table_id = alias_table(alias)
+    with duckdb.connect(database_path(project_id, db_name)) as conn:
+        rows = conn.execute(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_name = ? ORDER BY ordinal_position",
+            [table_id],
+        ).fetchall()
+    return [row[0] for row in rows]
+
+
 def duckdb_remove_table(project_id: str, alias: str, db_name: str) -> None:
     """Delete a table from a DuckDB database.
 
@@ -211,7 +229,7 @@ def duckdb_remove_table(project_id: str, alias: str, db_name: str) -> None:
     None
     """
     db_path = database_path(project_id, db_name)
-    table_id = _validate_table_name(name_id(alias))
+    table_id = alias_table(alias)
     with duckdb.connect(db_path) as conn:
         # Check if the table exists
         table_exists = (
@@ -269,7 +287,7 @@ def duckdb_delete_rows(
     None
     """
     db_path = database_path(project_id, db_name)
-    table_id = _validate_table_name(name_id(alias))
+    table_id = alias_table(alias)
     column_id = _validate_column_name(column)
     with duckdb.connect(db_path) as conn:
         conn.execute(f"DELETE FROM {table_id} WHERE {column_id} = ?", [value])
@@ -345,8 +363,7 @@ def duckdb_get_imported_datasets(project_id: str) -> list[str]:
             "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'"
         ).fetchall()
         table_names = {name[0] for name in table_names}
-    table_list = [x for x in aliases if x.lower().replace(" ", "_") in table_names]
-    return table_list
+    return [alias for alias in aliases if alias_table(alias) in table_names]
 
 
 def duckdb_table_exists(project_id: str, alias: str, db_name: str) -> bool:
@@ -364,7 +381,7 @@ def duckdb_table_exists(project_id: str, alias: str, db_name: str) -> bool:
     """
     db_path = database_path(project_id, db_name)
 
-    table_id = _validate_table_name(name_id(alias))
+    table_id = alias_table(alias)
 
     with duckdb.connect(db_path) as conn:
         # Check if the table exists
@@ -492,3 +509,105 @@ def delete_missing_code(project_id: str, code_id: str) -> None:
     existing_codes = load_missing_codes_from_db(project_id)
     existing_codes = [mc for mc in existing_codes if mc.id != code_id]
     save_missing_codes_to_db(project_id, existing_codes)
+
+
+# --- SurveyCTO form definitions ---#
+
+FORM_DEFINITIONS_TABLE = "form_definitions"
+
+
+def save_form_definition(
+    project_id: str,
+    alias: str,
+    form_id: str,
+    formdef_version: str,
+    xml: bytes,
+    arrow_schema: bytes,
+) -> None:
+    """Save a SurveyCTO form's compiled XML and cast schema in ``logs``.
+
+    One row per alias and form version; downloading the same version again
+    replaces its row.
+
+    Parameters
+    ----------
+    project_id : str
+        The project identifier.
+    alias : str
+        The dataset alias the form imports into.
+    form_id : str
+        The SurveyCTO form ID.
+    formdef_version : str
+        The form version the XML declares.
+    xml : bytes
+        The compiled XForm XML.
+    arrow_schema : bytes
+        The serialized Arrow schema of the cast submissions, with the field
+        metadata the dictionary reads (Polars drops it on conversion).
+    """
+    with duckdb.connect(database_path(project_id, "logs")) as conn:
+        _ensure_form_definitions_table(conn)
+        conn.execute(
+            f"INSERT OR REPLACE INTO {FORM_DEFINITIONS_TABLE} "
+            "(alias, form_id, formdef_version, xml, arrow_schema, downloaded_at) "
+            "VALUES (?, ?, ?, ?, ?, current_timestamp)",
+            [alias, form_id, formdef_version, xml, arrow_schema],
+        )
+
+
+def _ensure_form_definitions_table(conn: duckdb.DuckDBPyConnection) -> None:
+    """Create ``form_definitions``, or add the schema column to an older one.
+
+    1.3.0a4 created the table without ``arrow_schema``; its rows keep a null
+    schema until the form is imported again.
+    """
+    conn.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS {FORM_DEFINITIONS_TABLE} (
+            alias VARCHAR,
+            form_id VARCHAR,
+            formdef_version VARCHAR,
+            xml BLOB,
+            arrow_schema BLOB,
+            downloaded_at TIMESTAMP,
+            PRIMARY KEY (alias, formdef_version)
+        )
+        """
+    )
+    conn.execute(
+        f"ALTER TABLE {FORM_DEFINITIONS_TABLE} "
+        "ADD COLUMN IF NOT EXISTS arrow_schema BLOB"
+    )
+
+
+def delete_form_definitions(project_id: str, alias: str) -> None:
+    """Delete every stored form definition of an alias."""
+    if duckdb_table_exists(project_id, FORM_DEFINITIONS_TABLE, "logs"):
+        duckdb_delete_rows(
+            project_id=project_id,
+            alias=FORM_DEFINITIONS_TABLE,
+            db_name="logs",
+            column="alias",
+            value=alias,
+        )
+
+
+def load_form_definition(
+    project_id: str, alias: str
+) -> tuple[bytes, bytes | None] | None:
+    """Return the XML and cast schema of an alias's latest downloaded form version.
+
+    ``None`` when the alias has no stored form definition (local files,
+    server datasets, or SurveyCTO imports from before definitions were kept).
+    The schema is ``None`` for a row saved by 1.3.0a4, which kept no schema.
+    """
+    if not duckdb_table_exists(project_id, FORM_DEFINITIONS_TABLE, "logs"):
+        return None
+    with duckdb.connect(database_path(project_id, "logs")) as conn:
+        _ensure_form_definitions_table(conn)
+        rows = conn.execute(
+            f"SELECT xml, arrow_schema FROM {FORM_DEFINITIONS_TABLE} WHERE alias = ? "
+            "ORDER BY downloaded_at DESC, formdef_version DESC LIMIT 1",
+            [alias],
+        ).fetchall()
+    return rows[0] if rows else None

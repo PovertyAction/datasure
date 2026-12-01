@@ -6,16 +6,22 @@ import io
 import json
 import logging
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 import polars as pl
+import pyarrow as pa
 
 from datasure.processing.correction_log import (
     CORRECTION_LOG_SCHEMA,
     Action,
     ensure_log_columns,
 )
-from datasure.replication.codebook import generate_codebook
+from datasure.processing.form_dictionary import (
+    FormDictionary,
+    build_form_dictionary,
+    dictionary_xlsx,
+)
+from datasure.replication.codebook import final_columns, generate_codebook
 from datasure.replication.prep_script_generator import (
     generate_prepare_data_script,
 )
@@ -30,9 +36,25 @@ from datasure.replication.script_generators import (
 from datasure.replication.scto_import_generator import (
     generate_scto_import_script,
 )
-from datasure.utils.duckdb_utils import duckdb_get_table
+from datasure.replication.stata_names import package_name_map
+from datasure.utils.duckdb_utils import duckdb_get_table, load_missing_codes_from_db
+from datasure.utils.names import name_id
 
 logger = logging.getLogger(__name__)
+
+# Shown when a SurveyCTO dataset's package has no data dictionary workbook.
+NO_FORM_DICTIONARY = (
+    "No data dictionary in this package: DataSure has no SurveyCTO form "
+    "definition stored for this dataset. Datasets imported before version 1.3 "
+    "need one refresh: on the Import page, turn Refresh on for this dataset, "
+    "click Load data, then build the package again. Server datasets have no "
+    "data dictionary."
+)
+# Shown when the stored form could not be turned into a data dictionary.
+NO_FORM_DICTIONARY_BUILD = (
+    "No data dictionary in this package: DataSure could not build one from this "
+    "dataset's SurveyCTO form. The rest of the package is complete"
+)
 
 
 def _get_version() -> str:
@@ -89,10 +111,17 @@ def _load_correction_log(project_id: str, alias: str) -> pl.DataFrame:
 
 
 def _applied_corrections(correction_log: pl.DataFrame) -> pl.DataFrame:
-    """Return the log rows that change data, dropping "accept" review records."""
+    """Return the log rows that change data.
+
+    Drops "accept" review records and corrections that failed the last time
+    DataSure reapplied them, which ``4_corrections.do`` skips too.
+    """
     if "action" not in correction_log.columns:
         return correction_log
-    return correction_log.filter(pl.col("action") != Action.ACCEPT)
+    applied = correction_log.filter(pl.col("action") != Action.ACCEPT)
+    if "status" in applied.columns:
+        applied = applied.filter(pl.col("status").fill_null("") != "Failed")
+    return applied
 
 
 def _blank_reviewer_names(correction_log: pl.DataFrame) -> pl.DataFrame:
@@ -125,6 +154,8 @@ def _select_import_script(
     project_name: str,
     survey_name: str,
     datasure_version: str,
+    columns: list[str] | None = None,
+    name_map: Mapping[str, str] | None = None,
 ) -> str:
     if form_def is not None:
         return generate_scto_import_script(
@@ -133,12 +164,70 @@ def _select_import_script(
             form_title=form_def.get("title", survey_name),
             survey_name=survey_name,
             datasure_version=datasure_version,
+            columns=columns or [],
+            name_map=name_map,
         )
     return generate_import_script(
         project_name=project_name,
         survey_name=survey_name,
         datasure_version=datasure_version,
+        columns=columns or [],
+        name_map=name_map,
     )
+
+
+def _with_stata_names(df: pl.DataFrame, name_map: Mapping[str, str]) -> pl.DataFrame:
+    """``df`` with each mapped column renamed to its Stata name."""
+    return df.rename({col: name_map[col] for col in df.columns if col in name_map})
+
+
+def _codebook_files(
+    form_dictionary: FormDictionary | None,
+    corrected_df: pl.DataFrame,
+    name_map: Mapping[str, str],
+    safe_survey: str,
+) -> dict[str, str | bytes]:
+    """Return the package's one codebook, by file name in ``1_docs/2_codebooks``.
+
+    With a data dictionary, its workbook carries codebook.csv's final-data
+    columns (Stata name, missing rate, distinct values; no sample values) and
+    there is no CSV. Other datasets get the CSV.
+    """
+    if form_dictionary is not None:
+        final = final_columns(corrected_df, name_map)
+        return {
+            f"{safe_survey}_dictionary.xlsx": dictionary_xlsx(form_dictionary, final)
+        }
+    return {
+        "codebook.csv": generate_codebook(_with_stata_names(corrected_df, name_map))
+    }
+
+
+def _form_dictionary(
+    project_id: str,
+    alias: str,
+    raw_df: pl.DataFrame,
+    form_id: str,
+    on_warning: Callable[[str], None] | None,
+) -> FormDictionary | None:
+    """Return a SurveyCTO alias's data dictionary, or ``None`` with a note why.
+
+    The dictionary is optional: a form it cannot read leaves it out of the
+    package instead of stopping the build. Datasets that are not SurveyCTO
+    imports (no ``form_id``) get no note.
+    """
+    try:
+        form_dictionary = build_form_dictionary(
+            project_id, alias, raw_df, load_missing_codes_from_db(project_id)
+        )
+    except (ValueError, KeyError, pa.ArrowException) as e:
+        logger.exception("Could not build the data dictionary for %s", alias)
+        if on_warning is not None:
+            on_warning(f"{NO_FORM_DICTIONARY_BUILD} ({e})")
+        return None
+    if form_dictionary is None and form_id and on_warning is not None:
+        on_warning(NO_FORM_DICTIONARY)
+    return form_dictionary
 
 
 def _serialize_prep_args(x: object) -> str | None:
@@ -162,6 +251,7 @@ def build_replication_package(
     on_progress: Callable[[str], None] | None = None,
     exclude_reviewer_names: bool = False,
     on_warning: Callable[[str], None] | None = None,
+    stata_name_edits: Mapping[str, str] | None = None,
 ) -> bytes:
     """Build the Stata replication package and return it as zip bytes.
 
@@ -198,6 +288,11 @@ def build_replication_package(
         Optional callback invoked with a message for each problem that does
         not stop the build, such as a prep step that could not be translated
         to Stata. Callers can pass ``st.warning``.
+    stata_name_edits : Mapping[str, str] | None
+        Stata names people chose for column names Stata can't use, from
+        ``stata_names.load_stata_name_edits``. Every other such name gets
+        its proposed Stata name (``stata_names.package_name_map``), and the
+        scripts and codebook use the Stata names.
 
     Returns
     -------
@@ -212,7 +307,7 @@ def build_replication_package(
 
     datasure_version = _get_version()
     safe_project = project_name.lower().replace(" ", "_")
-    safe_survey = survey_name.lower().replace(" ", "_")
+    safe_survey = name_id(survey_name)
     root = f"replication_{safe_project}_{safe_survey}"
 
     logger.info(
@@ -241,9 +336,19 @@ def build_replication_package(
 
     n_by_action = _action_summary(correction_log)
 
+    name_map = package_name_map(raw_df.columns, prep_log, stata_name_edits)
+    if name_map:
+        _step(f"{len(name_map):,} column names mapped to Stata names")
+
     # Generate scripts
     import_script = _select_import_script(
-        form_def, form_id, project_name, survey_name, datasure_version
+        form_def,
+        form_id,
+        project_name,
+        survey_name,
+        datasure_version,
+        columns=raw_df.columns,
+        name_map=name_map,
     )
     _step(
         "`import_data.do` generated (SurveyCTO — with labels & value labels)"
@@ -257,6 +362,7 @@ def build_replication_package(
         survey_name=survey_name,
         datasure_version=datasure_version,
         on_warning=on_warning,
+        name_map=name_map,
     )
     _step("`prepare_data.do` generated")
 
@@ -273,6 +379,7 @@ def build_replication_package(
         project_name=project_name,
         survey_name=survey_name,
         datasure_version=datasure_version,
+        name_map=name_map,
     )
     _step("`corrections.do` generated")
 
@@ -282,6 +389,10 @@ def build_replication_package(
         datasure_version=datasure_version,
     )
     _step("`0_main.do` generated")
+
+    form_dictionary = _form_dictionary(project_id, alias, raw_df, form_id, on_warning)
+    if form_dictionary is not None:
+        _step("Data dictionary generated")
 
     readme = generate_readme(
         project_name=project_name,
@@ -294,10 +405,11 @@ def build_replication_package(
         corrected_rows=corrected_df.height if not corrected_df.is_empty() else 0,
         n_corrections_by_action=n_by_action,
         include_scto_form=scto_form_xlsx is not None,
+        include_form_dictionary=form_dictionary is not None,
     )
     _step("README generated")
 
-    codebook_csv = generate_codebook(corrected_df)
+    codebooks = _codebook_files(form_dictionary, corrected_df, name_map, safe_survey)
     _step("Codebook generated")
 
     # Raw CSV (input for import_data.do)
@@ -338,7 +450,8 @@ def build_replication_package(
             )
         else:
             zf.writestr(f"{root}/1_docs/1_surveys/.gitkeep", "")
-        zf.writestr(f"{root}/1_docs/2_codebooks/codebook.csv", codebook_csv)
+        for name, content in codebooks.items():
+            zf.writestr(f"{root}/1_docs/2_codebooks/{name}", content)
         zf.writestr(f"{root}/1_docs/3_notes/.gitkeep", "")
 
         # 2_scripts/

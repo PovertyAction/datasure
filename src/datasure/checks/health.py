@@ -218,7 +218,7 @@ def _change_text(change: float, kind: DeltaKind, since: str) -> str:
     if change == 0:
         nothing = {
             DeltaKind.NEW: "No new issues",
-            DeltaKind.SUBMISSIONS: "No new submissions",
+            DeltaKind.COMPLETIONS: "No new completions",
         }.get(kind, "No change")
         return f"{nothing} since {since}"
     arrow = "▲" if change > 0 else "▼"
@@ -226,8 +226,8 @@ def _change_text(change: float, kind: DeltaKind, since: str) -> str:
     if kind is DeltaKind.POINTS:
         return f"{arrow} {size:.2f} pp since {since}"
     size = int(size)
-    if kind is DeltaKind.SUBMISSIONS:
-        noun = "submission" if size == 1 else "submissions"
+    if kind is DeltaKind.COMPLETIONS:
+        noun = "completion" if size == 1 else "completions"
         return f"{arrow} {size:,} new {noun} since {since}"
     if kind is DeltaKind.ACTIVE:
         more = "more" if change > 0 else "fewer"
@@ -330,6 +330,9 @@ def _settings_hash(path: Path) -> Hashable | None:
 def _page_fingerprint(ctx: CheckContext) -> Hashable:
     """What headlines depend on: data, page settings and settings tables.
 
+    The data is the survey, backcheck and tracking frames: Progress takes
+    its target from the tracking dataset.
+
     The settings files are hashed. The logs database (outlier and backcheck
     columns, missing codes, accepted flags, backcheck attributions) and the
     intermediate database (consent and outcome data, corrections) are stamped
@@ -345,6 +348,7 @@ def _page_fingerprint(ctx: CheckContext) -> Hashable:
         astuple(config),
         _frame_fingerprint(ctx.data.page_data),
         _frame_fingerprint(ctx.data.backcheck_data),
+        _frame_fingerprint(ctx.data.tracking_data),
         _settings_hash(Path(config.setting_file)),
         _content_hash(Path(config.missing_setting_file)),
         tuple(
@@ -431,6 +435,48 @@ def _row_headline(
     key = (slug, fingerprint, view_key(ctx) if view_key else None)
     value = _cached(key, lambda: _keep_basis(slug, key, headline(ctx)))
     return _with_basis(slug, key, value), key
+
+
+def cached_headline(
+    ctx: CheckContext,
+    slug: str,
+    headline: Headline,
+    view_key: Callable[[CheckContext], Hashable] | None = None,
+) -> CheckHeadline | None:
+    """Return a check's headline with its basis, from Summary's cache if there.
+
+    Shares Summary's cache: the key is the check's slug, the page fingerprint
+    and its view key, as `health_rows` makes it, so a headline Summary
+    computed is reused and one computed here serves Summary. When the cached
+    headline's basis is no longer kept, the headline is computed again so
+    the caller gets the basis.
+
+    Raises
+    ------
+    Exception
+        Whatever ``headline`` raises; nothing is cached then.
+    """
+    value, _ = _row_headline(ctx, slug, headline, _fingerprint_or_none(ctx), view_key)
+    if value is not None and value.basis is None:
+        fresh = headline(ctx)
+        if fresh is not None and fresh.basis is not None:
+            return fresh
+    return value
+
+
+def cached_on_page(
+    ctx: CheckContext, name: Hashable, compute: Callable[[], object]
+) -> object:
+    """Return ``compute()``, cached with the headlines on the page's fingerprint.
+
+    For numbers derived from what headlines depend on, such as the issues
+    by enumerator other checks give the Enumerator page. ``name`` must set
+    the result apart from every headline and from other results. Not cached
+    when ``compute`` raises or the page cannot be fingerprinted.
+    """
+    fingerprint = _fingerprint_or_none(ctx)
+    key = None if fingerprint is None else ("page", name, fingerprint)
+    return _cached_or_computed(key, compute)
 
 
 def health_rows(
