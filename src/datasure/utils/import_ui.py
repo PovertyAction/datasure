@@ -8,9 +8,11 @@ it; "Load data" on the page does the import.
 
 import logging
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 import duckdb
+import polars as pl
 import streamlit as st
 from pydantic import ValidationError
 
@@ -26,15 +28,28 @@ from datasure.connectors.scto import (
     SurveyCTOClient,
     SurveyCTOUI,
 )
+from datasure.processing.data_dictionary import (
+    MODE_LABELS,
+    TEMPLATE_MODES,
+    modes_for,
+)
 from datasure.utils.cache_utils import get_cache_path
 from datasure.utils.dataset_list import (
     LOCAL_SOURCE,
     SURVEYCTO_SOURCE,
     DatasetRow,
 )
+from datasure.utils.dictionary_ui import (
+    mode_badge,
+    new_dataset_context,
+    render_controls,
+    start_state,
+)
+from datasure.utils.duckdb_utils import database_path, duckdb_get_table
 from datasure.utils.import_log import (
     alias_clash_message,
     remove_dataset,
+    save_dictionary_settings,
     save_local_dataset,
     save_surveycto_dataset,
     set_dataset_flag,
@@ -64,11 +79,16 @@ NOTICE_SCOPE = "import_page"
 
 STEP_SOURCE = "source"
 STEP_CONNECTION = "connection"
+STEP_DICTIONARY = "dictionary"
 STEP_REVIEW = "review"
-STEPS = (STEP_SOURCE, STEP_CONNECTION, STEP_REVIEW)
+# Adding a dataset includes its dictionary; editing leaves it to the row's
+# Dictionary dialog.
+ADD_STEPS = (STEP_SOURCE, STEP_CONNECTION, STEP_DICTIONARY, STEP_REVIEW)
+EDIT_STEPS = (STEP_SOURCE, STEP_CONNECTION, STEP_REVIEW)
 _STEP_LABELS = {
     STEP_SOURCE: "Source",
     STEP_CONNECTION: "Connection",
+    STEP_DICTIONARY: "Dictionary",
     STEP_REVIEW: "Review",
 }
 
@@ -86,6 +106,54 @@ LOCAL_REFRESH_HINT = (
 REGISTER_ONLY_NOTE = (
     "Saving adds the dataset to the list. Click **Load data** on the page to import it."
 )
+
+
+# --- Preview ---------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class PreviewTable:
+    """An imported dataset as the preview shows it."""
+
+    data: pl.DataFrame
+    percent_missing: float
+
+
+def percent_missing(data: pl.DataFrame) -> float:
+    """Return the share of cells in `data` that are null, as a percentage.
+
+    A dataset with no rows or no columns has no cells, so it reports 0%
+    rather than dividing by zero.
+    """
+    total_cells = data.height * data.width
+    if total_cells == 0:
+        return 0.0
+    return data.null_count().sum_horizontal().item() / total_cells * 100
+
+
+# cache_resource, not cache_data: a hit returns the same frame instead of
+# unpickling a copy, which for a large survey costs nearly as much as the read.
+# Polars frames are immutable, so sharing one across reruns is safe.
+@st.cache_resource(max_entries=4, show_spinner=False)
+def _read_preview(path: str, version: tuple[int, int], project_id: str, alias: str):
+    data = duckdb_get_table(project_id, alias=alias, db_name="raw")
+    return PreviewTable(data, percent_missing(data))
+
+
+def preview_table(project_id: str, alias: str) -> PreviewTable:
+    """Return an imported dataset and its Missing Data share for the preview.
+
+    Read once per write to ``raw.duckdb``: every write (Load data, the demo,
+    a configuration bundle) closes its connection, which checkpoints the
+    file and changes its modification time and size, the cache key.
+    """
+    path = database_path(project_id, "raw")
+    try:
+        stat = path.stat()
+        version = (stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        version = (0, 0)
+    return _read_preview(str(path), version, project_id, alias)
 
 
 # --- Project ---------------------------------------------------------------
@@ -267,8 +335,11 @@ def render_dataset_row(
     *,
     on_edit: Callable[[str], None],
     on_remove: Callable[[str], None],
+    on_dictionary: Callable[[str], None],
 ) -> None:
-    """Render one dataset: name, source, last load, switches and its menu."""
+    """Render one dataset: name, source, dictionary, last load, switches and
+    its menu. A dataset with no dictionary gets an "Add one" shortcut.
+    """
     icon, color = _SOURCE_BADGES.get(row.source, (":material/folder:", "gray"))
     with st.container(
         border=True, horizontal=True, vertical_alignment="center", gap="medium"
@@ -277,6 +348,17 @@ def render_dataset_row(
             with st.container(horizontal=True, vertical_alignment="center"):
                 st.markdown(f"**{row.alias}**")
                 st.badge(row.source_label, icon=icon, color=color)
+                text, dictionary_color, has_one = mode_badge(
+                    row.source, row.dictionary_mode, row.filename
+                )
+                st.badge(text, icon=":material/menu_book:", color=dictionary_color)
+                if not has_one and st.button(
+                    "Add one",
+                    key=f"import_dict_add_{row.alias}",
+                    type="tertiary",
+                    help=f"Add a data dictionary to {row.alias}.",
+                ):
+                    on_dictionary(row.alias)
             detail = row.source_detail
             if row.row_count is not None:
                 detail += f" · {row.row_count:,} rows"
@@ -332,6 +414,14 @@ def render_dataset_row(
             ):
                 on_edit(row.alias)
             if st.button(
+                "Dictionary",
+                icon=":material/menu_book:",
+                key=f"import_dictionary_{row.alias}",
+                width="stretch",
+                type="tertiary",
+            ):
+                on_dictionary(row.alias)
+            if st.button(
                 "Remove",
                 icon=":material/delete:",
                 key=f"import_remove_{row.alias}",
@@ -348,8 +438,9 @@ def remove_message(alias: str) -> str:
     """Say what removing a dataset deletes."""
     return (
         f"This permanently removes **{alias}** from the project: its import "
-        "settings, its imported, prepared and corrected data, and any stored "
-        "SurveyCTO form definitions. The source file or form is not changed. "
+        "settings, its imported, prepared and corrected data, its dictionary "
+        "template and any stored SurveyCTO form definitions. The source file or "
+        "form is not changed. "
         "This cannot be undone."
     )
 
@@ -400,6 +491,10 @@ def _start(state: dict) -> None:
     st.session_state[DIALOG_STATE] = {**state, "nonce": previous + 1}
 
 
+def _steps() -> tuple[str, ...]:
+    return EDIT_STEPS if _state()["edit"] else ADD_STEPS
+
+
 def _go(step: str) -> None:
     state = _state()
     state["step"] = step
@@ -419,19 +514,21 @@ def _advance(project_id: str, collect: Callable[[str], dict]) -> None:
         state["error"] = str(e)
         return
     state["values"] = values
-    _go(STEPS[STEPS.index(state["step"]) + 1])
+    steps = _steps()
+    _go(steps[steps.index(state["step"]) + 1])
 
 
 def _render_stepper(step: str) -> None:
-    current = STEPS.index(step)
+    steps = _steps()
+    current = steps.index(step)
     with st.container(horizontal=True, gap="medium"):
-        for index, name in enumerate(STEPS):
+        for index, name in enumerate(steps):
             label = f"{index + 1} · {_STEP_LABELS[name]}"
             if index == current:
                 st.markdown(f":orange[**{label}**]")
             else:
                 st.markdown(f":gray[{label}]")
-    st.progress((current + 1) / len(STEPS))
+    st.progress((current + 1) / len(steps))
 
 
 def _drafted(fields: dict[str, str]) -> dict:
@@ -460,7 +557,8 @@ def _back(previous: str, draft: Callable[[], dict] | None) -> None:
 
 
 def _render_back(draft: Callable[[], dict] | None = None) -> None:
-    previous = STEPS[STEPS.index(_state()["step"]) - 1]
+    steps = _steps()
+    previous = steps[steps.index(_state()["step"]) - 1]
     st.button(
         "Back",
         icon=":material/arrow_back:",
@@ -477,13 +575,15 @@ def _render_nav(
     *,
     disabled: bool = False,
 ) -> None:
-    """Render the step's error, Back, and Next: review."""
+    """Render the step's error, Back, and the forward button."""
     if _state().get("error"):
         st.error(_state()["error"], icon=":material/error:")
+    steps = _steps()
+    following = steps[steps.index(_state()["step"]) + 1]
     with st.container(horizontal=True, horizontal_alignment="distribute"):
         _render_back(draft)
         st.button(
-            REVIEW_LABEL,
+            REVIEW_LABEL if following == STEP_REVIEW else NEXT_LABEL,
             type="primary",
             key=_key("next"),
             disabled=disabled,
@@ -518,8 +618,10 @@ def _choose_source() -> None:
     state = _state()
     source = _widget("source")
     if source != state["source"]:
-        # Answers for one source don't carry over to the other.
+        # Answers for one source don't carry over to the other, nor does the
+        # Dictionary step, whose modes depend on the source.
         state.update(source=source, values={})
+        state.pop("dictionary", None)
     _go(STEP_CONNECTION)
 
 
@@ -840,7 +942,78 @@ def _render_surveycto_step(project_id: str) -> None:
     )
 
 
+# Dictionary step
+
+
+# The answers the Dictionary step depends on: where the data comes from.
+_DICTIONARY_INPUTS = ("filename", "sheet_name", "server", "form_id")
+
+
+def _dictionary_controls(project_id: str) -> dict:
+    """Return the Dictionary step's state, started at the dataset's default.
+
+    Started again when the file or form changes (after Back), as its modes
+    and pre-filled template depend on them.
+    """
+    state = _state()
+    values = state["values"]
+    inputs = tuple(values.get(name) for name in _DICTIONARY_INPUTS)
+    if state.get("dictionary", {}).get("inputs") != inputs:
+        context = new_dataset_context(project_id, state["source"], values)
+        state["dictionary"] = {
+            "context": context,
+            "controls": start_state(context),
+            "inputs": inputs,
+        }
+    # The alias only names the template's download.
+    state["dictionary"]["context"].name = values.get("alias") or "dataset"
+    return state["dictionary"]
+
+
+def _collect_dictionary(project_id: str) -> dict:
+    controls = _dictionary_controls(project_id)["controls"]
+    mode = controls["mode"]
+    if mode not in modes_for(_state()["source"], _state()["values"].get("filename")):
+        # Saving would register the dataset, then refuse its dictionary.
+        raise _StepError("Choose a dictionary option for this source.")
+    in_template_mode = mode in TEMPLATE_MODES
+    if in_template_mode and controls["template"] is None:
+        raise _StepError(
+            f"Upload a template, or choose another option than {MODE_LABELS[mode]}."
+        )
+    if (
+        in_template_mode
+        and controls["report"] is not None
+        and controls["report"].errors
+    ):
+        raise _StepError("Fix the template's errors first.")
+    return {
+        **_state()["values"],
+        "dictionary": mode,
+        "dictionary_template_name": controls["template_name"]
+        if in_template_mode
+        else None,
+    }
+
+
+def _render_dictionary_step(project_id: str) -> None:
+    dictionary = _dictionary_controls(project_id)
+    st.caption(
+        "Optional: describe the dataset's variables. You can change this later "
+        "from the dataset's menu."
+    )
+    ready = render_controls(dictionary["context"], dictionary["controls"], _key)
+    _render_nav(project_id, _collect_dictionary, dict, disabled=not ready)
+
+
 # Review step
+
+
+def _dictionary_item(values: dict) -> str:
+    text = MODE_LABELS[values["dictionary"]]
+    if values.get("dictionary_template_name"):
+        text += f" · {values['dictionary_template_name']}"
+    return text
 
 
 def review_items(source: str, values: dict) -> list[tuple[str, str]]:
@@ -860,6 +1033,8 @@ def review_items(source: str, values: dict) -> list[tuple[str, str]]:
         items.append(("File", values["filename"]))
         if values.get("sheet_name"):
             items.append(("Sheet", values["sheet_name"]))
+    if values.get("dictionary"):
+        items.append(("Dictionary", _dictionary_item(values)))
     return items
 
 
@@ -872,6 +1047,11 @@ def _save(project_id: str) -> None:
     else:
         config = FileConfig.model_validate(values, context=STORED_NAME)
         save_local_dataset(project_id, config, edit=state["edit"])
+    if not state["edit"] and values.get("dictionary"):
+        mode = values["dictionary"]
+        controls = _dictionary_controls(project_id)["controls"]
+        template = controls["template"] if mode in TEMPLATE_MODES else None
+        save_dictionary_settings(project_id, config.alias, mode, template)
 
 
 def _render_review_step(project_id: str) -> None:
@@ -918,6 +1098,8 @@ def _render_dialog(project_id: str) -> None:
         _render_source_step()
     elif state["step"] == STEP_REVIEW:
         _render_review_step(project_id)
+    elif state["step"] == STEP_DICTIONARY:
+        _render_dictionary_step(project_id)
     elif state["source"] == SURVEYCTO_SOURCE:
         _render_surveycto_step(project_id)
     else:

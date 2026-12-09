@@ -60,11 +60,15 @@ VARIABLE_DESCRIPTIONS = {
     "pii_status": (
         "PII flag from the form's rules: contains_pii, may_contain_pii (values "
         "not checked), cleared_by_form (publishable) or whitelisted (numbers, "
-        "dates, inline choices, system columns). Values of contains_pii and "
-        "may_contain_pii columns are never shown in this workbook"
+        "dates, inline choices, system columns). A dictionary template's pii "
+        "column overrides the rules: yes gives contains_pii, no gives "
+        "cleared_by_template. not_checked: no form and no pii in the template. "
+        "Values of contains_pii and may_contain_pii columns are never shown in "
+        "this workbook"
     ),
     "pii_basis": (
-        "Why: publishable, type:<type>, device:<column>, lineage:<fields> (a "
+        "Why: template (set in the dictionary template), publishable, "
+        "type:<type>, device:<column>, lineage:<fields> (a "
         "calculate reading them), choices:inline, system, unscanned..."
     ),
 }
@@ -131,7 +135,7 @@ _HEADER_FILL = PatternFill("solid", fgColor="DDE5F0")
 _WRAP = Alignment(wrap_text=True, vertical="top")
 
 
-def _choice_list(survey: dict) -> str:
+def choice_list_name(survey: dict) -> str:
     """Return the name of a select's list in the Choices sheet, or ``""``.
 
     A withheld list is not in the outputs, so it is not named either.
@@ -141,13 +145,13 @@ def _choice_list(survey: dict) -> str:
     return ""
 
 
-def _choice_rows(variables: dict) -> list[list]:
+def choice_rows(variables: dict) -> list[list]:
     """Return each listed choice once per list, in form order."""
     rows = []
     seen = set()
     for v in variables.values():
         survey = v["survey"] or {}
-        list_name = _choice_list(survey)
+        list_name = choice_list_name(survey)
         if not list_name or list_name in seen:
             continue
         seen.add(list_name)
@@ -169,7 +173,7 @@ def _variable_row(name: str, v: dict) -> dict:
         "group": survey.get("group_path", ""),
         "relevance": rule(gates(survey)) if survey else "",
         "calculation": survey.get("calculation") or "",
-        "choices": _choice_list(survey),
+        "choices": choice_list_name(survey),
         "value_labels": "; ".join(
             f"{c['value']} = {c['label']}" for c in v.get("value_labels", [])
         ),
@@ -200,7 +204,9 @@ def _variable_rows(variables: dict, final: dict[str, dict]) -> list[list]:
     return [[row.get(c, "") for c in VARIABLE_COLUMNS] for row in rows]
 
 
-def _sheet(workbook: Workbook, title: str, header: list[str], rows: list[list]) -> None:
+def add_sheet(
+    workbook: Workbook, title: str, header: list[str], rows: list[list]
+) -> None:
     """Add a sheet to a write-only workbook: bold frozen header with a filter, each
     column as wide as its longest value (up to 60), long text wrapped, shares as %.
     """
@@ -258,15 +264,15 @@ def save_codebook(
     final-data counts to the Variables sheet (see ``_variable_rows``).
     """
     workbook = Workbook(write_only=True)
-    _sheet(workbook, "Instructions", INSTRUCTION_COLUMNS, _instruction_rows())
-    _sheet(
+    add_sheet(workbook, "Instructions", INSTRUCTION_COLUMNS, _instruction_rows())
+    add_sheet(
         workbook,
         "Variables",
         VARIABLE_COLUMNS,
         _variable_rows(dictionary["variables"], final or {}),
     )
-    _sheet(workbook, "Choices", CHOICE_COLUMNS, _choice_rows(dictionary["variables"]))
-    _sheet(
+    add_sheet(workbook, "Choices", CHOICE_COLUMNS, choice_rows(dictionary["variables"]))
+    add_sheet(
         workbook,
         "Summary stats",
         STATS_COLUMNS,

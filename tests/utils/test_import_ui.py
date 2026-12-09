@@ -137,6 +137,8 @@ class TestAddDialog:
         _text_input(at, "Alias").input("survey").run()
         _text_input(at, "File path").input(csv_file).run()
         assert any("File found" in s.value for s in at.get("success"))
+        _click(at, "Next")
+        assert _step(at) == "dictionary"
         _click(at, "Next: review")
 
         assert _step(at) == "review"
@@ -158,7 +160,7 @@ class TestAddDialog:
         _text_input(at, "File path").input(str(tmp_path / "nope.csv")).run()
 
         assert any("no file" in e.value for e in at.get("error"))
-        assert _button(at, "Next: review").disabled
+        assert _button(at, "Next").disabled
 
     def test_unsupported_type_is_reported(self, tmp_path):
         path = tmp_path / "notes.txt"
@@ -177,7 +179,7 @@ class TestAddDialog:
         _click(at, "Next")
         _text_input(at, "Alias").input("survey").run()
         _text_input(at, "File path").input(csv_file).run()
-        _click(at, "Next: review")
+        _click(at, "Next")
 
         _click(at, "Back")
         assert _step(at) == "connection"
@@ -210,7 +212,7 @@ class TestAddDialog:
         _click(at, "Next")
         _text_input(at, "Alias").input("survey").run()
         _text_input(at, "File path").input(csv_file).run()
-        _click(at, "Next: review")
+        _click(at, "Next")
         _click(at, "Back")
 
         _text_input(at, "Alias").input("survey_r2").run()
@@ -254,7 +256,7 @@ class TestAddDialog:
         _text_input(at, "Alias").input("Survey").run()
         _text_input(at, "File path").input(csv_file).run()
 
-        _click(at, "Next: review")
+        _click(at, "Next")
 
         assert _step(at) == "connection"
         assert at.get("error")
@@ -267,6 +269,8 @@ class TestAddDialog:
 
         _selectbox(at, "Form").set_value("hh_main").run()
         assert _text_input(at, "Alias").value == "Household survey"
+        _click(at, "Next")
+        assert _step(at) == "dictionary"
         _click(at, "Next: review")
         assert any("hh_main (Household survey)" in m.value for m in at.get("markdown"))
         assert _log().is_empty()
@@ -290,7 +294,7 @@ class TestAddDialog:
         _click(at, "Next")
 
         assert any("Connections" in w.value for w in at.get("warning"))
-        assert _button(at, "Next: review").disabled
+        assert _button(at, "Next").disabled
 
 
 class TestEditDialog:
@@ -487,7 +491,9 @@ def _rows_app(project_id):
 
     log = duckdb_get_table(project_id, "import_log", "logs")
     for row in build_dataset_list(log, {}).rows:
-        render_dataset_row(project_id, row, on_edit=print, on_remove=print)
+        render_dataset_row(
+            project_id, row, on_edit=print, on_remove=print, on_dictionary=print
+        )
 
 
 class TestDatasetRow:
@@ -529,3 +535,64 @@ class TestDatasetRow:
         assert log[column] is (column == "attachments")
         # The other dataset is untouched.
         assert survey["refresh"] is True
+
+
+class TestPercentMissing:
+    """The Missing Data percentage on the import preview."""
+
+    def test_counts_null_cells(self):
+        from datasure.utils.import_ui import percent_missing
+
+        data = pl.DataFrame({"a": [1, None], "b": [None, None]})
+        assert percent_missing(data) == 75.0
+
+    def test_no_nulls_is_zero(self):
+        from datasure.utils.import_ui import percent_missing
+
+        assert percent_missing(pl.DataFrame({"a": [1, 2]})) == 0.0
+
+    def test_no_rows_is_zero_not_division_error(self):
+        from datasure.utils.import_ui import percent_missing
+
+        data = pl.DataFrame(schema={"a": pl.Int64, "b": pl.String})
+        assert percent_missing(data) == 0.0
+
+    def test_no_columns_is_zero(self):
+        from datasure.utils.import_ui import percent_missing
+
+        assert percent_missing(pl.DataFrame()) == 0.0
+
+
+class TestPreviewTable:
+    """The preview's table and Missing Data are read once per raw-data write."""
+
+    def test_returns_the_table_and_its_missing_share(self):
+        from datasure.utils.import_ui import preview_table
+
+        duckdb_save_table(PROJECT, pl.DataFrame({"a": [1, None]}), "hh", "raw")
+        preview = preview_table(PROJECT, "hh")
+        assert preview.data.to_dicts() == [{"a": 1}, {"a": None}]
+        assert preview.percent_missing == 50.0
+
+    def test_a_rerun_reuses_the_table_without_reading_it_again(self, monkeypatch):
+        from datasure.utils import import_ui
+
+        duckdb_save_table(PROJECT, pl.DataFrame({"a": [1, 2]}), "hh", "raw")
+        first = import_ui.preview_table(PROJECT, "hh")
+
+        def no_read(*_a, **_k):
+            raise AssertionError("read the table again")
+
+        monkeypatch.setattr(import_ui, "duckdb_get_table", no_read)
+        assert import_ui.preview_table(PROJECT, "hh") is first
+
+    def test_new_data_is_read_after_a_load(self):
+        from datasure.utils.import_ui import preview_table
+
+        duckdb_save_table(PROJECT, pl.DataFrame({"a": [1, 2]}), "hh", "raw")
+        preview_table(PROJECT, "hh")
+        duckdb_save_table(PROJECT, pl.DataFrame({"a": [None, 2, 3]}), "hh", "raw")
+
+        preview = preview_table(PROJECT, "hh")
+        assert preview.data.height == 3
+        assert preview.percent_missing == pytest.approx(100 / 3)

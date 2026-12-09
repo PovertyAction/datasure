@@ -192,6 +192,24 @@ def _update_definitions_after_raw(update: Callable[[], None], new_rows: int) -> 
 
 
 # --- Get cache data for SurveyCTO serves --- #
+def download_saved_form_xml(
+    project_id: str, server: str, username: str, form_id: str
+) -> bytes:
+    """Return a form's compiled XML, signing in with the server's saved password.
+
+    Raises
+    ------
+    SurveyCTOAPIError
+        When the XML can't be downloaded, such as for a server dataset's ID.
+    """
+    stored = retrieve_scto_credentials(project_id, type="scto_login", server=server)
+    password = (stored or {}).get("credentials", {}).get("password", "")
+    client = SurveyCTOAPIClient(
+        SurveyCTOAPIConfig(server_name=server, username=username, password=password)
+    )
+    return client.download_form_xml(form_id)
+
+
 def scto_server_connect(servername: str, username: str, password: str) -> str:
     """Validate SurveyCTO account details and load user data.
 

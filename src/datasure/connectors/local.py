@@ -8,7 +8,7 @@ import polars as pl
 import streamlit as st
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
-from polars_readstat import scan_readstat
+from polars_readstat import ScanReadstat, scan_readstat
 from pydantic import (
     BaseModel,
     Field,
@@ -21,6 +21,7 @@ from datasure.utils.duckdb_utils import (
     alias_clash,
     duckdb_get_table,
     duckdb_save_table,
+    save_stata_labels,
 )
 from datasure.utils.names import (
     NAME_MAX_LENGTH,
@@ -153,6 +154,55 @@ def read_data_file(filename: str, sheet_name: str | None = None) -> pl.DataFrame
     raise ValueError(f"Unsupported file format: {file_ext}")
 
 
+# Rows a sample reads: the CSV import infers its types from as many.
+SAMPLE_ROWS = 10_000
+
+
+def read_data_sample(filename: str, sheet_name: str | None = None) -> pl.DataFrame:
+    """Read a local data file's columns and up to :data:`SAMPLE_ROWS` rows.
+
+    Enough to name and type the columns without reading a large file whole.
+    Excel and JSON files are read whole: their readers can't stop early.
+
+    Raises
+    ------
+    OSError, ValueError, pl.exceptions.PolarsError
+        When the file can't be read or its type isn't supported.
+    """
+    file_ext = Path(filename).suffix.lower()
+    if file_ext == ".csv":
+        return pl.read_csv(
+            filename,
+            encoding="utf8-lossy",
+            ignore_errors=True,
+            infer_schema_length=SAMPLE_ROWS,
+            n_rows=SAMPLE_ROWS,
+        )
+    if file_ext == ".dta":
+        return scan_readstat(filename).head(SAMPLE_ROWS).collect()
+    if file_ext == ".parquet":
+        return pl.scan_parquet(filename).head(SAMPLE_ROWS).collect()
+    return read_data_file(filename, sheet_name)
+
+
+def read_stata_labels(filename: str) -> dict:
+    """Return a .dta file's labels by column, from the Stata reader's metadata.
+
+    Each column maps to its variable ``label``, its value-label ``list``
+    name and the list's ``values`` (code to label); missing ones are
+    ``None`` or empty.
+    """
+    labels = {}
+    for variable in ScanReadstat(filename).metadata.get("variables", []):
+        values = variable.get("value_labels") or {}
+        labels[variable["name"]] = {
+            "label": variable.get("label") or None,
+            "list": (variable.get("value_label_name") or None) if values else None,
+            "values": {str(code): str(label) for code, label in values.items()},
+        }
+    return labels
+
+
 def load_data_efficiently(filename: str, sheet_name: str | None = None) -> pl.DataFrame:
     """Load data efficiently using Polars, showing an error if it fails.
 
@@ -193,6 +243,11 @@ def import_local_file(
     if data.is_empty():
         raise LocalImportError(f"{filename} has no data")
     duckdb_save_table(project_id, data, alias=alias, db_name="raw")
+    # Kept for the dictionary's pre-filled template; another file type has none.
+    is_stata = Path(filename).suffix.lower() == ".dta"
+    save_stata_labels(
+        project_id, alias, read_stata_labels(filename) if is_stata else None
+    )
     return data.height
 
 
