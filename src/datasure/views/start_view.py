@@ -32,10 +32,12 @@ from datasure.utils.project_config import (
 )
 from datasure.utils.project_registry import read_registry, update_registry
 from datasure.utils.ui_utils import confirm_dialog, queue_notice, show_queued_notices
+from datasure.utils.update_check import UPDATE_BANNER_DISMISSED_KEY, check_for_update
 
 logger = logging.getLogger(__name__)
 
 PROJECTS_FILE: str = "projects.json"
+UPGRADE_COMMAND: str = "uv tool upgrade datasure"
 
 
 def _validate_project_id(project_id: str) -> bool:
@@ -618,6 +620,48 @@ def _render_project_selection_ui():
         _render_project_row(project_id, info, projects)
 
 
+def _dismiss_update_banner() -> None:
+    """Hide the update banner for the rest of this session."""
+    st.session_state[UPDATE_BANNER_DISMISSED_KEY] = True
+
+
+def _render_update_banner() -> None:
+    """Announce a newer DataSure release on PyPI, with upgrade steps.
+
+    Renders nothing when there is no update, the check is off or fails, or
+    the user dismissed the banner earlier in this session. The dismissal
+    lives in session state only, so the banner comes back on the next launch.
+    """
+    if st.session_state.get(UPDATE_BANNER_DISMISSED_KEY):
+        return
+    update = check_for_update()
+    if update is None:
+        return
+
+    with st.container(border=True):
+        message_col, dismiss_col = st.columns([0.85, 0.15], vertical_alignment="center")
+        with message_col:
+            st.info(
+                f"**DataSure {update.latest} is available** (you have "
+                f"{update.installed}). [See what's new]({update.release_notes_url})",
+                icon=":material/upgrade:",
+            )
+        with dismiss_col:
+            st.button(
+                "Dismiss",
+                key="dismiss_update_banner",
+                width="stretch",
+                on_click=_dismiss_update_banner,
+            )
+        st.markdown(
+            "1. Stop DataSure (press Ctrl+C in the terminal running it). On "
+            "Windows, `uv` can't replace DataSure while it is running.\n"
+            "2. Run this command:"
+        )
+        st.code(UPGRADE_COMMAND, language="bash")
+        st.markdown("3. Start `datasure` again.")
+
+
 def _render_page_header():
     """Render the page header with logo and description."""
     # Get the path to the assets directory relative to the package
@@ -739,6 +783,7 @@ def _render_learn_more_section():
 
 _, page_canvas, _ = st.columns([0.1, 0.8, 0.1])
 with page_canvas:
+    _render_update_banner()
     _render_page_header()
     _render_learn_more_section()
     st.divider()

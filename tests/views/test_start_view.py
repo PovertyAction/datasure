@@ -12,6 +12,7 @@ import pytest
 
 from datasure.utils.demo_lifecycle import DEMO_RESET_FAILED_MESSAGE
 from datasure.utils.onboarding_utils import DEMO_PROJECT_ID
+from datasure.utils.update_check import UPDATE_BANNER_DISMISSED_KEY, UpdateInfo
 
 # --- Module import setup ---
 # Unlike most view pages, start_view.py has no project guard: it renders its
@@ -974,3 +975,69 @@ class TestRenderDemoRow:
 
         mock_launch.assert_called_once()
         mock_intro.assert_called_once()
+
+
+# === UPDATE BANNER === #
+
+
+# The streamlit calls the update banner writes its text with.
+_TEXT_CALLS = ("markdown", "info", "code")
+
+
+class TestRenderUpdateBanner:
+    """The start page announces a newer release until the user dismisses it."""
+
+    _UPDATE = UpdateInfo(installed="1.2.0", latest="1.3.0")
+
+    @pytest.fixture(autouse=True)
+    def _fresh_streamlit(self, monkeypatch):
+        """Record every text call, and start each test with no dismissal."""
+        for name in _TEXT_CALLS:
+            monkeypatch.setattr(_st, name, MagicMock())
+        monkeypatch.setattr(_st, "button", MagicMock(return_value=False))
+        _st.session_state.pop(UPDATE_BANNER_DISMISSED_KEY, None)
+        yield
+        _st.session_state.pop(UPDATE_BANNER_DISMISSED_KEY, None)
+
+    @staticmethod
+    def _rendered_text() -> str:
+        """Return all text the banner rendered, joined for searching."""
+        calls = [c for name in _TEXT_CALLS for c in getattr(_st, name).call_args_list]
+        return "\n".join(str(c.args[0]) for c in calls if c.args)
+
+    def test_banner_shows_versions_link_and_upgrade_steps(self):
+        with patch.object(start_view, "check_for_update", return_value=self._UPDATE):
+            start_view._render_update_banner()
+
+        text = self._rendered_text()
+        assert "DataSure 1.3.0 is available" in text
+        assert "you have 1.2.0" in text
+        assert "https://github.com/PovertyAction/datasure/releases/tag/v1.3.0" in text
+        assert "Ctrl+C" in text
+        assert "Start `datasure` again" in text
+
+    def test_upgrade_command_is_a_copyable_code_block(self):
+        with patch.object(start_view, "check_for_update", return_value=self._UPDATE):
+            start_view._render_update_banner()
+
+        _st.code.assert_called_once()
+        assert _st.code.call_args.args[0] == "uv tool upgrade datasure"
+
+    def test_no_banner_without_an_update(self):
+        with patch.object(start_view, "check_for_update", return_value=None):
+            start_view._render_update_banner()
+
+        assert self._rendered_text() == ""
+        _st.button.assert_not_called()
+
+    def test_dismiss_hides_the_banner_for_the_session(self):
+        with patch.object(start_view, "check_for_update", return_value=self._UPDATE):
+            start_view._render_update_banner()
+            on_click = _st.button.call_args.kwargs["on_click"]
+            on_click()
+            for name in _TEXT_CALLS:
+                getattr(_st, name).reset_mock()
+
+            start_view._render_update_banner()
+
+        assert self._rendered_text() == ""

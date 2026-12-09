@@ -241,6 +241,15 @@ class TestExitDemo:
         assert session_state["reviewer_name_input"] == "Ama"
         assert session_state["st_queued_notices"] == {"start_demo": []}
 
+    def test_exit_keeps_update_banner_dismissal(self, session_state):
+        session_state.update(
+            {"st_project_id": DEMO_PROJECT_ID, "update_banner_dismissed": True}
+        )
+
+        exit_demo()
+
+        assert session_state["update_banner_dismissed"] is True
+
     def test_project_opened_after_exit_sees_no_demo_state(
         self, demo_cache, session_state
     ):
