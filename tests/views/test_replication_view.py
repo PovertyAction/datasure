@@ -627,6 +627,40 @@ class TestModuleLevelCodeCoverage(_ReloadHarness):
         self._reload(configs=empty, stop_raises=True)
 
 
+class TestPageSelector(_ReloadHarness):
+    """Choosing a page holds across reruns when there is more than one page (#502)."""
+
+    _PAGES = ("Household HFCs", "Agriculture HFCs", "Backcheck HFCs", "Market HFCs")
+
+    def _multi_page_configs(self):
+        # Repeat a page, as a page with several configurations does.
+        pages = [*self._PAGES, self._PAGES[0]]
+        return _make_configs_df(
+            page_name=pages,
+            survey_data_name=[f"survey_{i}" for i in range(len(pages))],
+            backcheck_data_name=[""] * len(pages),
+            survey_key=["key"] * len(pages),
+            survey_id=["id"] * len(pages),
+            survey_date=["date"] * len(pages),
+            enumerator=["enum"] * len(pages),
+        )
+
+    def _selectbox_call(self):
+        return next(c for c in _st.selectbox.call_args_list if c.args[0] == "Page Name")
+
+    def test_options_keep_configured_order_on_every_rerun(self):
+        """A keyless widget resets when its options reorder, so they must not."""
+        configs = self._multi_page_configs()
+        for _ in range(20):
+            self._reload(configs=configs)
+            assert self._selectbox_call().kwargs["options"] == [None, *self._PAGES]
+
+    def test_selectbox_has_a_key(self):
+        """A key keeps the selection even if the options change."""
+        self._reload(configs=self._multi_page_configs())
+        assert self._selectbox_call().kwargs.get("key")
+
+
 class TestDemoCompletion(_ReloadHarness):
     """The demo ends here: the completion message shows once the PII box is ticked."""
 

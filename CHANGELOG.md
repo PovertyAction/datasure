@@ -608,6 +608,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Replication page selection resets with more than one page** (#502):
+  the **Page Name** options in `views/replication_view.py` came from
+  `pl.Series.unique()`, which doesn't keep order, and the selectbox had no
+  key, so each rerun could reorder the options, give Streamlit a new widget
+  and reset the choice to blank. The options now use
+  `unique(maintain_order=True)` and the selectbox has a key
+
 - **Import page crash on an empty dataset**: the preview's Missing Data
   metric divided null cells by `rows * columns`, so a dataset with no rows
   (for example a SurveyCTO form with no submissions) raised
