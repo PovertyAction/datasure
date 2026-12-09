@@ -1010,8 +1010,9 @@ class TestRenderUpdateBanner:
             start_view._render_update_banner()
 
         text = self._rendered_text()
-        assert "DataSure 1.3.0 is available" in text
-        assert "you have 1.2.0" in text
+        assert "DataSure 1.3.0 is out" in text
+        assert "You have 1.2.0" in text
+        assert ":material/rocket_launch:" in text
         assert "https://github.com/PovertyAction/datasure/releases/tag/v1.3.0" in text
         assert "Ctrl+C" in text
         assert "Start `datasure` again" in text

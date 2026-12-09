@@ -64,7 +64,8 @@ Stop DataSure (Ctrl+C in the terminal running it) before upgrading: on
 Windows, `uv` can't replace the `datasure` executable while it is running.
 
 When a newer release is on PyPI, the start page shows a banner with the new
-version, a link to its release notes, and these upgrade steps. To check, DataSure
+version, a link to its release notes, and a **How to upgrade** button with
+these steps. To check, DataSure
 contacts `pypi.org` at most once every 6 hours. To turn the check off (for
 example on an offline or locked-down machine), set the environment variable
 `DATASURE_NO_UPDATE_CHECK=1` before starting DataSure.

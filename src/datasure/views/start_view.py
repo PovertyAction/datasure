@@ -39,6 +39,43 @@ logger = logging.getLogger(__name__)
 PROJECTS_FILE: str = "projects.json"
 UPGRADE_COMMAND: str = "uv tool upgrade datasure"
 
+# The update banner is a solid strip in IPA dark orange (#c8420a): white text
+# on it passes WCAG AA, which the brighter brand orange (#f26529) does not.
+_UPDATE_BANNER_KEY = "update_banner"
+_UPDATE_BANNER_CSS = f"""<style>
+.st-key-{_UPDATE_BANNER_KEY} {{
+    background: #c8420a;
+    border-radius: 0.6rem;
+    padding: 0.9rem 1.1rem;
+    box-shadow: 0 4px 14px rgba(200, 66, 10, 0.35);
+}}
+.st-key-{_UPDATE_BANNER_KEY} [data-testid="stMarkdownContainer"] p,
+.st-key-{_UPDATE_BANNER_KEY} [data-testid="stMarkdownContainer"] a,
+.st-key-{_UPDATE_BANNER_KEY} [data-testid="stIconMaterial"] {{
+    color: #fff !important;
+    font-size: 1.05rem;
+}}
+.st-key-{_UPDATE_BANNER_KEY} a {{
+    text-decoration: underline;
+    font-weight: 600;
+}}
+.st-key-{_UPDATE_BANNER_KEY} button {{
+    background: #fff !important;
+    border-color: #fff !important;
+}}
+.st-key-{_UPDATE_BANNER_KEY} button p {{
+    color: #c8420a !important;
+    font-weight: 600;
+}}
+.st-key-dismiss_update_banner button {{
+    background: transparent !important;
+    border-color: rgba(255, 255, 255, 0.7) !important;
+}}
+.st-key-dismiss_update_banner button p {{
+    color: #fff !important;
+}}
+</style>"""
+
 
 def _validate_project_id(project_id: str) -> bool:
     """Validate project ID to prevent path traversal attacks."""
@@ -638,14 +675,29 @@ def _render_update_banner() -> None:
     if update is None:
         return
 
-    with st.container(border=True):
-        message_col, dismiss_col = st.columns([0.85, 0.15], vertical_alignment="center")
+    st.html(_UPDATE_BANNER_CSS)
+    with st.container(key=_UPDATE_BANNER_KEY):
+        message_col, steps_col, dismiss_col = st.columns(
+            [0.66, 0.2, 0.14], vertical_alignment="center"
+        )
         with message_col:
-            st.info(
-                f"**DataSure {update.latest} is available** (you have "
-                f"{update.installed}). [See what's new]({update.release_notes_url})",
-                icon=":material/upgrade:",
+            # Plain Markdown, not HTML: Streamlit only renders the
+            # :material/: icon code in Markdown.
+            st.markdown(
+                f":material/rocket_launch: **DataSure {update.latest} is out.** "
+                f"You have {update.installed}. "
+                f"[See what's new]({update.release_notes_url})"
             )
+        with steps_col.popover(
+            "How to upgrade", key="update_banner_steps", width="stretch"
+        ):
+            st.markdown(
+                "1. Stop DataSure: press **Ctrl+C** in the terminal running it. "
+                "On Windows, `uv` can't replace DataSure while it is running.\n"
+                "2. Run this command:"
+            )
+            st.code(UPGRADE_COMMAND, language="bash")
+            st.markdown("3. Start `datasure` again.")
         with dismiss_col:
             st.button(
                 "Dismiss",
@@ -653,13 +705,6 @@ def _render_update_banner() -> None:
                 width="stretch",
                 on_click=_dismiss_update_banner,
             )
-        st.markdown(
-            "1. Stop DataSure (press Ctrl+C in the terminal running it). On "
-            "Windows, `uv` can't replace DataSure while it is running.\n"
-            "2. Run this command:"
-        )
-        st.code(UPGRADE_COMMAND, language="bash")
-        st.markdown("3. Start `datasure` again.")
 
 
 def _render_page_header():
