@@ -73,11 +73,16 @@ src/datasure/
 │                           # credentials, SurveyCTO API, UI helpers, ...)
 │   ├── column_references.py #  Where check settings/corrections use columns (no Streamlit)
 │   ├── correction_form.py  #   Shared correction form used across pages
+│   ├── dataset_list.py     #   Import page dataset list view model (no Streamlit)
+│   ├── import_log.py       #   Import log and load records: add, edit, switches,
+│                           #   remove, last load (no Streamlit)
+│   ├── import_ui.py        #   Import page Connections, dataset rows, and the
+│                           #   add/edit/remove dialogs
 │   ├── navigation.py       #   Navigation resolver and status types (no Streamlit)
 │   └── nav_ui.py           #   Shared navigation controls and render wrapper
 └── views/                  # Streamlit pages (top-level page scripts)
     ├── start_view.py       # Project selection/creation
-    ├── import_view.py      # Credentials + data import
+    ├── import_view.py      # Dataset list, Load data and preview
     ├── prep_view.py        # Data preparation
     ├── config_view.py      # Check configuration
     ├── correction_view.py  # Data corrections
@@ -98,7 +103,13 @@ The `archived/` directory holds legacy code and is gitignored.
    holds the field metadata Polars drops; `processing/form_dictionary.py` casts
    raw back to it to build the data dictionary. An ID whose form XML cannot be
    downloaded or parsed, and that is on the server's dataset list, imports as
-   a server dataset CSV instead; any other error fails the import
+   a server dataset CSV instead; any other error fails the import.
+   The page lists one row per dataset in `import_log` (`logs.duckdb`), built by
+   `utils/dataset_list.build_dataset_list`. Adding or editing a dataset (the
+   Source → Connection → Review dialog in `utils/import_ui.py`) only writes its
+   row through `utils/import_log.py`; **Load data** imports the rows marked
+   Load, downloading those marked Refresh, and records each refreshed
+   dataset's load time in `dataset_loads`
 2. **Storage**: per-project DuckDB databases via `utils/duckdb_utils.py`
 3. **Preparation** (`views/prep_view.py` + `processing/prep.py`): Polars
    operations recorded in a prep log for reproducibility
@@ -510,7 +521,8 @@ Per project (UUID-keyed):
   codes `missing_codes_{project_id}`, the Stata names chosen on the
   Replication page `stata_names_{alias}`, and the SurveyCTO form XML
   `form_definitions`: XML and cast Arrow schema, one row per alias and form
-  version), JSON settings
+  version, and `dataset_loads`: each dataset's last load time, shown on the
+  import page), JSON settings
   (including
   each check page's, Prepare Data's and Corrections'
   [view state](#view-state)), and credential metadata
@@ -613,6 +625,30 @@ travel.
 on every rerun and guard on `st_project_id`, calling `st.stop()` when no
 project is selected. If cross-page state looks corrupted, check `app.py` first.
 
+`st_import_running` is True while the Import page's **Load data** runs. Any
+click starts a new script run, which would stop the load partway through a
+dataset, so the button only sets the flag (in its `on_click` callback). While
+it is set (and a project is open), `app.py` registers only the Import page,
+with `position="hidden"`: no other page can be opened, and the sidebar logo,
+which Streamlit makes a link to the home page only when the app has several
+pages, is a plain image. As the only page it is also the default, so the
+browser URL shows `/` until the load ends. The sidebar's reviewer widget is
+skipped, and the Import page renders only the load progress. The load clears the flag in a `finally` block, keeps its outcome in
+session state, and calls `st.rerun()` to bring the full page back.
+
+Hiding widgets is not enough on its own: Streamlit keeps the previous run's
+elements on screen, still clickable, until the new run ends. So the full
+Import page is one `st.container()`, and the demo help is one sidebar
+container right after the `app.py` footer. The locked run writes a plain
+element where each block was (the page title; an `st.sidebar.empty()`), and
+an element replaces a block together with all its children. It must not open
+a block there instead: a block that replaces a block of the same type keeps
+the old children, and Streamlit's message queue merges an `st.empty()` with a
+block sent to the same position after it, so `st.empty().container()` doesn't
+reliably clear them either. During a load the footer puts an `st.empty()` in
+place of the reviewer widget, which replaces it and keeps the footer the same
+length, so the demo help stays in its slot.
+
 The demo project (`demoproject`) is started, restarted and exited through
 `utils/demo_lifecycle.py`. `reset_demo_project()` deletes everything under
 `cache/demoproject/` and reloads the bundled demo data; both Restart actions
@@ -666,7 +702,7 @@ are never written to disk, logs, or session state.
 
 `keyring_backend_problem()` flags a backend that can't hold credentials safely:
 keyring's "fail" backend (a headless Linux machine with no Secret Service) and
-plaintext file backends. Keyring errors and **Keyring Diagnostics** append its
+plaintext file backends. Keyring errors and **Keyring diagnostics** append its
 explanation, which points to the README's "Running on a server" section for
 selecting an encrypted backend with `PYTHON_KEYRING_BACKEND`.
 

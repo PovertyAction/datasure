@@ -86,11 +86,7 @@ st.session_state.st_config_checks_page = config_checks_page
 
 if not st.session_state.st_project_id:
     # --- NAVIGATION MENU WITH START PAGE ONLY #
-    nav_menu = st.navigation(
-        {
-            "": [start_page],
-        },
-    )
+    _pages = {"": [start_page]}
 else:
     # get list of current config page_names
     page_names = ConfigurationService(st.session_state.st_project_id).get_page_names()
@@ -128,20 +124,28 @@ else:
         st.session_state.st_replication_page = replication_page
 
         # --- NAVIGATION MENU WITH CHECK OUTPUTS AND CORRECTION PAGES--- #
-        nav_menu = st.navigation(
-            {
-                "": [start_page, import_data_page, prep_data_page, config_checks_page],
-                "DQA Reports": st.session_state.st_output_pages,
-                "---": [corr_page, replication_page],
-            },
-        )
+        _pages = {
+            "": [start_page, import_data_page, prep_data_page, config_checks_page],
+            "DQA Reports": st.session_state.st_output_pages,
+            "---": [corr_page, replication_page],
+        }
     else:
         # --- NAVIGATION MENU WITHOUT CHECK OUTPUTS AND CORRECTION PAGES--- #
-        nav_menu = st.navigation(
-            {
-                "": [start_page, import_data_page, prep_data_page, config_checks_page],
-            },
-        )
+        _pages = {
+            "": [start_page, import_data_page, prep_data_page, config_checks_page],
+        }
+
+# While Load data runs, the app has only the Import page, and hides its menu.
+# Opening another page starts a new script run, which stops the load partway
+# through a dataset; with one page there is none to open, and the sidebar
+# logo, which links home only when the app has several pages, is no link.
+_import_running = bool(
+    st.session_state.st_import_running and st.session_state.st_project_id
+)
+if _import_running:
+    nav_menu = st.navigation([import_data_page], position="hidden")
+else:
+    nav_menu = st.navigation(_pages, position="sidebar")
 
 
 # --- GLOBAL ASSETS --- #
@@ -163,7 +167,14 @@ except PackageNotFoundError:
 
 with st.sidebar:
     st.divider()
-    render_reviewer_setting()
+    # A widget here would also start a new run and stop a load in progress.
+    # During a load an st.empty() takes its place: it replaces the widget
+    # left from the previous run, and keeps the footer the same length so
+    # the page's own sidebar content (the demo help) stays in its slot.
+    if _import_running:
+        st.empty()
+    else:
+        render_reviewer_setting()
     _horizontal_logo = _assets_dir / "datasure-horizontal.svg"
     if _horizontal_logo.exists():
         st.image(str(_horizontal_logo), width="stretch")

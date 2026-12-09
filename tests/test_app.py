@@ -439,3 +439,35 @@ class TestReadOnlyNotice:
     def test_no_warning_when_writable(self):
         st_mock, _ = self._import(None)
         st_mock.warning.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Navigation - Load data running
+# ---------------------------------------------------------------------------
+
+
+class TestNavigationWhileLoading:
+    """While Load data runs, the app has only the Import page, menu hidden."""
+
+    def test_only_the_import_page_is_registered(self):
+        st_mock, ss, *_ = _import_app(
+            session_state={"st_project_id": "abc12345", "st_import_running": True},
+            page_names=["Household HFC"],
+        )
+        nav_arg = st_mock.navigation.call_args[0][0]
+        # One page: nothing to navigate to, and the logo is no home link.
+        assert nav_arg == [ss.st_import_data_page]
+        assert st_mock.navigation.call_args.kwargs["position"] == "hidden"
+
+    def test_menu_is_shown_when_no_load_runs(self):
+        st_mock, *_ = _import_app(
+            session_state={"st_project_id": "abc12345"}, page_names=[]
+        )
+        assert st_mock.navigation.call_args.kwargs["position"] == "sidebar"
+
+    def test_a_stale_flag_without_a_project_does_not_lock(self):
+        """With no project the Import page can't load, so it must not trap."""
+        st_mock, *_ = _import_app(session_state={"st_import_running": True})
+        nav_arg = st_mock.navigation.call_args[0][0]
+        assert list(nav_arg.keys()) == [""]
+        assert st_mock.navigation.call_args.kwargs["position"] == "sidebar"
