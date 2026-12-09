@@ -349,7 +349,7 @@ def render_dataset_row(
                 st.markdown(f"**{row.alias}**")
                 st.badge(row.source_label, icon=icon, color=color)
                 text, dictionary_color, has_one = mode_badge(
-                    row.source, row.dictionary_mode
+                    row.source, row.dictionary_mode, row.filename
                 )
                 st.badge(text, icon=":material/menu_book:", color=dictionary_color)
                 if not has_one and st.button(
@@ -945,19 +945,35 @@ def _render_surveycto_step(project_id: str) -> None:
 # Dictionary step
 
 
-def _dictionary_controls() -> dict:
-    """Return the Dictionary step's state, started at the source's default."""
+# The answers the Dictionary step depends on: where the data comes from.
+_DICTIONARY_INPUTS = ("filename", "sheet_name", "server", "form_id")
+
+
+def _dictionary_controls(project_id: str) -> dict:
+    """Return the Dictionary step's state, started at the dataset's default.
+
+    Started again when the file or form changes (after Back), as its modes
+    and pre-filled template depend on them.
+    """
     state = _state()
-    if "dictionary" not in state:
-        context = new_dataset_context(state["source"], state["values"].get("alias", ""))
-        state["dictionary"] = {"context": context, "controls": start_state(context)}
+    values = state["values"]
+    inputs = tuple(values.get(name) for name in _DICTIONARY_INPUTS)
+    if state.get("dictionary", {}).get("inputs") != inputs:
+        context = new_dataset_context(project_id, state["source"], values)
+        state["dictionary"] = {
+            "context": context,
+            "controls": start_state(context),
+            "inputs": inputs,
+        }
+    # The alias only names the template's download.
+    state["dictionary"]["context"].name = values.get("alias") or "dataset"
     return state["dictionary"]
 
 
-def _collect_dictionary(_project_id: str) -> dict:
-    controls = _dictionary_controls()["controls"]
+def _collect_dictionary(project_id: str) -> dict:
+    controls = _dictionary_controls(project_id)["controls"]
     mode = controls["mode"]
-    if mode not in modes_for(_state()["source"]):
+    if mode not in modes_for(_state()["source"], _state()["values"].get("filename")):
         # Saving would register the dataset, then refuse its dictionary.
         raise _StepError("Choose a dictionary option for this source.")
     in_template_mode = mode in TEMPLATE_MODES
@@ -981,7 +997,7 @@ def _collect_dictionary(_project_id: str) -> dict:
 
 
 def _render_dictionary_step(project_id: str) -> None:
-    dictionary = _dictionary_controls()
+    dictionary = _dictionary_controls(project_id)
     st.caption(
         "Optional: describe the dataset's variables. You can change this later "
         "from the dataset's menu."
@@ -1033,7 +1049,7 @@ def _save(project_id: str) -> None:
         save_local_dataset(project_id, config, edit=state["edit"])
     if not state["edit"] and values.get("dictionary"):
         mode = values["dictionary"]
-        controls = _dictionary_controls()["controls"]
+        controls = _dictionary_controls(project_id)["controls"]
         template = controls["template"] if mode in TEMPLATE_MODES else None
         save_dictionary_settings(project_id, config.alias, mode, template)
 

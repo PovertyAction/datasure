@@ -3,16 +3,19 @@
 The only way the app reads a dataset's dictionary (no Streamlit). Each dataset
 has a mode, stored per alias in the import log's ``dictionary`` column:
 
-- **Auto** (SurveyCTO default): the form's dictionary, from
-  ``processing.form_dictionary.build_form_dictionary``.
-- **Auto + template** (SurveyCTO): Auto with a template overlaid, cell by
-  cell. A blank cell keeps the auto value and a filled one replaces it;
-  variables the template leaves out keep their auto row; a template choice
-  list replaces the auto list of the same name. A filled cell that matches
-  the auto value is not marked as from the template, so a pre-filled
-  template uploaded unchanged gives the same dictionary.
-- **Template** (uploads): the template itself.
-- **None** (upload default): no dictionary.
+- **Auto** (SurveyCTO and .dta default): the form's dictionary, from
+  ``processing.form_dictionary.build_form_dictionary``; for a local .dta
+  file, its own variable and value labels with the inferred types.
+- **Auto + template** (SurveyCTO and .dta): Auto with a template overlaid,
+  cell by cell. A blank cell keeps the auto value and a filled one replaces
+  it; variables the template leaves out keep their auto row; a template
+  choice list replaces the auto list of the same name. A filled cell that
+  matches the auto value is not marked as from the template, so a pre-filled
+  template uploaded unchanged gives the same dictionary. A row naming a form
+  question applies to all its columns, as a template downloaded before the
+  form's data loads lists questions, not columns.
+- **Template** (other uploads): the template itself.
+- **None** (other uploads' default): no dictionary.
 
 Templates are Excel workbooks with a Variables sheet (``variable``, ``label``,
 ``type``, ``choices``, ``relevance``, ``pii``) and a Choices sheet
@@ -46,9 +49,11 @@ from datasure.surveycto.codebook import (
     save_codebook,
 )
 from datasure.surveycto.pii import FLAGGED
+from datasure.surveycto.questions import build_questions
 from datasure.surveycto.stats import COLUMNS as STATS_COLUMNS
 from datasure.surveycto.stats import stats_rows
 from datasure.surveycto.survey import gates, plain_label, rule
+from datasure.surveycto.xml_contract import parse_contract
 from datasure.surveycto.xpath import UnsupportedExpression, compile_expression
 from datasure.utils.dataset_list import SURVEYCTO_SOURCE
 from datasure.utils.duckdb_utils import (
@@ -76,23 +81,41 @@ MODE_LABELS = {
 }
 # The modes that need a template.
 TEMPLATE_MODES = frozenset({AUTO_TEMPLATE, TEMPLATE})
-_SURVEYCTO_MODES = (AUTO, AUTO_TEMPLATE)
+_AUTO_MODES = (AUTO, AUTO_TEMPLATE)
 _UPLOAD_MODES = (NONE, TEMPLATE)
 
 
-def modes_for(source: str) -> tuple[str, ...]:
-    """Return the modes a dataset from ``source`` can use, its default first."""
-    return _SURVEYCTO_MODES if source == SURVEYCTO_SOURCE else _UPLOAD_MODES
+def is_stata_file(filename: str | None) -> bool:
+    """Whether ``filename`` is a Stata .dta file, whose labels it carries."""
+    return str(filename or "").lower().endswith(".dta")
 
 
-def default_mode(source: str) -> str:
-    """Return a new dataset's mode: Auto for SurveyCTO, None for uploads."""
-    return modes_for(source)[0]
+def has_auto(source: str, filename: str | None = None) -> bool:
+    """Whether a dataset has an Auto dictionary: a SurveyCTO form's, or a
+    local .dta file's own variable and value labels.
+    """
+    return source == SURVEYCTO_SOURCE or is_stata_file(filename)
 
 
-def dataset_mode(source: str, stored: str | None) -> str:
-    """Return a dataset's mode: the stored one if its source allows it."""
-    return stored if stored in modes_for(source) else default_mode(source)
+def modes_for(source: str, filename: str | None = None) -> tuple[str, ...]:
+    """Return the modes a dataset can use, its default first.
+
+    ``filename`` is a local file's path: a .dta file gets the Auto modes.
+    """
+    return _AUTO_MODES if has_auto(source, filename) else _UPLOAD_MODES
+
+
+def default_mode(source: str, filename: str | None = None) -> str:
+    """Return a new dataset's mode: Auto for SurveyCTO and .dta files, None
+    for other uploads.
+    """
+    return modes_for(source, filename)[0]
+
+
+def dataset_mode(source: str, stored: str | None, filename: str | None = None) -> str:
+    """Return a dataset's mode: the stored one if the dataset allows it."""
+    modes = modes_for(source, filename)
+    return stored if stored in modes else modes[0]
 
 
 # --- The dictionary ----------------------------------------------------------
@@ -440,6 +463,7 @@ def _known_columns(columns: Mapping | None, auto: DataDictionary | None) -> set 
     known = set(columns or ())
     if auto is not None:
         known |= {v.variable for v in auto.variables}
+        known |= set(_question_columns(auto))
     return known
 
 
@@ -448,6 +472,31 @@ def _form_columns(auto: DataDictionary | None) -> dict[str, dict]:
     if auto is None or auto.form is None:
         return {}
     return auto.form.dictionary["variables"]
+
+
+def _question_columns(auto: DataDictionary | None) -> dict[str, list[Variable]]:
+    """Return the auto rows of each form question's columns, by question."""
+    columns = _form_columns(auto)
+    by_question: dict[str, list[Variable]] = {}
+    for variable in auto.variables if columns else ():
+        question = (columns.get(variable.variable) or {}).get("question")
+        if question:
+            by_question.setdefault(question, []).append(variable)
+    return by_question
+
+
+def _row_question(
+    name: str, columns: dict[str, dict], questions: Mapping
+) -> str | None:
+    """Return the form question a template row describes, or ``None``.
+
+    A row names a column (``tools_1``) or, as a template downloaded before
+    the form's data loads does, a question with columns of other names
+    (``tools``), which it describes as a whole.
+    """
+    if name in columns:
+        return columns[name].get("question") or None
+    return name if name in questions else None
 
 
 def _repeat_chains(form: FormDictionary) -> dict[str, list[str]]:
@@ -521,6 +570,7 @@ def _variable_issues(
     )
     known_types = KNOWN_TYPES | {v.type for v in (auto.variables if auto else ())}
     columns_of_form = _form_columns(auto)
+    question_columns = _question_columns(auto)
     chains = _repeat_chains(auto.form) if columns_of_form else None
     first: dict[str, int] = {}
     issues = []
@@ -560,7 +610,7 @@ def _variable_issues(
                 row,
                 f"Type `{row['type']}` isn't one DataSure knows; it's kept as written.",
             )
-        question = (columns_of_form.get(name) or {}).get("question")
+        question = _row_question(name, columns_of_form, question_columns)
         reason = row["relevance"] and _relevance_issue(
             row["relevance"], known, chains, question
         )
@@ -659,17 +709,22 @@ def _question_overrides(
     """
     columns = _form_columns(auto)
     autos = {v.variable: v for v in (auto.variables if auto else ())}
+    question_columns = _question_columns(auto)
     overrides: dict[str, dict[str, str]] = {}
     seen: dict[tuple[str, str], dict] = {}
     issues = []
     for row in template.rows_by_variable().values():
         name = row["variable"]
-        question = (columns.get(name) or {}).get("question")
-        if not question or name not in autos:
+        question = _row_question(name, columns, question_columns)
+        # A question row compares with its first column, as they share these.
+        base = autos.get(name) if name in columns else None
+        if question and name not in columns:
+            base = question_columns[question][0]
+        if not question or base is None:
             continue
         for field_name in _QUESTION_FIELDS:
             value = row[field_name]
-            if not value or value == getattr(autos[name], field_name):
+            if not value or value == getattr(base, field_name):
                 continue
             first = seen.setdefault((question, field_name), row)
             shared = overrides.setdefault(question, {})
@@ -861,10 +916,13 @@ def apply_overlay(auto: DataDictionary, template: Template) -> DataDictionary:
     A blank cell keeps the auto value and a filled one replaces it, marked
     as from the template unless it equals the auto value. Variables the
     template leaves out keep their auto row; variables not in ``auto`` are
-    left out. A template list replaces the auto list of the same name; new
-    lists are added after the auto ones. A type, list or relevance set on one
-    column of a form question applies to all its columns, as the stats count
-    the question (see :func:`_question_overrides`).
+    left out. A row naming a form question whose columns have other names
+    (``tools`` for ``tools_1``, ``plot_size`` for ``plot_size_1``) applies to
+    each column without a row of its own. A template list replaces the auto
+    list of the same name; new lists are added after the auto ones. A type,
+    list or relevance set on one column of a form question applies to all
+    its columns, as the stats count the question (see
+    :func:`_question_overrides`).
     """
     template_lists = template.lists()
     lists = [
@@ -886,8 +944,11 @@ def apply_overlay(auto: DataDictionary, template: Template) -> DataDictionary:
     overrides, _ = _question_overrides(template, auto)
     variables = []
     for variable in auto.variables:
-        row = rows.get(variable.variable)
         question = (columns.get(variable.variable) or {}).get("question")
+        row = rows.get(variable.variable)
+        if row is None and question and question not in columns:
+            # A question row describes each of its columns.
+            row = rows.get(question)
         shared = overrides.get(question, {}) if question else {}
         if row is None and not shared:
             variables.append(variable)
@@ -1251,9 +1312,14 @@ def stored_mode(project_id: str, alias: str) -> str:
     A dataset not in the import log is treated as SurveyCTO, so a stored
     form definition still gives it a dictionary.
     """
-    entry = _import_entry(project_id, alias) or {}
+    return _entry_mode(_import_entry(project_id, alias) or {})
+
+
+def _entry_mode(entry: dict) -> str:
     return dataset_mode(
-        entry.get("source") or SURVEYCTO_SOURCE, entry.get("dictionary")
+        entry.get("source") or SURVEYCTO_SOURCE,
+        entry.get("dictionary"),
+        entry.get("filename"),
     )
 
 
@@ -1272,9 +1338,11 @@ def dataset_dictionary(
 
     ``raw`` and ``missing_codes`` are read from the project when not given,
     and ``mode`` from the import log. Auto modes need a stored form
-    definition; Template needs a stored template.
+    definition, or for a local .dta file, its labels kept at import; Template
+    needs a stored template.
     """
-    mode = mode or stored_mode(project_id, alias)
+    entry = _import_entry(project_id, alias) or {}
+    mode = mode or _entry_mode(entry)
     if mode == NONE:
         return None
     raw = _raw(project_id, alias) if raw is None else raw
@@ -1291,10 +1359,16 @@ def dataset_dictionary(
             issues=check_overlay(template, raw.schema),
             sentinels=sentinels_from_missing_codes(missing_codes),
         )
-    form = build_form_dictionary(project_id, alias, raw, missing_codes)
-    if form is None:
-        return None
-    auto = auto_dictionary(form, raw)
+    if entry.get("source") != SURVEYCTO_SOURCE and is_stata_file(entry.get("filename")):
+        auto = replace(
+            stata_dictionary(raw, load_stata_labels(project_id, alias)),
+            sentinels=sentinels_from_missing_codes(missing_codes),
+        )
+    else:
+        form = build_form_dictionary(project_id, alias, raw, missing_codes)
+        if form is None:
+            return None
+        auto = auto_dictionary(form, raw)
     if template is None:
         return auto
     return replace(
@@ -1386,6 +1460,54 @@ def _inferred_type(column: pl.Series) -> str:
 
 def _code_order(code: str):
     return (0, float(code), code) if _is_number(code) else (1, 0.0, code)
+
+
+def stata_dictionary(raw: pl.DataFrame, labels: dict | None) -> DataDictionary:
+    """Return a local .dta file's Auto dictionary: its columns and inferred
+    types with the file's variable and value labels.
+    """
+    return replace(upload_dictionary(raw, labels), mode=AUTO)
+
+
+# A form question that describes its repeat, not a column of the data.
+_NOT_A_COLUMN = frozenset({"repeat_count"})
+
+
+def form_template_dictionary(xml: bytes) -> DataDictionary:
+    """Return what a SurveyCTO form's template is filled from before its data
+    loads: one row per question of the compiled form ``xml``, with its label,
+    type, choice list and relevance, and the form's choice lists.
+
+    Questions stand for their columns, which only the data names (a
+    select_multiple's ``tools_1``, a repeat's ``plot_size_1``); the overlay
+    applies a question's row to each of them. PII is left blank: the form's
+    rules flag it once the data loads.
+    """
+    questions = [
+        q
+        for q in build_questions(parse_contract(xml))
+        if q["type"] not in _NOT_A_COLUMN
+    ]
+    variables = tuple(
+        Variable(
+            q["variable_name"],
+            label=plain_label(q.get("question_text") or ""),
+            type=q["type"],
+            choices=choice_list_name(q),
+            relevance=rule(gates(q)),
+        )
+        for q in questions
+    )
+    options: dict[str, list[tuple[str, str]]] = {}
+    for list_name, value, label in choice_rows(
+        {q["variable_name"]: {"survey": q} for q in questions}
+    ):
+        options.setdefault(list_name, []).append((str(value), str(label)))
+    return DataDictionary(
+        NONE,
+        variables,
+        tuple(ChoiceList(name, tuple(opts)) for name, opts in options.items()),
+    )
 
 
 def upload_dictionary(raw: pl.DataFrame, labels: dict | None = None) -> DataDictionary:

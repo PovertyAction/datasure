@@ -4,24 +4,33 @@ The Dictionary dialog, the add dialog's Dictionary step, and each row's
 dictionary badge and menu item.
 """
 
+import io
+from unittest.mock import Mock
+
+import polars as pl
 import pytest
+from openpyxl import load_workbook
+from polars_readstat import write_readstat
 from streamlit.testing.v1 import AppTest
 
 from datasure.connectors.local import FileConfig, import_local_file
 from datasure.connectors.scto import FormConfig
 from datasure.processing import data_dictionary as dd
+from datasure.utils import dictionary_ui
 from datasure.utils.import_log import (
     dataset_entry,
     save_dictionary_settings,
     save_local_dataset,
     save_surveycto_dataset,
 )
+from datasure.utils.scto_api import SurveyCTOAPIError
 from tests.processing.test_data_dictionary import (
     CHOICES_HEADER,
     HEADER,
     _import_farm,
     workbook,
 )
+from tests.surveycto.farm_form import XML
 
 PROJECT = "proj"
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -38,6 +47,29 @@ ERRS = workbook(
 def project_dirs(isolated_cache):
     for folder in ("settings", "data"):
         (isolated_cache / PROJECT / folder).mkdir(parents=True)
+
+
+@pytest.fixture(autouse=True)
+def form_xml(monkeypatch):
+    """The farm form's XML for any form a template is filled from, so no
+    test reaches a SurveyCTO server.
+    """
+    download = Mock(return_value=XML.encode())
+    monkeypatch.setattr(dictionary_ui, "download_saved_form_xml", download)
+    return download
+
+
+@pytest.fixture
+def dta_file(tmp_path):
+    """A .dta file with variable and value labels."""
+    path = tmp_path / "baseline.dta"
+    write_readstat(
+        pl.DataFrame({"hhid": [1, 2], "sex": [1, 2]}),
+        str(path),
+        value_labels={"sex": {1: "Male", 2: "Female"}},
+        variable_labels={"hhid": "Household ID", "sex": "Sex of respondent"},
+    )
+    return str(path)
 
 
 @pytest.fixture
@@ -227,6 +259,18 @@ class TestAddDialogDictionaryStep:
         _click(at, "Next: review")
         assert any("Template · template.xlsx" in m.value for m in at.get("markdown"))
 
+    def test_changing_the_file_starts_the_dictionary_step_again(
+        self, csv_file, dta_file
+    ):
+        at = _to_dictionary_step(csv_file)
+        assert _mode(at).value == dd.NONE
+        _click(at, "Back")
+        path = next(t for t in at.get("text_input") if t.label == "File path")
+        path.input(dta_file).run()
+        _click(at, "Next")
+
+        assert _mode(at).value == dd.AUTO
+
     def test_changing_the_source_starts_the_dictionary_step_again(self, csv_file):
         at = _to_dictionary_step(csv_file)
         _mode(at).set_value(dd.TEMPLATE).run()
@@ -236,6 +280,107 @@ class TestAddDialogDictionaryStep:
         _click(at, "Next")
 
         assert "dictionary" not in at.session_state["import_dataset_dialog"]
+
+
+class TestDtaFiles:
+    def test_the_add_dialog_defaults_to_auto_from_the_labels(self, dta_file):
+        at = _to_dictionary_step(dta_file)
+        assert _mode(at).value == dd.AUTO
+        assert _mode(at).options == [
+            dd.MODE_LABELS[dd.AUTO],
+            dd.MODE_LABELS[dd.AUTO_TEMPLATE],
+        ]
+        assert any("variable and value labels" in c.value for c in at.caption)
+        _click(at, "Next: review")
+        _click(at, "Add dataset")
+
+        assert dd.stored_mode(PROJECT, "hh") == dd.AUTO
+
+    def test_once_loaded_the_dialog_previews_the_labels(self, dta_file):
+        save_local_dataset(PROJECT, FileConfig(alias="bl", filename=dta_file))
+        import_local_file(PROJECT, "bl", dta_file)
+        at = _open_dictionary("bl")
+        variables = at.dataframe[0].value.set_index("variable")
+        assert variables.loc["sex", "label"] == "Sex of respondent"
+
+    def test_its_row_badge_says_auto(self, dta_file):
+        save_local_dataset(PROJECT, FileConfig(alias="bl", filename=dta_file))
+        at = AppTest.from_function(_rows_app, args=(PROJECT,), default_timeout=30)
+        at.run()
+        assert any("Dictionary: Auto" in m.value for m in at.get("markdown"))
+        assert not [b for b in at.get("button") if b.label == "Add one"]
+
+
+def _template_variables(context) -> list[tuple]:
+    """The pre-filled template's Variables rows: variable, label, type, choices."""
+    data = dd.template_workbook(dictionary_ui._template_base(context))
+    sheet = load_workbook(io.BytesIO(data), read_only=True)["Variables"]
+    return [row[:4] for row in list(sheet.iter_rows(values_only=True))[1:]]
+
+
+class TestTemplateBeforeTheDataLoads:
+    """The add dialog's template names the dataset's columns and labels."""
+
+    def test_a_csv_files_columns_and_types(self, tmp_path):
+        path = tmp_path / "hh.csv"
+        path.write_text("hhid,name\n1,a\n")
+        context = dictionary_ui.new_dataset_context(
+            PROJECT, "local storage", {"alias": "hh", "filename": str(path)}
+        )
+        assert _template_variables(context) == [
+            ("hhid", None, "integer", None),
+            ("name", None, "text", None),
+        ]
+
+    def test_a_dta_files_labels(self, dta_file):
+        context = dictionary_ui.new_dataset_context(
+            PROJECT, "local storage", {"alias": "bl", "filename": dta_file}
+        )
+        assert _template_variables(context) == [
+            ("hhid", "Household ID", "integer", None),
+            ("sex", "Sex of respondent", "integer", "sex"),
+        ]
+
+    def test_a_surveycto_forms_questions(self, form_xml):
+        values = {"alias": "farm", "server": "srv", "form_id": "farm", "username": "u"}
+        context = dictionary_ui.new_dataset_context(PROJECT, "SurveyCTO", values)
+        rows = {r[0]: r for r in _template_variables(context)}
+
+        form_xml.assert_called_once_with(PROJECT, "srv", "u", "farm")
+        assert rows["owner"] == ("owner", "Owner", "text", None)
+        assert rows["tools"] == ("tools", "Tools", "select_multiple", "tools")
+
+    def test_the_file_or_form_is_read_once(self, form_xml):
+        values = {"alias": "farm", "server": "srv", "form_id": "farm"}
+        context = dictionary_ui.new_dataset_context(PROJECT, "SurveyCTO", values)
+        dictionary_ui._template_base(context)
+        dictionary_ui._template_base(context)
+        form_xml.assert_called_once()
+
+    def test_a_form_it_cant_get_gives_a_blank_template_and_says_why(self, form_xml):
+        form_xml.side_effect = SurveyCTOAPIError("404 Not Found")
+        values = {"alias": "ds", "server": "srv", "form_id": "a_dataset"}
+        context = dictionary_ui.new_dataset_context(PROJECT, "SurveyCTO", values)
+
+        assert dictionary_ui._template_base(context) is None
+        assert "404 Not Found" in context.base_problem
+
+    def test_a_file_it_cant_read_gives_a_blank_template(self, tmp_path):
+        values = {"alias": "hh", "filename": str(tmp_path / "gone.csv")}
+        context = dictionary_ui.new_dataset_context(PROJECT, "local storage", values)
+
+        assert dictionary_ui._template_base(context) is None
+        assert context.base_problem
+
+    def test_a_registered_dataset_not_loaded_yet_reads_its_file(self, dta_file):
+        save_local_dataset(PROJECT, FileConfig(alias="bl", filename=dta_file))
+        context = dictionary_ui.dataset_context(PROJECT, "bl")
+        assert _template_variables(context)[0] == (
+            "hhid",
+            "Household ID",
+            "integer",
+            None,
+        )
 
 
 class TestStoredTemplateBeforeFirstLoad:

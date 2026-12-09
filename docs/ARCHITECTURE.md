@@ -153,10 +153,11 @@ dictionary (no Streamlit). The import page (`utils/dictionary_ui.py`), the
 preview's Dictionary tab and the replication package all go through it.
 
 - **Mode.** Stored per alias in the import log's `dictionary` column and
-  resolved by `dataset_mode(source, stored)`: SurveyCTO datasets use `auto`
-  (the default) or `auto_template`, other sources `none` (the default) or
-  `template`. A null or invalid value is the source's default, so older
-  import logs need no migration. `import_log.save_dictionary_settings`
+  resolved by `dataset_mode(source, stored, filename)`: SurveyCTO datasets
+  and local `.dta` files (`has_auto`) use `auto` (the default) or
+  `auto_template`, other files `none` (the default) or `template`. A null
+  or invalid value is the dataset's default, so older import logs need no
+  migration. `import_log.save_dictionary_settings`
   writes the mode and keeps or drops the overlay.
 - **Overlay.** A template's rows live in `dictionary_overlays` in
   `logs.duckdb`, keyed by alias (`save_overlay`, `load_overlay`,
@@ -167,12 +168,16 @@ preview's Dictionary tab and the replication package all go through it.
   `pii` and the fields `from_template`; choice lists; the form's build) or
   `None`. Auto converts `form_dictionary.build_form_dictionary`, which reads
   the latest stored form version, so an overlay is reapplied by variable
-  name after a new version. `apply_overlay` merges per cell: a filled cell
+  name after a new version; for a `.dta` file, Auto is `stata_dictionary`:
+  its columns and inferred types with the labels kept at import. `apply_overlay` merges per cell: a filled cell
   replaces the auto value and is marked unless it equals it, a template
   list replaces the auto list of that name, variables not in the form are
   dropped. A `type`, `choices` or `relevance` that differs from the auto
   value on one column of a form question applies to all its columns (repeat
   instances, select_multiple binaries), since the stats count the question.
+  A row naming a question whose columns have other names (`tools` for
+  `tools_1`, `plot_size` for `plot_size_1`) applies to each column without
+  a row of its own, so a template filled before the data loads still fits.
   Template mode is the template itself, with the project's missing codes as
   `sentinels`. `issues` holds the stored template's warnings (such as
   variables gone after a new form version).
@@ -187,7 +192,14 @@ preview's Dictionary tab and the replication package all go through it.
 - **Workbooks.** `template_workbook` writes the Variables, Choices and
   Instructions template; `prefilled_template` fills it from the current
   dictionary, or for an upload without one from its columns, inferred types
-  and a `.dta` file's labels. `dictionary_workbook` writes the shared
+  and a `.dta` file's labels. Before a dataset's data loads (the add
+  dialog, or a registered dataset not loaded yet), `dictionary_ui` fills it
+  once from the source: a local file's first 10,000 rows
+  (`connectors/local.read_data_sample`) and `.dta` labels, or a SurveyCTO
+  form's compiled XML (`connectors/scto.download_saved_form_xml`, with the
+  server's saved password) through `form_template_dictionary`, one row per
+  question. A file or form it can't read gives a blank template and a note
+  why. `dictionary_workbook` writes the shared
   dictionary with `surveycto.codebook.save_codebook`: for Auto + template it
   applies the marked values to the form's build and recounts
   `stats_rows` with the template's relevance and lists (a column's

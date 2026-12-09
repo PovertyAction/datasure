@@ -633,15 +633,144 @@ class TestStataLabels:
 
     def test_the_template_saves_as_the_dictionary_without_errors(self, stata_upload):
         raw = duckdb_get_table(PROJECT, stata_upload, "raw")
+        auto = dd.dataset_dictionary(PROJECT, stata_upload)
         report = dd.check_template(
-            dd.prefilled_template(PROJECT, stata_upload), raw.schema
+            dd.prefilled_template(PROJECT, stata_upload), raw.schema, auto
         )
         assert report.ok, report.issues
 
-        save_dictionary_settings(PROJECT, stata_upload, dd.TEMPLATE, report.template)
+        save_dictionary_settings(
+            PROJECT, stata_upload, dd.AUTO_TEMPLATE, report.template
+        )
         dictionary = dd.dataset_dictionary(PROJECT, stata_upload)
+        assert dictionary.mode == dd.AUTO_TEMPLATE
         assert _by_name(dictionary)["sex"].label == "Sex of respondent"
         assert dictionary.lists() == {"sex": (("1", "Male"), ("2", "Female"))}
+        assert not any(v.from_template for v in dictionary.variables)
+
+    def test_a_dta_file_defaults_to_auto_from_its_labels(self, stata_upload):
+        assert dd.stored_mode(PROJECT, stata_upload) == dd.AUTO
+        dictionary = dd.dataset_dictionary(PROJECT, stata_upload)
+
+        assert dictionary.mode == dd.AUTO
+        variables = _by_name(dictionary)
+        assert variables["hhid"] == dd.Variable("hhid", "Household ID", "integer")
+        assert variables["sex"] == dd.Variable(
+            "sex", "Sex of respondent", "integer", "sex"
+        )
+        assert dictionary.lists() == {"sex": (("1", "Male"), ("2", "Female"))}
+
+    def test_its_auto_dictionary_has_a_workbook(self, stata_upload):
+        data = dd.dictionary_workbook(dd.dataset_dictionary(PROJECT, stata_upload))
+        assert "Sex of respondent" in str(_rows(data, "Variables"))
+
+    def test_a_template_overlays_its_labels(self, stata_upload):
+        _overlay(stata_upload, [HEADER, ["hhid", "Household number"]])
+        variables = _by_name(dd.dataset_dictionary(PROJECT, stata_upload))
+        assert variables["hhid"].label == "Household number"
+        assert variables["hhid"].from_template == {"label"}
+        assert variables["sex"].label == "Sex of respondent"
+
+    def test_dta_files_use_the_auto_modes_and_other_files_do_not(self):
+        local = "local storage"
+        assert dd.modes_for(local, "C:/data/Baseline.DTA") == (
+            dd.AUTO,
+            dd.AUTO_TEMPLATE,
+        )
+        assert dd.modes_for(local, "C:/data/baseline.csv") == (dd.NONE, dd.TEMPLATE)
+        assert dd.modes_for(local) == (dd.NONE, dd.TEMPLATE)
+        assert dd.dataset_mode(local, dd.TEMPLATE, "b.dta") == dd.AUTO
+        assert dd.dataset_mode(local, None, "b.dta") == dd.AUTO
+
+
+class TestFormTemplate:
+    """A SurveyCTO form's template, filled from its XML before its data loads."""
+
+    @pytest.fixture
+    def dictionary(self):
+        return dd.form_template_dictionary(XML.encode())
+
+    def test_one_row_per_question_with_label_type_list_and_relevance(self, dictionary):
+        variables = _by_name(dictionary)
+        assert variables["owner"] == dd.Variable("owner", "Owner", "text")
+        assert variables["crop"].choices == "crop"
+        assert variables["tools"].type == "select_multiple"
+        assert variables["plot_size"].relevance == "${plots} > 0"
+        assert "plot_count" not in variables
+        assert all(v.pii == "" for v in dictionary.variables)
+
+    def test_the_forms_choice_lists(self, dictionary):
+        assert dictionary.lists()["tools"] == (
+            ("1", "Hoe"),
+            ("2", "Plough"),
+            ("77", "Other"),
+        )
+
+    def test_uploaded_unchanged_after_the_load_it_changes_nothing(
+        self, dictionary, farm
+    ):
+        raw = duckdb_get_table(PROJECT, farm, "raw")
+        auto = dd.dataset_dictionary(PROJECT, farm)
+        report = dd.check_template(dd.template_workbook(dictionary), raw.schema, auto)
+        assert report.ok, report.issues
+        assert not report.warnings, report.warnings
+
+        save_dictionary_settings(PROJECT, farm, dd.AUTO_TEMPLATE, report.template)
+        overlaid = dd.dataset_dictionary(PROJECT, farm)
+        assert not any(v.from_template for v in overlaid.variables)
+        assert _values(overlaid) == _values(auto)
+
+
+class TestQuestionRows:
+    """A row naming a question applies to each of its columns."""
+
+    def test_a_question_row_labels_each_column(self, farm):
+        _overlay(
+            farm,
+            [HEADER, ["tools", "Tools owned"], ["plot_size", "Plot size (acres)"]],
+        )
+        variables = _by_name(dd.dataset_dictionary(PROJECT, farm))
+        for name in ("tools_1", "tools_2", "tools_77"):
+            assert variables[name].label == "Tools owned"
+            assert variables[name].from_template == {"label"}
+        assert variables["plot_size_1"].label == "Plot size (acres)"
+        assert variables["plot_size_2"].label == "Plot size (acres)"
+
+    def test_a_columns_own_row_wins(self, farm):
+        _overlay(farm, [HEADER, ["tools", "Tools owned"], ["tools_77", "Other tool"]])
+        variables = _by_name(dd.dataset_dictionary(PROJECT, farm))
+        assert variables["tools_1"].label == "Tools owned"
+        assert variables["tools_77"].label == "Other tool"
+
+    def test_a_question_row_is_not_reported_as_missing(self, farm):
+        raw = duckdb_get_table(PROJECT, farm, "raw")
+        auto = dd.dataset_dictionary(PROJECT, farm)
+        report = dd.check_template(
+            workbook([HEADER, ["plot_size", "Size"]]), raw.schema, auto
+        )
+        assert report.issues == ()
+
+    def test_a_question_rows_relevance_applies_to_its_columns(self, farm):
+        _overlay(farm, [HEADER, ["plot_size", "", "", "", "${plots} > 1"]])
+        variables = _by_name(dd.dataset_dictionary(PROJECT, farm))
+        assert variables["plot_size_1"].relevance == "${plots} > 1"
+        assert variables["plot_size_2"].relevance == "${plots} > 1"
+
+    def test_a_question_row_and_a_column_row_that_disagree_is_an_error(self, farm):
+        raw = duckdb_get_table(PROJECT, farm, "raw")
+        auto = dd.dataset_dictionary(PROJECT, farm)
+        report = dd.check_template(
+            workbook(
+                [
+                    HEADER,
+                    ["plot_size", "", "", "", "${plots} > 1"],
+                    ["plot_size_2", "", "", "", "${plots} > 2"],
+                ]
+            ),
+            raw.schema,
+            auto,
+        )
+        assert report.errors
 
 
 class TestReviewFollowUps:

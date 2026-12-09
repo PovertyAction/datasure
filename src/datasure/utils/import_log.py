@@ -199,7 +199,7 @@ def save_dictionary_settings(
     entry = dataset_entry(project_id, alias)
     if entry is None:
         raise ValueError(f"Dataset '{alias}' is not in the import log")
-    if mode not in modes_for(entry.get("source") or ""):
+    if mode not in modes_for(entry.get("source") or "", entry.get("filename")):
         raise ValueError(f"A {entry.get('source')} dataset can't use the {mode} mode")
     overlay = template if mode in TEMPLATE_MODES else None
     if mode in TEMPLATE_MODES and overlay is None:

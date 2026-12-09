@@ -16,6 +16,8 @@ import polars as pl
 import pyarrow as pa
 import streamlit as st
 
+from datasure.connectors.local import read_data_sample, read_stata_labels
+from datasure.connectors.scto import download_saved_form_xml
 from datasure.processing.data_dictionary import (
     AUTO,
     AUTO_TEMPLATE,
@@ -32,9 +34,13 @@ from datasure.processing.data_dictionary import (
     dataset_mode,
     dictionary_for,
     dictionary_workbook,
+    form_template_dictionary,
+    has_auto,
+    is_stata_file,
     load_overlay,
     modes_for,
     preview_frames,
+    stata_dictionary,
     stored_mode,
     template_workbook,
     upload_dictionary,
@@ -42,6 +48,7 @@ from datasure.processing.data_dictionary import (
 from datasure.utils.dataset_list import SURVEYCTO_SOURCE
 from datasure.utils.duckdb_utils import duckdb_get_table, load_stata_labels
 from datasure.utils.import_log import dataset_entry, save_dictionary_settings
+from datasure.utils.scto_api import SurveyCTOAPIError
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +66,14 @@ MODE_HELP = {
     TEMPLATE: "Your template is the dictionary.",
     NONE: "This dataset has no dictionary.",
 }
+# A .dta file's Auto modes describe its labels, not a form.
+STATA_MODE_HELP = {
+    AUTO: "DataSure builds the dictionary from the file's variable and value labels.",
+    AUTO_TEMPLATE: (
+        "The file's labels with your template on top: a filled cell replaces "
+        "DataSure's value, a blank cell keeps it."
+    ),
+}
 UPLOAD_HELP = (
     "An Excel workbook with a Variables sheet (variable, label, type, choices, "
     "relevance, pii) and an optional Choices sheet (list_name, value, label). "
@@ -66,11 +81,13 @@ UPLOAD_HELP = (
 )
 
 
-def mode_badge(source: str, stored: str | None) -> tuple[str, str, bool]:
+def mode_badge(
+    source: str, stored: str | None, filename: str | None = None
+) -> tuple[str, str, bool]:
     """Return a dataset's dictionary badge text and color, and whether it has
     a dictionary (any mode but None).
     """
-    mode = dataset_mode(source, stored)
+    mode = dataset_mode(source, stored, filename)
     has_one = mode != NONE
     color = "green" if has_one else "gray"
     return f"Dictionary: {MODE_LABELS[mode]}", color, has_one
@@ -83,28 +100,80 @@ def mode_badge(source: str, stored: str | None) -> tuple[str, str, bool]:
 class DictionaryContext:
     """What a dataset's dictionary controls need, worked out once per opening.
 
-    ``columns`` maps the data's columns to their types and ``auto`` is the
-    form's dictionary; both are ``None`` before the dataset is loaded (the add
-    dialog). ``stored`` is the template saved for the dataset, ``base`` what
-    the pre-filled template is filled from, and ``problem`` why the form's
-    dictionary couldn't be built.
+    ``filename`` is a local file's path. ``columns`` maps the data's columns
+    to their types and ``auto`` is the form's (or .dta file's) dictionary;
+    both are ``None`` before the dataset is loaded (the add dialog).
+    ``stored`` is the template saved for the dataset, ``base`` what the
+    pre-filled template is filled from, and ``problem`` why the form's
+    dictionary couldn't be built. Before the data loads, ``read_base``
+    reads ``base`` from the file or the form, once, when the controls first
+    show; ``base_problem`` says why that failed.
     """
 
     source: str
     name: str
     mode: str
+    filename: str | None = None
     columns: Mapping | None = None
     data: pl.DataFrame | None = None
     auto: DataDictionary | None = None
     stored: Template | None = None
     base: DataDictionary | None = None
     problem: str | None = None
+    read_base: Callable[[], DataDictionary] | None = None
+    base_problem: str | None = None
 
 
-def new_dataset_context(source: str, name: str) -> DictionaryContext:
-    """Return the context of a dataset being added: no data yet."""
+def _file_base(filename: str, sheet_name: str | None) -> DataDictionary:
+    """Return a local file's template base: its columns, inferred types and,
+    for a .dta file, its labels.
+    """
+    data = read_data_sample(filename, sheet_name)
+    labels = read_stata_labels(filename) if is_stata_file(filename) else None
+    return upload_dictionary(data, labels)
+
+
+def _form_base(project_id: str, values: Mapping) -> DataDictionary:
+    """Return a SurveyCTO form's template base, from its compiled XML."""
+    xml = download_saved_form_xml(
+        project_id,
+        values["server"],
+        values.get("username") or "",
+        values["form_id"],
+    )
+    return form_template_dictionary(xml)
+
+
+def _base_reader(
+    project_id: str, source: str, values: Mapping
+) -> Callable[[], DataDictionary] | None:
+    """Return how to read a dataset's template base before its data loads:
+    from its local file, or its SurveyCTO form. ``None`` when ``values``
+    don't say where the data is.
+    """
+    if source == SURVEYCTO_SOURCE:
+        if not (values.get("server") and values.get("form_id")):
+            return None
+        return lambda: _form_base(project_id, values)
+    filename = values.get("filename")
+    if not filename:
+        return None
+    return lambda: _file_base(filename, values.get("sheet_name"))
+
+
+def new_dataset_context(
+    project_id: str, source: str, values: Mapping
+) -> DictionaryContext:
+    """Return the context of a dataset being added from its answers so far:
+    no data yet, but its file or form fills the template.
+    """
+    filename = values.get("filename") if source != SURVEYCTO_SOURCE else None
     return DictionaryContext(
-        source=source, name=name or "dataset", mode=modes_for(source)[0]
+        source=source,
+        name=values.get("alias") or "dataset",
+        mode=modes_for(source, filename)[0],
+        filename=filename,
+        read_base=_base_reader(project_id, source, values),
     )
 
 
@@ -112,8 +181,9 @@ def dataset_context(project_id: str, alias: str) -> DictionaryContext:
     """Return a registered dataset's context, read from the project."""
     entry = dataset_entry(project_id, alias) or {}
     source = entry.get("source") or SURVEYCTO_SOURCE
+    filename = entry.get("filename") if source != SURVEYCTO_SOURCE else None
     mode = stored_mode(project_id, alias)
-    context = DictionaryContext(source=source, name=alias, mode=mode)
+    context = DictionaryContext(source=source, name=alias, mode=mode, filename=filename)
     try:
         data = duckdb_get_table(project_id, alias, "raw")
     except duckdb.Error:
@@ -121,9 +191,12 @@ def dataset_context(project_id: str, alias: str) -> DictionaryContext:
         data = pl.DataFrame()
     context.stored = load_overlay(project_id, alias)
     if not data.columns:
+        context.read_base = _base_reader(project_id, source, entry)
         return context
     context.data, context.columns = data, data.schema
-    if source == SURVEYCTO_SOURCE:
+    if is_stata_file(filename):
+        context.auto = stata_dictionary(data, load_stata_labels(project_id, alias))
+    elif source == SURVEYCTO_SOURCE:
         try:
             context.auto = dataset_dictionary(project_id, alias, data, mode=AUTO)
         except BUILD_ERRORS as e:
@@ -140,8 +213,42 @@ def dataset_context(project_id: str, alias: str) -> DictionaryContext:
 
 
 def _form_unknown(context: DictionaryContext) -> bool:
-    """Whether the dataset's form lists aren't known: SurveyCTO, not loaded."""
-    return context.source == SURVEYCTO_SOURCE and context.columns is None
+    """Whether the dataset's own lists aren't known: a SurveyCTO form or .dta
+    file, not loaded.
+    """
+    return has_auto(context.source, context.filename) and context.columns is None
+
+
+def _mode_help(context: DictionaryContext, mode: str) -> str:
+    if is_stata_file(context.filename):
+        return STATA_MODE_HELP.get(mode, MODE_HELP[mode])
+    return MODE_HELP[mode]
+
+
+# Why a file or form couldn't fill the template, which then starts blank.
+_BASE_ERRORS = (
+    OSError,
+    ValueError,
+    KeyError,
+    SurveyCTOAPIError,
+    pl.exceptions.PolarsError,
+)
+
+
+def _template_base(context: DictionaryContext) -> DataDictionary | None:
+    """Return what the pre-filled template is filled from, reading the file
+    or form once before the data loads.
+    """
+    if context.base is None and context.read_base is not None:
+        reader, context.read_base = context.read_base, None
+        try:
+            with st.spinner("Reading the dataset's columns and labels..."):
+                context.base = reader()
+        except _BASE_ERRORS as e:
+            # UI boundary: say why, and still offer a blank template.
+            logger.exception("Could not fill the template of %s", context.name)
+            context.base_problem = str(e) or type(e).__name__
+    return context.base
 
 
 def _stored_report(context: DictionaryContext) -> CheckReport | None:
@@ -222,13 +329,26 @@ def render_preview(dictionary: DataDictionary | None, empty: str) -> None:
             st.dataframe(choices, hide_index=True, width="stretch")
 
 
+def _template_help(context: DictionaryContext, base: DataDictionary | None) -> str:
+    if base is None:
+        return "A blank template: DataSure couldn't read the dataset's columns."
+    if context.columns is not None:
+        return "The dataset's current dictionary as a template to edit and upload."
+    if context.source == SURVEYCTO_SOURCE:
+        return (
+            "The form's questions, labels and choices as a template to edit and "
+            "upload. A row for a question applies to all its columns."
+        )
+    return "The file's columns and any labels as a template to edit and upload."
+
+
 def _preview_note(context: DictionaryContext, mode: str) -> str:
     if mode == NONE:
         return MODE_HELP[NONE]
     if mode == TEMPLATE:
         return "Upload a template to see the dictionary."
     if context.columns is None:
-        return "The form's dictionary appears once the dataset is loaded."
+        return "The dictionary appears once the dataset is loaded."
     return (
         "This dataset has no stored SurveyCTO form definition: refresh it to build one."
     )
@@ -243,7 +363,7 @@ def render_controls(
     reruns; ``key`` makes widget keys. Saving is blocked while the template
     has errors, and in a template mode without a template.
     """
-    modes = modes_for(context.source)
+    modes = modes_for(context.source, context.filename)
     mode = st.segmented_control(
         "Dictionary",
         options=modes,
@@ -253,13 +373,13 @@ def render_controls(
         key=key("dict_mode"),
     )
     state["mode"] = mode
-    st.caption(MODE_HELP[mode])
+    st.caption(_mode_help(context, mode))
     if context.problem:
         st.warning(
             f"DataSure couldn't build the form's dictionary: {context.problem}",
             icon=":material/warning:",
         )
-    base = context.base
+    base = _template_base(context)
     st.download_button(
         "Download pre-filled template",
         data=lambda: template_workbook(base),
@@ -267,10 +387,13 @@ def render_controls(
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         icon=":material/download:",
         key=key("dict_download"),
-        help="The dataset's current dictionary as a template to edit and upload."
-        if base
-        else "A blank template: the dataset isn't loaded yet.",
+        help=_template_help(context, base),
     )
+    if context.base_problem:
+        st.caption(
+            ":material/warning: The template starts blank: DataSure couldn't "
+            f"read the dataset's columns ({context.base_problem})."
+        )
     template = None
     if mode in TEMPLATE_MODES:
         # Streamlit drops an uploader's state when a run doesn't draw it, so

@@ -12,8 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Data dictionaries on the Import page** (#462,
   `processing/data_dictionary.py`, `utils/dictionary_ui.py`): each dataset
   has a dictionary mode, stored in the import log's `dictionary` column:
-  Auto (SurveyCTO default, #398's `build_form_dictionary`), Auto + template,
-  Template (uploads) or None (upload default). Templates are Excel workbooks
+  Auto (SurveyCTO and local `.dta` default: #398's `build_form_dictionary`,
+  or for a `.dta` file `stata_dictionary`, its labels and inferred types),
+  Auto + template, Template (other uploads) or None (their default). Templates are Excel workbooks
   (Variables: `variable`, `label`, `type`, `choices`, `relevance`, `pii`;
   Choices: `list_name`, `value`, `label`); their rows are kept by alias in
   the new `dictionary_overlays` table in `logs.duckdb` and deleted with the
@@ -24,8 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   binaries) and warning (variables not in the data or form, unknown types,
   unreadable relevance, checked against the form's question names and
   repeats) with its sheet and row. Auto + template merges per cell, a
-  question-wide value set on one column applies to all its columns, a
-  template list replaces the auto list of the same name, and the overlay is
+  question-wide value set on one column applies to all its columns, a row
+  naming a question (`tools`, `plot_size`) applies to each of its columns
+  without a row of its own, a template list replaces the auto list of the same name, and the overlay is
   reapplied by name after a new form version. Template `relevance` feeds the
   skip-aware stats, Template mode counts the project's missing codes apart
   from answers, and template `pii` overrides the rule-based flag
@@ -39,7 +41,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with template values marked and **Download dictionary (.xlsx)**, built
   only while the tab is open. Local `.dta` imports keep their variable and
   value labels (`stata_labels` in `logs.duckdb`, from
-  `polars_readstat.ScanReadstat`) for the pre-filled template. The
+  `polars_readstat.ScanReadstat`) for their Auto dictionary. Before a
+  dataset's data loads, the pre-filled template is filled once from its
+  source: a local file's first 10,000 rows (`read_data_sample`) and `.dta`
+  labels, or a SurveyCTO form's compiled XML (`download_saved_form_xml`,
+  `form_template_dictionary`, one row per question); a source it can't
+  read gives a blank template with a note why. The
   replication package writes the dictionary workbook for every alias with a
   dictionary, uploads included (`dictionary_workbook`); `codebook.csv` is
   unchanged for the others. `FormDictionary` now keeps its cast `table` and

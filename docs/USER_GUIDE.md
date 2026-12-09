@@ -302,10 +302,10 @@ Each dataset has one of these modes:
 
 | Mode | For | What the dictionary is |
 | --- | --- | --- |
-| **Auto** (default) | SurveyCTO forms | Built from the form by DataSure |
-| **Auto + template** | SurveyCTO forms | Auto, with your template on top |
-| **None** (default) | Local files | No dictionary |
-| **Template** | Local files | Your template |
+| **Auto** (default) | SurveyCTO forms and Stata (.dta) files | Built by DataSure from the form, or from the file's variable and value labels |
+| **Auto + template** | SurveyCTO forms and Stata (.dta) files | Auto, with your template on top |
+| **None** (default) | Other local files | No dictionary |
+| **Template** | Other local files | Your template |
 
 **The Dictionary dialog** (from the row's **⋮** menu or **Add one**) has:
 
@@ -314,7 +314,12 @@ Each dataset has one of these modes:
   dataset's current dictionary. For a local file without a dictionary, it
   lists the columns and the type DataSure infers for each; for a Stata
   (.dta) file it also holds the file's variable and value labels. Edit it
-  and upload it back
+  and upload it back. When you add a dataset, before its data is loaded,
+  the template is filled from the file, or for a SurveyCTO form from the
+  form's questions, labels and choices. It lists each form question once,
+  such as `tools` or `plot_size`, and that row applies to all the question's
+  columns. If DataSure can't read the file or form, the template starts
+  blank and the dialog says why
 - **Template**: the upload, for Auto + template and Template
 - the check report: every problem in the template at once, each with its
   sheet and row
@@ -345,6 +350,8 @@ cell by cell:
 - A blank cell keeps DataSure's value, and a filled cell replaces it
 - A variable the template leaves out keeps DataSure's row
 - A list in the Choices sheet replaces DataSure's list of the same name
+- A row for a question, such as `tools` or `plot_size`, applies to each of
+  its columns that has no row of its own
 - A `type`, `choices` or `relevance` you change on one column of a question
   applies to all its columns, such as every repeat instance (`plot_size_1`,
   `plot_size_2`) or every option of a select_multiple (`tools_1`, `tools_2`)
