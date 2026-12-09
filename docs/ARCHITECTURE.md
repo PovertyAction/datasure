@@ -678,7 +678,8 @@ The start page asks PyPI whether a newer DataSure is available
 `views/start_view.py`). This makes an outbound request from the server: a
 `GET https://pypi.org/pypi/datasure/json`. The page waits at most 2 seconds
 in total: the request runs on a worker thread, because `requests`' own timeout
-bounds each socket wait but not DNS lookup or a slow response. The result is
+bounds each socket wait but not DNS lookup or a slow response. The thread is
+a daemon, so an abandoned request never holds up shutdown. The result is
 cached in the server process for 6 hours, failures included, so start page
 loads in that window make no request. Failures are logged at debug level and
 show nothing.

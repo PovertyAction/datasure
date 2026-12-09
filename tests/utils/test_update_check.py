@@ -185,6 +185,8 @@ class TestCheckForUpdate:
             {"releases": {"1.3.0": "not-a-list"}},
             {"releases": {"1.3.0": None}},
             {"releases": {"1.3.0": 7}},
+            {"releases": {"1.3.0": [{"requires_python": 7}]}},
+            {"releases": {"1.3.0": [{"requires_python": [">=3.11"]}]}},
         ],
     )
     def test_malformed_response_gives_nothing(self, pypi, payload):
@@ -227,6 +229,19 @@ class TestCheckForUpdate:
             assert time.monotonic() - started < 1
         finally:
             release.set()
+
+    def test_fetch_runs_on_a_daemon_thread(self, pypi):
+        # A non-daemon worker is joined at interpreter exit, so a stuck
+        # fetch would hold up shutdown after the page stopped waiting.
+        daemon = []
+
+        def record(*_args, **_kwargs):
+            daemon.append(threading.current_thread().daemon)
+            raise requests.ConnectionError("offline")
+
+        pypi.side_effect = record
+        check_for_update()
+        assert daemon == [True]
 
     def test_failed_check_is_not_retried_within_six_hours(self, pypi):
         pypi.side_effect = requests.ConnectionError("offline")

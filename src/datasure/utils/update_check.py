@@ -11,8 +11,6 @@ import os
 import platform
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
-from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, distribution
 
@@ -60,6 +58,8 @@ def _installable(files: list, python_version: str) -> bool:
         requires = file.get("requires_python")
         if not requires:
             return True
+        if not isinstance(requires, str):
+            continue
         try:
             if SpecifierSet(requires).contains(python_version, prereleases=True):
                 return True
@@ -97,11 +97,6 @@ def select_update(installed: str, releases: dict, python_version: str) -> str | 
     # PyPI's own spelling, which matches the release's git tag.
     return max(candidates)[1] if candidates else None
 
-
-# Runs the fetch so the page can stop waiting after REQUEST_TIMEOUT_SECONDS
-# overall: requests' timeout bounds each socket wait, not DNS lookup or a
-# slow trickle. An abandoned fetch finishes (or times out) in the background.
-_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="update-check")
 
 # PyPI's ``releases`` mapping (or None after a failed fetch) and the
 # time.monotonic() it was fetched at. Shared by every session in the server
@@ -158,13 +153,25 @@ def _fetch_releases() -> dict | None:
 
 
 def _fetch_releases_within_timeout() -> dict | None:
-    """Run `_fetch_releases`, giving up after REQUEST_TIMEOUT_SECONDS in total."""
-    future = _executor.submit(_fetch_releases)
-    try:
-        return future.result(timeout=REQUEST_TIMEOUT_SECONDS)
-    except FutureTimeoutError:
+    """Run `_fetch_releases`, giving up after REQUEST_TIMEOUT_SECONDS in total.
+
+    requests' timeout bounds each socket wait, not DNS lookup or a slow
+    trickle, so the fetch runs on its own thread and the page stops waiting
+    after the timeout. The thread is a daemon: an abandoned fetch finishes
+    (or times out) in the background and never holds up process exit.
+    """
+    result: dict = {}
+
+    def run() -> None:
+        result["releases"] = _fetch_releases()
+
+    worker = threading.Thread(target=run, name="update-check", daemon=True)
+    worker.start()
+    worker.join(REQUEST_TIMEOUT_SECONDS)
+    if worker.is_alive():
         logger.debug("Update check failed: no answer within the timeout")
         return None
+    return result.get("releases")
 
 
 def _cached_releases() -> dict | None:
