@@ -10,6 +10,9 @@
 # CONTRIBUTING.md#issue-types-and-labels.
 # All ecosystems use a 7-day cooldown so a compromised upstream release is
 # likely caught before Dependabot proposes it here (zizmor: dependabot-cooldown).
+# Minor and patch version updates are grouped into one weekly PR per
+# ecosystem, so they don't pile up as one PR per package. Major updates and
+# security updates still open their own PRs.
 version: 2
 updates:
   - package-ecosystem: "pip"
@@ -22,6 +25,11 @@ updates:
       - "dependencies"
     cooldown:
       default-days: 7
+    groups:
+      python-minor-patch:
+        update-types:
+          - "minor"
+          - "patch"
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
@@ -33,6 +41,11 @@ updates:
       - "area/ci-cd"
     cooldown:
       default-days: 7
+    groups:
+      actions-minor-patch:
+        update-types:
+          - "minor"
+          - "patch"
   - package-ecosystem: "devcontainers"
     directory: "/"
     schedule:
