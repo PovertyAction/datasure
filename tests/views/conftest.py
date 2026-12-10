@@ -67,6 +67,15 @@ _st_mock.popover = Mock()
 _st_mock.dataframe = Mock()
 _st_mock.number_input = Mock(return_value=None)
 _st_mock.tabs = Mock(return_value=[Mock()])
+# Tests replace these with monkeypatch.setattr. pytest 9.2 only replaces an
+# attribute that already exists, and a MagicMock creates its attributes on
+# first access, so set them here.
+_st_mock.switch_page = Mock()
+_st_mock.file_uploader = Mock(return_value=None)
+_st_mock.checkbox = Mock(return_value=False)
+_st_mock.dialog = Mock()
+_st_mock.download_button = Mock(return_value=False)
+_st_mock.rerun = Mock()
 
 # Inject mock into sys.modules at module level for collection-time availability.
 # This is needed so that view modules (e.g. prep_view.py) can be imported
