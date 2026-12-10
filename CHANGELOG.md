@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Dependencies**: `python-dateutil>=3` is declared in `pyproject.toml`.
+  `checks/summary.py` imports `relativedelta` from it, but it was only
+  installed through pandas
+
 - **Data dictionaries on the Import page** (#462,
   `processing/data_dictionary.py`, `utils/dictionary_ui.py`): each dataset
   has a dictionary mode, stored in the import log's `dictionary` column:
@@ -550,6 +554,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Dependencies**: `uv lock --upgrade` moves streamlit 1.66.1 → 1.68.0,
+  polars 2.0.0 → 2.2.0, plotly 7.1.0 → 7.2.0, duckdb 2.0.0 → 2.0.1,
+  pyarrow 26.0.0 → 26.0.1, pydantic 2.14.1 → 2.14.4 and polars-readstat
+  0.25.0 → 0.27.1, plus newer dev tools (ruff 0.17.7, pytest 9.2.0,
+  sqlfluff 4.6.0, jupyterlab 4.6.7). Transitive major updates:
+  python-dateutil 4, watchdog 7, cryptography 51, soupsieve 4.1,
+  importlib-metadata 10, diff-cover 12. Together with the CI bumps below,
+  this supersedes Dependabot #415, #447, #500 and #501. Held back:
+  `pandas<3.0` (unchanged), now with a comment: pandas 3 is not yet checked
+  against DataSure — #508
+- **Tests**: `tests/views/conftest.py` defines the `st` functions that view
+  tests replace with `monkeypatch.setattr` (`switch_page`, `file_uploader`,
+  `checkbox`, `dialog`, `download_button`, `rerun`). pytest 9.2 only replaces
+  attributes that already exist, and the `MagicMock` creates them on first
+  access, so 12 view tests failed — #507
+- **CI**: Bumped `actions/setup-python` to 7.1.0, `astral-sh/setup-uv` to
+  10.4.2, `SonarSource/sonarqube-scan-action` to 8.5.1,
+  `actions/upload-artifact` to 7.0.2 and `actions/download-artifact` to
+  8.0.2. `just` is pinned to 1.59.0 in `coverage.yml` (zizmor
+  `unpinned-tools`)
+- **Pre-commit**: ruff-pre-commit 0.17.7 (matches the lock),
+  validate-pyproject 0.27, markdownlint-cli 0.50.1 and zizmor 1.33.1
+- **Dependabot**: minor and patch updates are grouped into one weekly PR per
+  ecosystem (`groups` in `.github/dependabot.yml`); major and security
+  updates still open their own PRs
 - **GPS distances are vectorized** (#485, `checks/gpschecks/compute.py`):
   `detect_outliers_with_clusters` and `_calculate_comparison_distances` use
   the new `haversine_meters` Polars expression instead of geopy's per-row
