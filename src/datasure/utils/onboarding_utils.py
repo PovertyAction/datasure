@@ -453,8 +453,8 @@ class OnboardingSteps:
         - **Exploration:** Descriptive Stats
 
         **Before you correct or accept anything:** open **:material/person: Reviewer:**
-        in the sidebar, below the page list and just above **Demo Help**, and type
-        your name under **Reviewer name**.
+        in the sidebar, just above **Demo Help**, and type your name under
+        **Reviewer name**.
         DataSure records it as the user on every correction and acceptance, for
         example in the Correction Log. Left blank, your computer login is used.
         The name is saved for the whole app, so it stays set after the demo.
@@ -477,13 +477,14 @@ class OnboardingSteps:
         A replication package shares the data; a configuration file shares the
         setup, so a colleague can start the same project. Export it before you build
         the package: ticking the PII confirmation at the end completes the demo.
-        1. Open **Start Here** in the sidebar. On the **{DEMO_PROJECT_NAME}** row,
-           click **Export**.
+        1. Open **Start Here** in the navigation menu. On the
+           **{DEMO_PROJECT_NAME}** row, click **Export**.
         2. Keep **Include record-level decisions (corrections and backcheck
            attribution)** ticked to include your corrections, or untick it to share
            only the setup.
         3. Click **Download configuration** to save the `.json` file.
-        4. Click **Export Replication Package** in the sidebar to come back here.
+        4. Click **Export Replication Package** in the navigation menu to come back
+           here.
 
         For your own projects, the **More** menu on each Start Here row also has
         **Update from configuration**, which applies a configuration file to an
@@ -556,7 +557,7 @@ class OnboardingSteps:
            **Outliers & Constraints** in the quality reports: the value is no longer
            flagged, and the Check health row on Summary counts it as resolved.
 
-        **Next:** Use the navigation button below or click **Replication Package** in the sidebar to proceed to the final step — exporting a Stata replication package of your corrected dataset.
+        **Next:** Use the navigation button below or click **Replication Package** in the navigation menu to proceed to the final step — exporting a Stata replication package of your corrected dataset.
         """,
     }
 
