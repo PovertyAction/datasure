@@ -445,14 +445,34 @@ class TestProjectFromUrl:
             )
         return ss, cs_cls, json.loads(registry.read_text())
 
-    def test_failed_sync_leaves_no_project_open(self, tmp_path):
+    def test_failed_sync_shows_error_and_leaves_no_project_open(self, tmp_path):
         ss = MockSessionState({})
-        with pytest.raises(OSError):
-            self._import(
-                tmp_path, "abc12345", session_state=ss, sync_error=OSError("boom")
+        registry = tmp_path / "projects.json"
+        registry.write_text(
+            json.dumps({"abc12345": {"name": "P", "last_used": "2025-01-01 00:00:00"}})
+        )
+        with patch("datasure.utils.cache_utils.get_cache_path", return_value=registry):
+            st_mock, ss, _, _ = _import_app(
+                session_state=ss,
+                query_params={"project": "abc12345"},
+                sync_error=OSError("boom"),
             )
         assert ss.st_project_id == ""
         assert ss.st_url_project_applied is True
+        st_mock.error.assert_called_once()
+        st_mock.navigation.assert_called()
+        assert (
+            json.loads(registry.read_text())["abc12345"]["last_used"]
+            == "2025-01-01 00:00:00"
+        )
+
+    def test_unreadable_registry_shows_error_and_loads_page(self, tmp_path):
+        with patch(
+            "datasure.utils.project_registry.read_registry",
+            side_effect=OSError("locked"),
+        ):
+            ss, *_ = self._import(tmp_path, "abc12345")
+        assert ss.st_project_id == ""
 
     def test_registered_project_is_opened_and_stamped(self, tmp_path):
         ss, cs_cls, registry = self._import(tmp_path, "abc12345")

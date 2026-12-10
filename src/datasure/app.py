@@ -22,6 +22,7 @@ def _image_data_uri(path: str) -> str:
 # Root logging config belongs to the application entry point, not to
 # library modules. No-op if the root logger is already configured.
 logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
 # Get the directory where this module is located
 _package_dir = Path(__file__).parent
@@ -56,12 +57,25 @@ if "st_url_project_applied" not in st.session_state:
     st.session_state.st_url_project_applied = True
     _url_project = st.query_params.get("project", "")
     _projects_file = get_cache_path("projects.json")
-    if _url_project and _url_project in read_registry(_projects_file):
-        # Sync before activating: if it raises, the session falls back to
-        # Start Here instead of holding a project whose views never synced.
-        ConfigurationService(_url_project).sync_output_view_files()
-        st.session_state.st_project_id = _url_project
-        stamp_last_used(_projects_file, _url_project)
+    # UI boundary: a link that can't be opened (an unreadable registry, or a
+    # view sync that fails on a read-only or damaged folder) must not stop
+    # the page from loading. Log it, say so, and continue to Start Here with
+    # no project. The link is not retried this session: the user opens the
+    # project from Start Here instead.
+    try:
+        if _url_project and _url_project in read_registry(_projects_file):
+            # Sync before activating, so a failure leaves no project open
+            # whose views never synced.
+            ConfigurationService(_url_project).sync_output_view_files()
+            st.session_state.st_project_id = _url_project
+            stamp_last_used(_projects_file, _url_project)
+    except Exception:
+        logger.exception("Could not open project %r from the URL", _url_project)
+        st.error(
+            "DataSure couldn't open the project in this link. "
+            "Open it from **Start Here** instead.",
+            icon=":material/error:",
+        )
 
 # start page
 start_page = st.Page(

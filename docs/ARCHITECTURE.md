@@ -778,7 +778,9 @@ that embeds DataSure can link straight to a project: every page load starts
 a new session, which otherwise opens the home page with no project and
 answers a page URL with "Page not found". A registered ID is opened and
 its `last_used` stamped, as if opened from the home page, and an unknown ID
-is ignored. The parameter is applied once per session
+is ignored. If the project can't be opened (the registry can't be read or
+its output views fail to sync), the error is logged and shown, and the page
+loads with no project. The parameter is applied once per session
 (`st_url_project_applied`), so choosing another project in the app is not
 undone by a URL that still names the first. It combines with a page path and
 the parameters above, for example `/prep_view?project=abc12345&dataset=main`.
