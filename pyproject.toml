@@ -25,6 +25,8 @@ classifiers = [
 requires-python = ">=3.11"
 dependencies = [
     "streamlit>=1.65.0,<2",
+    # Capped below 3.0 until pandas 3's copy-on-write and default string
+    # dtype are checked against DataSure (see issue #508).
     "pandas>=2.2.2,<3.0",
     "plotly>=6.2.0",
     "numpy>=2.2.3",
@@ -47,6 +49,8 @@ dependencies = [
     "pydantic>=2.11.7",
     "keyring>=25.6.0",
     "polars-readstat>=0.5.1",
+    # Imported directly for relativedelta (checks/summary.py)
+    "python-dateutil>=3",
 ]
 
 [project.urls]
