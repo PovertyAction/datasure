@@ -195,7 +195,7 @@ The web interface will open in your default browser (typically at `http://localh
 
 ### 6. Monitor Data Quality
 
-- **DQA Reports**: Access your configured check pages in the sidebar
+- **DQA Reports**: Access your configured check pages in the menu
 - **Check Tabs**: Each report includes tabs for Summary, Missing Data, Duplicates, GPS, Outliers, Enumerator Performance, Progress, Descriptive Statistics, and Back-checks
 - **Column Selector**: Use the inline selector to choose which columns to include in each analysis
 
