@@ -8,9 +8,11 @@ import importlib
 import json
 import sys
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
+
+from datasure.utils import cache_utils
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -473,6 +475,34 @@ class TestProjectFromUrl:
         ):
             ss, *_ = self._import(tmp_path, "abc12345")
         assert ss.st_project_id == ""
+
+    @staticmethod
+    def _registry_path_patch(registry_error: Exception | None = None):
+        """Patch get_cache_path for projects.json; other paths resolve as usual."""
+        real_get_cache_path = cache_utils.get_cache_path
+
+        def _get_cache_path(*parts):
+            if parts == ("projects.json",) and registry_error is not None:
+                raise registry_error
+            return real_get_cache_path(*parts)
+
+        return patch(
+            "datasure.utils.cache_utils.get_cache_path", side_effect=_get_cache_path
+        )
+
+    def test_unavailable_cache_dir_shows_error_and_loads_page(self):
+        with self._registry_path_patch(OSError("read-only")):
+            st_mock, ss, _, _ = _import_app(query_params={"project": "abc12345"})
+        assert ss.st_project_id == ""
+        st_mock.error.assert_called_once()
+        st_mock.navigation.assert_called()
+
+    def test_no_link_does_not_resolve_the_registry(self):
+        with self._registry_path_patch() as get_path:
+            st_mock, ss, _, _ = _import_app()
+        assert call("projects.json") not in get_path.call_args_list
+        assert ss.st_url_project_applied is True
+        st_mock.error.assert_not_called()
 
     def test_registered_project_is_opened_and_stamped(self, tmp_path):
         ss, cs_cls, registry = self._import(tmp_path, "abc12345")

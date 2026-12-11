@@ -56,19 +56,21 @@ init_app_session_state()
 if "st_url_project_applied" not in st.session_state:
     st.session_state.st_url_project_applied = True
     _url_project = st.query_params.get("project", "")
-    _projects_file = get_cache_path("projects.json")
-    # UI boundary: a link that can't be opened (an unreadable registry, or a
-    # view sync that fails on a read-only or damaged folder) must not stop
-    # the page from loading. Log it, say so, and continue to Start Here with
-    # no project. The link is not retried this session: the user opens the
-    # project from Start Here instead.
+    # UI boundary: a link that can't be opened (a cache folder that can't be
+    # created, an unreadable registry, or a view sync that fails on a
+    # read-only or damaged folder) must not stop the page from loading. Log
+    # it, say so, and continue to Start Here with no project. The link is not
+    # retried this session: the user opens the project from Start Here
+    # instead. Sessions without a link skip this block entirely.
     try:
-        if _url_project and _url_project in read_registry(_projects_file):
-            # Sync before activating, so a failure leaves no project open
-            # whose views never synced.
-            ConfigurationService(_url_project).sync_output_view_files()
-            st.session_state.st_project_id = _url_project
-            stamp_last_used(_projects_file, _url_project)
+        if _url_project:
+            _projects_file = get_cache_path("projects.json")
+            if _url_project in read_registry(_projects_file):
+                # Sync before activating, so a failure leaves no project open
+                # whose views never synced.
+                ConfigurationService(_url_project).sync_output_view_files()
+                st.session_state.st_project_id = _url_project
+                stamp_last_used(_projects_file, _url_project)
     except Exception:
         logger.exception("Could not open project %r from the URL", _url_project)
         st.error(
