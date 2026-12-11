@@ -241,6 +241,16 @@ class TestExitDemo:
         assert session_state["reviewer_name_input"] == "Ama"
         assert session_state["st_queued_notices"] == {"start_demo": []}
 
+    def test_exit_keeps_url_project_applied(self, session_state):
+        """A ``?project=demoproject`` link must not reopen the demo after Exit."""
+        session_state.update(
+            {"st_project_id": DEMO_PROJECT_ID, "st_url_project_applied": True}
+        )
+
+        exit_demo()
+
+        assert session_state["st_url_project_applied"] is True
+
     def test_project_opened_after_exit_sees_no_demo_state(
         self, demo_cache, session_state
     ):
