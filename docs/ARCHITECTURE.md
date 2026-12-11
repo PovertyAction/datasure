@@ -59,8 +59,10 @@ src/datasure/
 │   ├── column_names.py     # Stata name rules and mapping for replication (no Streamlit)
 │   ├── rename_plan.py      # Rename specs -> old/new pairs, collisions (no Streamlit)
 │   ├── row_index.py        # Row-index parsing shared by prep and replication (no Streamlit)
-│   └── form_dictionary.py  # SurveyCTO data dictionary: labels, relevance, PII
+│   ├── form_dictionary.py  # SurveyCTO data dictionary: labels, relevance, PII
 │                           # rules and skip-logic stats (no Streamlit)
+│   └── data_dictionary.py  # A dataset's dictionary: modes, template checks,
+│                           # overlays, workbooks (no Streamlit)
 ├── replication/            # Stata/Python replication package export
 ├── surveycto/              # SurveyCTO form contract (xml_contract, xpath) and typed
 │                           # cast, dictionary, skip-logic stats, workbook writer and
@@ -73,11 +75,18 @@ src/datasure/
 │                           # credentials, SurveyCTO API, UI helpers, ...)
 │   ├── column_references.py #  Where check settings/corrections use columns (no Streamlit)
 │   ├── correction_form.py  #   Shared correction form used across pages
+│   ├── dataset_list.py     #   Import page dataset list view model (no Streamlit)
+│   ├── dictionary_ui.py    #   Import page Dictionary controls, dialog and
+│                           #   preview tab
+│   ├── import_log.py       #   Import log and load records: add, edit, switches,
+│                           #   remove, last load (no Streamlit)
+│   ├── import_ui.py        #   Import page Connections, dataset rows, and the
+│                           #   add/edit/remove dialogs
 │   ├── navigation.py       #   Navigation resolver and status types (no Streamlit)
 │   └── nav_ui.py           #   Shared navigation controls and render wrapper
 └── views/                  # Streamlit pages (top-level page scripts)
     ├── start_view.py       # Project selection/creation
-    ├── import_view.py      # Credentials + data import
+    ├── import_view.py      # Dataset list, Load data and preview
     ├── prep_view.py        # Data preparation
     ├── config_view.py      # Check configuration
     ├── correction_view.py  # Data corrections
@@ -98,7 +107,17 @@ The `archived/` directory holds legacy code and is gitignored.
    holds the field metadata Polars drops; `processing/form_dictionary.py` casts
    raw back to it to build the data dictionary. An ID whose form XML cannot be
    downloaded or parsed, and that is on the server's dataset list, imports as
-   a server dataset CSV instead; any other error fails the import
+   a server dataset CSV instead; any other error fails the import.
+   The page lists one row per dataset in `import_log` (`logs.duckdb`), built by
+   `utils/dataset_list.build_dataset_list`. Adding a dataset (the
+   Source → Connection → Dictionary → Review dialog in `utils/import_ui.py`;
+   editing skips Dictionary) only writes its row through
+   `utils/import_log.py`; **Load data** imports the rows marked
+   Load, downloading those marked Refresh, and records each refreshed
+   dataset's load time in `dataset_loads`. The preview reads a dataset
+   through `import_ui.preview_table`, cached with `st.cache_resource` on
+   `raw.duckdb`'s modification time and size, so a rerun doesn't read the
+   table again until something writes raw data
 2. **Storage**: per-project DuckDB databases via `utils/duckdb_utils.py`
 3. **Preparation** (`views/prep_view.py` + `processing/prep.py`): Polars
    operations recorded in a prep log for reproducibility
@@ -126,6 +145,77 @@ The `archived/` directory holds legacy code and is gitignored.
    (`CorrectionProcessor.refresh_existing_corrected_data`). An alias with no
    prep table, such as unprepared backcheck data, is corrected from its raw
    table (`CorrectionProcessor.get_uncorrected_data`)
+
+## Data dictionaries
+
+`processing/data_dictionary.py` is the only way the app reads a dataset's
+dictionary (no Streamlit). The import page (`utils/dictionary_ui.py`), the
+preview's Dictionary tab and the replication package all go through it.
+
+- **Mode.** Stored per alias in the import log's `dictionary` column and
+  resolved by `dataset_mode(source, stored, filename)`: SurveyCTO datasets
+  and local `.dta` files (`has_auto`) use `auto` (the default) or
+  `auto_template`, other files `none` (the default) or `template`. A null
+  or invalid value is the dataset's default, so older import logs need no
+  migration. `import_log.save_dictionary_settings`
+  writes the mode and keeps or drops the overlay.
+- **Overlay.** A template's rows live in `dictionary_overlays` in
+  `logs.duckdb`, keyed by alias (`save_overlay`, `load_overlay`,
+  `delete_overlay`), with the sheet and row each came from. Never a file
+  path: the uploaded workbook isn't kept. `remove_dataset` deletes them.
+- **Working it out.** `dataset_dictionary(project_id, alias)` returns a
+  `DataDictionary` (variables with `label`, `type`, `choices`, `relevance`,
+  `pii` and the fields `from_template`; choice lists; the form's build) or
+  `None`. Auto converts `form_dictionary.build_form_dictionary`, which reads
+  the latest stored form version, so an overlay is reapplied by variable
+  name after a new version; for a `.dta` file, Auto is `stata_dictionary`:
+  its columns and inferred types with the labels kept at import. `apply_overlay` merges per cell: a filled cell
+  replaces the auto value and is marked unless it equals it, a template
+  list replaces the auto list of that name, variables not in the form are
+  dropped. A `type`, `choices` or `relevance` that differs from the auto
+  value on one column of a form question applies to all its columns (repeat
+  instances, select_multiple binaries), since the stats count the question.
+  A row naming a question whose columns have other names (`tools` for
+  `tools_1`, `plot_size` for `plot_size_1`) applies to each column without
+  a row of its own, so a template filled before the data loads still fits.
+  Template mode is the template itself, with the project's missing codes as
+  `sentinels`. `issues` holds the stored template's warnings (such as
+  variables gone after a new form version).
+- **Checks.** `check_template(bytes, columns, auto)` returns a
+  `CheckReport` of `Issue`s (level, sheet, row, message), errors first.
+  Errors block saving; warnings don't. Without `columns` and `auto` (the add
+  dialog, before a load) only the template itself is checked;
+  `form_unknown` (a SurveyCTO dataset not loaded yet, for an upload or a
+  stored template) stops form lists counting as undefined. With a form,
+  relevance is checked against question names and repeat scope, as
+  `surveycto.stats` reads it; without one, against column names.
+- **Workbooks.** `template_workbook` writes the Variables, Choices and
+  Instructions template; `prefilled_template` fills it from the current
+  dictionary, or for an upload without one from its columns, inferred types
+  and a `.dta` file's labels. Before a dataset's data loads (the add
+  dialog, or a registered dataset not loaded yet), `dictionary_ui` fills it
+  once from the source: a local file's first 10,000 rows
+  (`connectors/local.read_data_sample`) and `.dta` labels, or a SurveyCTO
+  form's compiled XML (`connectors/scto.download_saved_form_xml`, with the
+  server's saved password) through `form_template_dictionary`, one row per
+  question. A file or form it can't read gives a blank template and a note
+  why. `dictionary_workbook` writes the shared
+  dictionary with `surveycto.codebook.save_codebook`: for Auto + template it
+  applies the marked values to the form's build and recounts
+  `stats_rows` with the template's relevance and lists (a column's
+  relevance applies to its question, so it can't vary within a repeat), and
+  for Template it builds the same structures, counting each column only
+  where its relevance holds on that row and setting missing codes apart from
+  the answers. A template `pii` gives
+  `contains_pii` (yes) or `cleared_by_template` (no); an upload's column
+  with no `pii` is `not_checked`.
+- **Stata labels.** `connectors/local.import_local_file` keeps a `.dta`
+  file's variable and value labels, read with `polars_readstat.ScanReadstat`,
+  in `stata_labels` (`logs.duckdb`, one JSON row per alias); importing
+  another file type clears them.
+- **Not in project bundles.** Dictionary modes and templates don't travel
+  in a configuration bundle yet; a dataset applied from one starts at its
+  source's default.
 
 ## Correction log
 
@@ -523,7 +613,10 @@ Per project (UUID-keyed):
   codes `missing_codes_{project_id}`, the Stata names chosen on the
   Replication page `stata_names_{alias}`, and the SurveyCTO form XML
   `form_definitions`: XML and cast Arrow schema, one row per alias and form
-  version), JSON settings
+  version, `dataset_loads`: each dataset's last load time, shown on the
+  import page, `dictionary_overlays`: each dataset's dictionary template
+  rows, and `stata_labels`: a `.dta` file's variable and value labels, see
+  [Data dictionaries](#data-dictionaries)), JSON settings
   (including
   each check page's, Prepare Data's and Corrections'
   [view state](#view-state)), and credential metadata
@@ -534,7 +627,8 @@ Per project (UUID-keyed):
   file in one step so a failed write leaves the previous registry intact. A
   corrupt registry reads as empty, and the next write keeps it as
   `projects.json.corrupt`. `last_used` is stamped whenever a project is
-  opened from the home page. It changes when a project is opened, not while
+  opened from the home page or by `?project=` (see [URL state](#url-state)).
+  It changes when a project is opened, not while
   it is in use, so its age says nothing about whether the project is still
   open: DataSure has no "close project" action (the home page keeps the
   project in the session) and Streamlit has no session-end event. A host
@@ -626,6 +720,30 @@ travel.
 on every rerun and guard on `st_project_id`, calling `st.stop()` when no
 project is selected. If cross-page state looks corrupted, check `app.py` first.
 
+`st_import_running` is True while the Import page's **Load data** runs. Any
+click starts a new script run, which would stop the load partway through a
+dataset, so the button only sets the flag (in its `on_click` callback). While
+it is set (and a project is open), `app.py` registers only the Import page,
+with `position="hidden"`: no other page can be opened, and the sidebar logo,
+which Streamlit makes a link to the home page only when the app has several
+pages, is a plain image. As the only page it is also the default, so the
+browser URL shows `/` until the load ends. The sidebar's reviewer widget is
+skipped, and the Import page renders only the load progress. The load clears the flag in a `finally` block, keeps its outcome in
+session state, and calls `st.rerun()` to bring the full page back.
+
+Hiding widgets is not enough on its own: Streamlit keeps the previous run's
+elements on screen, still clickable, until the new run ends. So the full
+Import page is one `st.container()`, and the demo help is one sidebar
+container right after the `app.py` footer. The locked run writes a plain
+element where each block was (the page title; an `st.sidebar.empty()`), and
+an element replaces a block together with all its children. It must not open
+a block there instead: a block that replaces a block of the same type keeps
+the old children, and Streamlit's message queue merges an `st.empty()` with a
+block sent to the same position after it, so `st.empty().container()` doesn't
+reliably clear them either. During a load the footer puts an `st.empty()` in
+place of the reviewer widget, which replaces it and keeps the footer the same
+length, so the demo help stays in its slot.
+
 The demo project (`demoproject`) is started, restarted and exited through
 `utils/demo_lifecycle.py`. `reset_demo_project()` deletes everything under
 `cache/demoproject/` and reloads the bundled demo data; both Restart actions
@@ -668,6 +786,20 @@ Prepare Data uses `?dataset=<alias>` (navigation key `prep_nav__{project_id}`)
 and Corrections uses `?page=<page_name_id>` (navigation key
 `corrections_nav__{project_id}`) in the same way. No other page uses query parameters.
 
+`app.py` reads one more parameter, `?project=<project_id>`, so that a host
+that embeds DataSure can link straight to a project: every page load starts
+a new session, which otherwise opens the home page with no project and
+answers a page URL with "Page not found". A registered ID is opened and
+its `last_used` stamped, as if opened from the home page, and an unknown ID
+is ignored. If the project can't be opened (the registry can't be read or
+its output views fail to sync), the error is logged and shown, and the page
+loads with no project. The parameter is applied once per session
+(`st_url_project_applied`), so choosing another project in the app is not
+undone by a URL that still names the first. It combines with a page path and
+the parameters above, for example `/prep_view?project=abc12345&dataset=main`.
+Streamlit's own `?embed=true` hides the toolbar but not the sidebar or the
+navigation menu.
+
 ## Credentials
 
 SurveyCTO passwords are stored in the OS keyring
@@ -679,7 +811,7 @@ are never written to disk, logs, or session state.
 
 `keyring_backend_problem()` flags a backend that can't hold credentials safely:
 keyring's "fail" backend (a headless Linux machine with no Secret Service) and
-plaintext file backends. Keyring errors and **Keyring Diagnostics** append its
+plaintext file backends. Keyring errors and **Keyring diagnostics** append its
 explanation, which points to the README's "Running on a server" section for
 selecting an encrypted backend with `PYTHON_KEYRING_BACKEND`.
 
