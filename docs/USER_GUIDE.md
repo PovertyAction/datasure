@@ -787,7 +787,7 @@ DataSure automatically creates a comprehensive quality analysis page with:
 
 **What You'll Do**:
 
-- Open a check page from **DQA Reports** in the sidebar (one page per check
+- Open a check page from **DQA Reports** in the menu (one page per check
   configuration)
 - Move between the quality checks on that page
 - Review metrics and visualizations

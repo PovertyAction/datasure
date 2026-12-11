@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Page menu on top for hosts**: with the `DATASURE_NAV_POSITION`
+  environment variable set to `top` (`app.NAV_POSITION_ENV_VAR`), `app.py`
+  passes `position="top"` to `st.navigation`, so a host that shows DataSure
+  beside its own side menu doesn't get two. The same pages are registered;
+  the last group is labelled "Corrections and export" in the top bar, where
+  the sidebar's `---` divider would be a nameless drop-down. The sidebar
+  keeps the reviewer setting, demo help and links. Any other value, or none,
+  leaves the menu in the sidebar. The Descriptive Stats hint now says "in the
+  menu" instead of "in the sidebar"
+
 - **Open a project from the URL**: `app.py` reads `?project=<project_id>` at
   the start of a session and opens that project if it is registered, so a
   host that embeds DataSure can link to a project and page (for example

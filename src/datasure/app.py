@@ -1,5 +1,6 @@
 import base64
 import logging
+import os
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
@@ -10,6 +11,9 @@ from datasure.utils.config_utils import ConfigurationService
 from datasure.utils.project_registry import read_registry, stamp_last_used
 from datasure.utils.reviewer import render_reviewer_setting
 from datasure.utils.session_defaults import init_app_session_state
+
+# Set to "top" by a host to move the page menu out of the sidebar.
+NAV_POSITION_ENV_VAR = "DATASURE_NAV_POSITION"
 
 
 @st.cache_data
@@ -48,6 +52,19 @@ st.set_page_config(
 
 # initialize session states
 init_app_session_state()
+
+# Where the page menu goes. A host that shows DataSure inside its own page,
+# beside its own side menu, sets DATASURE_NAV_POSITION=top to move DataSure's
+# menu to a bar across the top. Every page stays reachable either way, and
+# the sidebar keeps the rest of its content.
+_nav_position = (
+    "top"
+    if os.environ.get(NAV_POSITION_ENV_VAR, "").strip().lower() == "top"
+    else "sidebar"
+)
+# The last group is a divider in the sidebar. A top bar shows each group as a
+# drop-down, which needs a name to be usable.
+_last_group = "---" if _nav_position == "sidebar" else "Corrections and export"
 
 # A host that embeds DataSure opens a project by URL (?project=<id>): every
 # page load starts a new session, which would otherwise land on Start Here
@@ -159,7 +176,7 @@ else:
         _pages = {
             "": [start_page, import_data_page, prep_data_page, config_checks_page],
             "DQA Reports": st.session_state.st_output_pages,
-            "---": [corr_page, replication_page],
+            _last_group: [corr_page, replication_page],
         }
     else:
         # --- NAVIGATION MENU WITHOUT CHECK OUTPUTS AND CORRECTION PAGES--- #
@@ -177,7 +194,7 @@ _import_running = bool(
 if _import_running:
     nav_menu = st.navigation([import_data_page], position="hidden")
 else:
-    nav_menu = st.navigation(_pages, position="sidebar")
+    nav_menu = st.navigation(_pages, position=_nav_position)
 
 
 # --- GLOBAL ASSETS --- #
