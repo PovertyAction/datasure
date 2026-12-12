@@ -5,6 +5,7 @@ import pytest
 from datasure.overview.breakdowns import (
     HIDDEN,
     OTHER,
+    OTHER_REMAINING,
     Hidden,
     group_table,
 )
@@ -38,6 +39,15 @@ class TestFolding:
         other = groups[-1]
         assert (other.label, other.count, other.issues) == (OTHER, 15, 4)
         assert _by_label(groups)["g01"].issues == 2
+
+    def test_the_folded_row_is_told_apart_from_a_group_called_other(self):
+        counts = {**_counts(14, size=50), OTHER: 40, "small1": 8, "small2": 7}
+
+        groups = group_table(counts, {}, threshold=5)
+
+        labels = [g.label for g in groups]
+        assert labels.count(OTHER) == 1
+        assert (groups[-1].label, groups[-1].count) == (OTHER_REMAINING, 15)
 
     def test_ties_are_ordered_by_label(self):
         groups = group_table({"b": 10, "a": 10, "c": 20}, {}, threshold=5)

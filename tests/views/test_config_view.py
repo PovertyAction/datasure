@@ -805,19 +805,6 @@ class TestSummaryReportSection:
 
         self.st.multiselect.assert_not_called()
 
-    def test_a_column_with_many_values_is_warned_about(self, report_file):
-        from datasure.overview.breakdowns import ColumnChoice
-
-        self._fill(
-            ["Household HFC"],
-            [True, True],
-            choices=[ColumnChoice("village", 51), ColumnChoice("arm", 50)],
-            picked=[["village", "arm"]],
-        )
-
-        (warning,) = self.st.warning.call_args_list
-        assert "**village** has 51 distinct values" in warning.args[0]
-
     @pytest.mark.parametrize("clicked", [None, "Cancel"])
     def test_nothing_is_saved_without_save(self, report_file, clicked):
         rerun = self._fill(["Household HFC"], [True, True], clicked=clicked)

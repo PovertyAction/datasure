@@ -478,6 +478,12 @@ def _breakdown_caption(breakdown: Breakdown) -> str:
             "each group's rows; a record with a duplicated ID counts once."
         )
     caption += " Missing Values is left out."
+    if breakdown.unplaced:
+        caption += (
+            f" {breakdown.unplaced:,} open issue"
+            f"{'s are' if breakdown.unplaced != 1 else ' is'} on records no "
+            "group shows, so they count only in All submissions."
+        )
     if breakdown.unavailable:
         caption += (
             f" Left out: {', '.join(breakdown.unavailable)}, whose issues "
