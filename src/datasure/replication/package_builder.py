@@ -88,13 +88,18 @@ def _load_dataset(project_id: str, alias: str, db_name: str) -> pl.DataFrame:
 def _load_corrected(project_id: str, alias: str) -> tuple[pl.DataFrame, bool]:
     """Load corrected data, falling back to prep if no corrections exist.
 
+    A corrected table with no rows counts as found, as in the output views:
+    corrections that removed every record must not ship the prepped data.
+    Only a missing table loads with no columns (a DuckDB table always has
+    one), so that alone falls back.
+
     Returns
     -------
     tuple[pl.DataFrame, bool]
         The dataset and a flag indicating whether corrections were applied.
     """
     corrected = _load_dataset(project_id, alias, "corrected")
-    if not corrected.is_empty():
+    if corrected.columns:
         return corrected, True
     return _load_dataset(project_id, alias, "prep"), False
 

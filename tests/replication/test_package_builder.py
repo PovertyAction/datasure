@@ -110,7 +110,24 @@ class TestLoadCorrected:
         assert applied is True
         assert df.height == 1
 
-    def test_falls_back_to_prep_when_corrected_empty(self):
+    def test_keeps_corrected_table_with_no_rows(self):
+        """Corrections that removed every record do not ship the prepped data."""
+        corrected = pl.DataFrame(schema={"key": pl.String, "age": pl.String})
+        prep = pl.DataFrame({"key": ["k1", "k2"], "age": ["25", "30"]})
+
+        def _side_effect(project_id, alias, db_name):
+            return corrected if db_name == "corrected" else prep
+
+        with patch(
+            "datasure.replication.package_builder.duckdb_get_table",
+            side_effect=_side_effect,
+        ):
+            df, applied = _load_corrected("proj", "alias")
+        assert applied is True
+        assert df.height == 0
+        assert df.columns == ["key", "age"]
+
+    def test_falls_back_to_prep_when_corrected_table_missing(self):
         prep = pl.DataFrame({"key": ["k1", "k2"], "age": ["25", "30"]})
 
         def _side_effect(project_id, alias, db_name):
