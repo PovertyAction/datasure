@@ -15,6 +15,7 @@ type is given in ``description`` instead.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import date, datetime
 
 import polars as pl
@@ -134,6 +135,7 @@ def generate_data_dict(
     key_col: str,
     parquet_path: str,
     datasure_version: str,
+    source_names: Mapping[str, str] | None = None,
 ) -> str:
     """Generate a data-dict.yaml for ``df`` from its data dictionary.
 
@@ -159,6 +161,10 @@ def generate_data_dict(
         Path to the Parquet file, relative to the YAML file's location.
     datasure_version : str
         Version of DataSure that generated this file (used in a comment).
+    source_names : Mapping[str, str] | None
+        Imported name of each column a prep step renamed, keyed by its name
+        in ``df``. The dictionary describes imported names, so a renamed
+        column keeps its label, choices and PII flag.
 
     Returns
     -------
@@ -171,9 +177,10 @@ def generate_data_dict(
     )
     lists = dictionary.lists() if dictionary is not None else {}
 
+    source_names = source_names or {}
     columns = []
     for col in df.columns:
-        variable = variables.get(col)
+        variable = variables.get(source_names.get(col, col))
         options = lists.get(variable.choices) if variable and variable.choices else None
         columns.append(
             _describe_column(

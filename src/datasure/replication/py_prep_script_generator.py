@@ -474,7 +474,9 @@ def generate_prepare_data_script_py(
     datasure_version : str
         Version of DataSure.
     on_warning : Callable[[str], None] | None
-        Called with a message for each step that could not be translated.
+        Called with a message for each step that could not be translated, and
+        for each uuid step, which translates but gives values that differ
+        from DataSure's.
 
     Returns
     -------

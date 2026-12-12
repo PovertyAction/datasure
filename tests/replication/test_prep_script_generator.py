@@ -22,6 +22,7 @@ from datasure.replication.prep_script_generator import (
     _val,
     _val_list,
     generate_prepare_data_script,
+    prep_log_source_names,
 )
 
 # ---------------------------------------------------------------------------
@@ -1008,6 +1009,44 @@ def _script(*steps: tuple[str, dict], status: str | None = None) -> tuple[str, l
         log, "P", "S", "0.1", on_warning=warnings.append
     )
     return script, warnings
+
+
+class TestPrepLogSourceNames:
+    """The imported name of each column a rename step changed."""
+
+    def test_empty_log(self):
+        assert prep_log_source_names(pl.DataFrame()) == {}
+
+    def test_one_rename(self):
+        log = _log(("rename column(s)", _rename_args("by name", [], [("a", "b")])))
+        assert prep_log_source_names(log) == {"b": "a"}
+
+    def test_chained_renames_map_back_to_the_imported_name(self):
+        log = _log(
+            ("rename column(s)", _rename_args("by name", [], [("a", "b")])),
+            ("rename column(s)", _rename_args("by name", [], [("b", "c")])),
+        )
+        assert prep_log_source_names(log) == {"c": "a"}
+
+    def test_a_swap_in_one_step(self):
+        log = _log(
+            ("rename column(s)", _rename_args("by name", [], [("a", "b"), ("b", "a")]))
+        )
+        assert prep_log_source_names(log) == {"b": "a", "a": "b"}
+
+    def test_renaming_back_leaves_the_column_out(self):
+        log = _log(
+            ("rename column(s)", _rename_args("by name", [], [("a", "b")])),
+            ("rename column(s)", _rename_args("by name", [], [("b", "a")])),
+        )
+        assert prep_log_source_names(log) == {}
+
+    def test_failed_and_other_steps_are_skipped(self):
+        log = _log(
+            ("rename column(s)", _rename_args("by name", [], [("a", "b")])),
+            ("add new column", _copy_args("a", "a_copy")),
+        ).with_columns(pl.Series("status", ["Failed", "Successful"]))
+        assert prep_log_source_names(log) == {}
 
 
 class TestRenameScript:

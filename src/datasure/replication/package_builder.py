@@ -25,6 +25,7 @@ from datasure.replication.codebook import final_columns, generate_codebook
 from datasure.replication.data_dict import generate_data_dict
 from datasure.replication.prep_script_generator import (
     generate_prepare_data_script,
+    prep_log_source_names,
 )
 from datasure.replication.py_prep_script_generator import (
     generate_prepare_data_script_py,
@@ -482,6 +483,7 @@ def build_replication_package(
             ),
             key_col=key_col,
             parquet_path=f"../../3_data/3_final/{safe_survey}_corrected.parquet",
+            source_names=prep_log_source_names(prep_log),
             datasure_version=datasure_version,
         )
         _step("`data-dict.yaml` generated")

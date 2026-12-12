@@ -5,9 +5,11 @@ with and without a template.
 """
 
 import io
+import json
 import zipfile
 from unittest.mock import Mock
 
+import polars as pl
 import pytest
 import yaml
 from openpyxl import load_workbook
@@ -179,6 +181,37 @@ def test_data_dict_yaml_marks_the_workbooks_pii_columns_restricted(farm):
     assert flagged
     restricted = {n for n, c in columns.items() if c.get("display") == "restricted"}
     assert flagged & set(columns) <= restricted
+
+
+def test_data_dict_yaml_follows_a_prep_rename_back_to_the_dictionary(upload):
+    """A renamed column keeps its label and PII flag from the template."""
+    _save_template(
+        upload,
+        dd.TEMPLATE,
+        [HEADER, ["hhid", "Household"], ["sex", "Sex", "", "sex", "", "yes"]],
+        [CHOICES_HEADER, ["sex", 1, "Male"], ["sex", 2, "Female"]],
+    )
+    raw = duckdb_get_table(PROJECT, upload, "raw")
+    duckdb_save_table(PROJECT, raw.rename({"sex": "gender"}), upload, "prep")
+    rename = {
+        "action": "rename column(s)",
+        "method": "by name",
+        "source_columns": ["sex"],
+        "column_names": ["gender"],
+    }
+    prep_log = pl.DataFrame(
+        {
+            "action": ["rename column(s)"],
+            "description": ["rename sex"],
+            "prep_args": [json.dumps(rename)],
+            "action_index": [1],
+        }
+    )
+    duckdb_save_table(PROJECT, prep_log, f"prep_log_{upload}", "logs")
+
+    columns = _data_dict(_package(upload, include_data_dict=True))
+    assert columns["gender"]["label"] == "Sex"
+    assert columns["gender"]["display"] == "restricted"
 
 
 def test_data_dict_yaml_takes_an_upload_templates_choice_labels(upload):

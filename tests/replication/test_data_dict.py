@@ -23,7 +23,10 @@ from datasure.replication.data_dict import generate_data_dict
 
 
 def _generate(
-    df: pl.DataFrame, dictionary: DataDictionary | None, key_col: str = "key"
+    df: pl.DataFrame,
+    dictionary: DataDictionary | None,
+    key_col: str = "key",
+    source_names: dict[str, str] | None = None,
 ) -> dict:
     text = generate_data_dict(
         df,
@@ -34,6 +37,7 @@ def _generate(
         key_col=key_col,
         parquet_path="../../3_data/3_final/baseline_corrected.parquet",
         datasure_version="1.2.3",
+        source_names=source_names,
     )
     assert isinstance(text, str)
     return yaml.safe_load(text)
@@ -324,6 +328,42 @@ class TestNoDictionary:
         dictionary = _dictionary(Variable("age", type="integer", pii="no"))
         col = _column(_generate(df, dictionary), "age_months")
         assert col == {"name": "age_months", "description": "Type: number."}
+
+
+class TestRenamedColumns:
+    """A column a prep step renamed keeps what the dictionary says about it."""
+
+    def test_renamed_pii_column_stays_restricted_with_its_label(self):
+        df = pl.DataFrame({"key": ["k1"], "respondent_name": ["Ama"]})
+        dictionary = _dictionary(
+            Variable("name", label="Respondent name", type="text", pii="yes")
+        )
+        col = _column(
+            _generate(df, dictionary, source_names={"respondent_name": "name"}),
+            "respondent_name",
+        )
+        assert col["display"] == "restricted"
+        assert col["label"] == "Respondent name"
+
+    def test_renamed_pii_number_has_no_range(self):
+        df = pl.DataFrame({"phone_no": [712345678]})
+        dictionary = _dictionary(Variable("phone", type="integer", pii="yes"))
+        col = _column(
+            _generate(df, dictionary, source_names={"phone_no": "phone"}), "phone_no"
+        )
+        assert "range" not in col
+        assert col["display"] == "restricted"
+
+    def test_renamed_select_one_keeps_its_choices(self):
+        df = pl.DataFrame({"agreed": ["1"]})
+        dictionary = _dictionary(
+            Variable("consent", type="select_one yn", choices="yn", pii="no"),
+            lists=(ChoiceList("yn", (("1", "Yes"), ("0", "No"))),),
+        )
+        col = _column(
+            _generate(df, dictionary, source_names={"agreed": "consent"}), "agreed"
+        )
+        assert col["values"] == {"1": "Yes", "0": "No"}
 
 
 class TestSpecShape:

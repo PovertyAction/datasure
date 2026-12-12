@@ -542,6 +542,30 @@ def prep_log_column_names(prep_log: pl.DataFrame) -> list[str]:
     return list(dict.fromkeys(names))
 
 
+def prep_log_source_names(prep_log: pl.DataFrame) -> dict[str, str]:
+    """Each column the prep steps renamed, by final name, to its imported name.
+
+    Follows renames in step order, so ``a`` renamed to ``b`` then ``c`` maps
+    ``c`` to ``a``. Steps that failed in DataSure renamed nothing and are
+    skipped. Columns no step renamed are left out.
+    """
+    origin: dict[str, str] = {}
+    if prep_log.is_empty():
+        return origin
+    for row in prep_log.iter_rows(named=True):
+        if row.get("action") != _ACT_RENAME or row.get("status") == "Failed":
+            continue
+        args = _parse_prep_args(row.get("prep_args") or "{}")
+        old_names = _cols(args)
+        new_names = _names(args.get("column_names"))
+        if not old_names or len(old_names) != len(new_names):
+            continue
+        # A step renames its columns at once, so read every source first
+        sources = [origin.pop(old, old) for old in old_names]
+        origin.update(zip(new_names, sources, strict=True))
+    return {new: old for new, old in origin.items() if new != old}
+
+
 def _map_step_args(args: dict, name_map: Mapping[str, str]) -> dict:
     """``args`` with its column names replaced by their Stata names."""
     mapped = dict(args)
