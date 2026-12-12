@@ -83,7 +83,8 @@ src/datasure/
 │   ├── import_ui.py        #   Import page Connections, dataset rows, and the
 │                           #   add/edit/remove dialogs
 │   ├── navigation.py       #   Navigation resolver and status types (no Streamlit)
-│   └── nav_ui.py           #   Shared navigation controls and render wrapper
+│   ├── nav_ui.py           #   Shared navigation controls and render wrapper
+│   └── update_check.py     #   Newer-release check against PyPI (no Streamlit)
 └── views/                  # Streamlit pages (top-level page scripts)
     ├── start_view.py       # Project selection/creation
     ├── import_view.py      # Dataset list, Load data and preview
@@ -830,6 +831,30 @@ keyring's "fail" backend (a headless Linux machine with no Secret Service) and
 plaintext file backends. Keyring errors and **Keyring diagnostics** append its
 explanation, which points to the README's "Running on a server" section for
 selecting an encrypted backend with `PYTHON_KEYRING_BACKEND`.
+
+## Update check
+
+The start page asks PyPI whether a newer DataSure is available
+(`utils/update_check.py`, rendered by `_render_update_banner` in
+`views/start_view.py`). This makes an outbound request from the server: a
+`GET https://pypi.org/pypi/datasure/json`. The page waits at most 2 seconds
+in total: the request runs on a worker thread, because `requests`' own timeout
+bounds each socket wait but not DNS lookup or a slow response. The thread is
+a daemon, so an abandoned request never holds up shutdown. The result is
+cached in the server process for 6 hours, failures included, so start page
+loads in that window make no request. Failures are logged at debug level and
+show nothing.
+
+`select_update` is the pure rule for which version to announce: the newest
+release newer than the installed one that has a non-yanked file whose
+`requires_python` admits the running Python. Pre-releases are announced only to
+users already on a pre-release. No request is made for editable installs
+(`direct_url.json` marks them) or when `DATASURE_NO_UPDATE_CHECK` is `1`,
+`true` or `yes`. The test suite sets that variable in `tests/conftest.py`.
+
+Dismissing the banner sets `UPDATE_BANNER_DISMISSED_KEY` in session state. It
+is in `_APP_WIDE_KEYS`, so exiting the demo keeps it; the banner returns on the
+next launch.
 
 ## DataFrames and SQL
 

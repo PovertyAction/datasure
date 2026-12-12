@@ -33,6 +33,8 @@ dependencies = [
     "scikit-learn>=1.5.2",
     "scipy>=1.17.0",
     "requests>=2.32.3",
+    # Compares versions for the start page's update check (utils/update_check.py).
+    "packaging>=24.0",
     # Not imported directly, but required at runtime for streamlit/pandas/
     # polars interop; floor at the CVE-fixed release (see issue #186)
     "pyarrow>=23.0.1",
