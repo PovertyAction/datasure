@@ -886,6 +886,8 @@ the top of the section; only that page's details are computed. It shows:
 - **Effort by action**: values corrected, flags accepted, values removed,
   rows removed and backcheck attributions
 
+A page with no survey data shows only "No data loaded yet".
+
 #### Finding a Check
 
 Each check page shows two rows of controls above the report:

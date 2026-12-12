@@ -522,6 +522,18 @@ class TestEffort:
         assert (effort.corrections, effort.reviewers, effort.review_days) == (0, 0, 0)
         assert effort.corrections_change == 0
 
+    def test_no_page_logs_could_be_read_is_no_effort(self, logged):
+        with patch(
+            "datasure.overview.builder.page_logs", side_effect=OSError("locked")
+        ):
+            activity = build_overview(
+                PROJECT_ID, _include("household", "individual"), COMPARISON
+            ).activity
+
+        assert activity.unavailable == ("Household", "Individual")
+        assert (activity.effort.corrections, activity.effort.reviewers) == (0, 0)
+        assert activity.weekly_corrections == ()
+
 
 # Monday 23 and Monday 30 November 2026.
 WEEK_1, WEEK_2 = date(2026, 11, 23), date(2026, 11, 30)
