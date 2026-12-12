@@ -1041,12 +1041,37 @@ class TestPrepLogSourceNames:
         )
         assert prep_log_source_names(log) == {}
 
-    def test_failed_and_other_steps_are_skipped(self):
+    def test_failed_steps_are_skipped(self):
         log = _log(
             ("rename column(s)", _rename_args("by name", [], [("a", "b")])),
             ("add new column", _copy_args("a", "a_copy")),
-        ).with_columns(pl.Series("status", ["Failed", "Successful"]))
+        ).with_columns(pl.Series("status", ["Failed", "Failed"]))
         assert prep_log_source_names(log) == {}
+
+    def test_an_added_column_has_no_source(self):
+        log = _log(("add new column", _copy_args("a", "a_copy")))
+        assert prep_log_source_names(log) == {"a_copy": None}
+
+    def test_a_name_reused_after_a_remove_has_no_source(self):
+        """Rename age to x, remove x, add a new x: the new x is not age."""
+        log = _log(
+            ("rename column(s)", _rename_args("by name", [], [("age", "x")])),
+            (
+                "remove column(s)",
+                {"action": "remove column(s)", "source_columns": ["x"]},
+            ),
+            ("add new column", _copy_args("phone", "x")),
+        )
+        assert prep_log_source_names(log) == {"x": None}
+
+    def test_a_removed_imported_name_has_no_source(self):
+        log = _log(
+            (
+                "remove column(s)",
+                {"action": "remove column(s)", "source_columns": ["a"]},
+            )
+        )
+        assert prep_log_source_names(log) == {"a": None}
 
 
 class TestRenameScript:

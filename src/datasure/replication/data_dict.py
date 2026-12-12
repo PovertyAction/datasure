@@ -135,7 +135,7 @@ def generate_data_dict(
     key_col: str,
     parquet_path: str,
     datasure_version: str,
-    source_names: Mapping[str, str] | None = None,
+    source_names: Mapping[str, str | None] | None = None,
 ) -> str:
     """Generate a data-dict.yaml for ``df`` from its data dictionary.
 
@@ -161,10 +161,11 @@ def generate_data_dict(
         Path to the Parquet file, relative to the YAML file's location.
     datasure_version : str
         Version of DataSure that generated this file (used in a comment).
-    source_names : Mapping[str, str] | None
-        Imported name of each column a prep step renamed, keyed by its name
-        in ``df``. The dictionary describes imported names, so a renamed
-        column keeps its label, choices and PII flag.
+    source_names : Mapping[str, str | None] | None
+        Imported name of each column whose name a prep step changed, keyed by
+        its name in ``df``; ``None`` for a column prep added. The dictionary
+        describes imported names, so a renamed column keeps its label,
+        choices and PII flag, and an added one gets its type only.
 
     Returns
     -------
@@ -180,7 +181,8 @@ def generate_data_dict(
     source_names = source_names or {}
     columns = []
     for col in df.columns:
-        variable = variables.get(source_names.get(col, col))
+        source = source_names.get(col, col)
+        variable = variables.get(source) if source is not None else None
         options = lists.get(variable.choices) if variable and variable.choices else None
         columns.append(
             _describe_column(

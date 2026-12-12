@@ -366,6 +366,17 @@ class TestRenamedColumns:
         assert col["values"] == {"1": "Yes", "0": "No"}
 
 
+class TestAddedColumns:
+    def test_a_column_added_under_a_dictionary_name_gets_its_type_only(self):
+        """Prep replaced ``age``: the new column is not the imported ``age``."""
+        df = pl.DataFrame({"age": [712345678]})
+        dictionary = _dictionary(
+            Variable("age", label="Age in years", type="integer", pii="no")
+        )
+        col = _column(_generate(df, dictionary, source_names={"age": None}), "age")
+        assert col == {"name": "age", "description": "Type: number."}
+
+
 class TestSpecShape:
     """Rules of the data-dict spec's validator (validate_spec.rs, S07/S16/S64)."""
 
