@@ -6,13 +6,17 @@ pages do: the check_config table, saved page settings and the survey data.
 """
 
 import json
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from unittest.mock import patch
 
 import polars as pl
 import pytest
 
 from datasure.checks import catalogue
+from datasure.checks.backchecks.attribution import (
+    ATTRIBUTION_LOG_SCHEMA,
+    attribution_table,
+)
 from datasure.checks.context import CheckContext
 from datasure.checks.health import clear_headline_cache
 from datasure.checks.health_deltas import comparison_window
@@ -30,6 +34,7 @@ from datasure.overview.builder import (
     overview_pages,
     project_totals,
 )
+from datasure.overview.details import page_details
 from datasure.overview.settings import SummaryReportSettings
 from datasure.utils.config_utils import CONFIG_SCHEMA
 from datasure.utils.dataframe_utils import get_df_columns
@@ -398,3 +403,374 @@ class TestIncludedPages:
             "Endline 2026",
             "Three districts.",
         )
+
+
+# --- Effort and weekly activity -------------------------------------------- #
+
+
+def _corrections(*entries: tuple) -> pl.DataFrame:
+    """Correction log entries: (date, action, source, user)."""
+    rows = [
+        {
+            "date": datetime.combine(day, time(9)),
+            "KEY": f"k{i}",
+            "action": action,
+            "column": "age",
+            "source": source,
+            "check_type": source if action == "accept" else None,
+            "user": user,
+            "status": "Successful",
+        }
+        for i, (day, action, source, user) in enumerate(entries, start=1)
+    ]
+    return pl.DataFrame(rows, schema_overrides={"date": pl.Datetime("us")})
+
+
+def _attributions(*entries: tuple) -> pl.DataFrame:
+    """Attribution log entries: (date, user)."""
+    return pl.DataFrame(
+        [
+            {
+                "survey_key": f"k{i}",
+                "backcheck_key": f"b{i}",
+                "column_name": "age",
+                "survey_value": "30",
+                "backcheck_value": "99",
+                "source": "Enumerator",
+                "note": None,
+                "user": user,
+                "date": datetime.combine(day, time(9)),
+            }
+            for i, (day, user) in enumerate(entries, start=1)
+        ],
+        schema=ATTRIBUTION_LOG_SCHEMA,
+    )
+
+
+@pytest.fixture
+def logged(two_pages):
+    """Household: 3 corrections over 2 days, 2 reviewers, 1 attribution.
+
+    Individual: 1 correction today by a third reviewer.
+    """
+    duckdb_save_table(
+        PROJECT_ID,
+        _corrections(
+            (LAST_WEEK, "modify value", "corrections_page", "Ama"),
+            (TODAY, "accept", "outliers", "Kofi"),
+            (TODAY, "remove row", "duplicates", "Ama"),
+        ),
+        "corr_log_household",
+        "logs",
+    )
+    duckdb_save_table(
+        PROJECT_ID,
+        _corrections((TODAY, "remove value", "corrections_page", "Esi")),
+        "corr_log_individual",
+        "logs",
+    )
+    duckdb_save_table(
+        PROJECT_ID,
+        _attributions((TODAY, "Kofi")),
+        attribution_table("household"),
+        "logs",
+    )
+
+
+class TestEffort:
+    def test_effort_counts_the_logs_across_pages(self, logged):
+        overview = build_overview(
+            PROJECT_ID, _include("household", "individual"), COMPARISON
+        )
+
+        effort = overview.activity.effort
+        assert effort.corrections == 4
+        assert effort.attributions == 1
+        assert effort.reviewers == 3
+        assert effort.review_days == 2
+
+    def test_changes_count_what_was_logged_in_the_period(self, logged):
+        effort = build_overview(
+            PROJECT_ID, _include("household", "individual"), COMPARISON
+        ).activity.effort
+
+        assert effort.corrections_change == 3
+        assert effort.attributions_change == 1
+        # Ama reviewed last week; Kofi and Esi are new since yesterday.
+        assert effort.reviewers_change == 2
+        assert effort.review_days_change == 1
+
+    def test_reviewers_are_counted_never_named(self, logged):
+        overview = build_overview(
+            PROJECT_ID, _include("household", "individual"), COMPARISON
+        )
+
+        assert not any(name in repr(overview) for name in ("Ama", "Kofi", "Esi"))
+
+    def test_only_included_pages_count(self, logged):
+        effort = build_overview(
+            PROJECT_ID, _include("individual"), COMPARISON
+        ).activity.effort
+
+        assert (effort.corrections, effort.attributions, effort.reviewers) == (1, 0, 1)
+
+    def test_no_logs_is_no_effort(self, two_pages):
+        effort = build_overview(
+            PROJECT_ID, _include("household"), COMPARISON
+        ).activity.effort
+
+        assert (effort.corrections, effort.reviewers, effort.review_days) == (0, 0, 0)
+        assert effort.corrections_change == 0
+
+    def test_no_page_logs_could_be_read_is_no_effort(self, logged):
+        with patch(
+            "datasure.overview.builder.page_logs", side_effect=OSError("locked")
+        ):
+            activity = build_overview(
+                PROJECT_ID, _include("household", "individual"), COMPARISON
+            ).activity
+
+        assert activity.unavailable == ("Household", "Individual")
+        assert (activity.effort.corrections, activity.effort.reviewers) == (0, 0)
+        assert activity.weekly_corrections == ()
+
+
+# Monday 23 and Monday 30 November 2026.
+WEEK_1, WEEK_2 = date(2026, 11, 23), date(2026, 11, 30)
+
+
+class TestWeeklyActivity:
+    @pytest.fixture
+    def dated_pages(self, logged):
+        _save_pages(
+            _page("Household", "household", survey_target=10, survey_date="when"),
+            _page("Individual", "individual", survey_target=5, survey_date="when"),
+        )
+        # h2 is resubmitted in week 2 but was first completed in week 1.
+        household = _survey(
+            ["h1", "h2", "h2", "h3"], [LAST_WEEK, LAST_WEEK, TODAY, TODAY]
+        )
+        individual = _survey(["h8"], [TODAY])
+        duckdb_save_table(PROJECT_ID, household, "household", "raw")
+        duckdb_save_table(PROJECT_ID, individual, "individual", "raw")
+
+    def test_interviews_per_week_by_survey_date_stacked_by_page(self, dated_pages):
+        activity = build_overview(
+            PROJECT_ID, _include("household", "individual"), COMPARISON
+        ).activity
+
+        assert {(c.week, c.page, c.count) for c in activity.weekly_interviews} == {
+            (WEEK_1, "Household", 2),
+            (WEEK_2, "Household", 1),
+            (WEEK_2, "Individual", 1),
+        }
+
+    def test_corrections_per_week_by_log_date_stacked_by_page(self, dated_pages):
+        activity = build_overview(
+            PROJECT_ID, _include("household", "individual"), COMPARISON
+        ).activity
+
+        assert {(c.week, c.page, c.count) for c in activity.weekly_corrections} == {
+            (WEEK_1, "Household", 1),
+            (WEEK_2, "Household", 2),
+            (WEEK_2, "Individual", 1),
+        }
+
+    def test_no_interview_series_without_a_survey_date(self, logged):
+        activity = build_overview(
+            PROJECT_ID, _include("household"), COMPARISON
+        ).activity
+
+        assert activity.weekly_interviews == ()
+
+
+# --- One page's details ------------------------------------------------------ #
+
+
+def _save_backchecks(survey_target: int = 10, **config) -> None:
+    """Household with a backcheck of h1-h3 whose age mismatches on h2."""
+    _save_pages(
+        _page(
+            "Household",
+            "household",
+            survey_target=survey_target,
+            backcheck_data_name="backcheck",
+            backcheck_target_percent=10,
+            **config,
+        )
+    )
+    survey = pl.DataFrame(
+        {"key": ["k1", "k2", "k3"], "hhid": ["h1", "h2", "h3"], "age": [30, 31, 33]}
+    )
+    backcheck = pl.DataFrame(
+        {
+            "key": ["b1", "b2", "b3"],
+            "hhid": ["h1", "h2", "h3"],
+            "age": [30, 99, 33],
+            "bcdate": [LAST_WEEK, LAST_WEEK, TODAY],
+        }
+    )
+    duckdb_save_table(PROJECT_ID, survey, "household", "raw")
+    duckdb_save_table(PROJECT_ID, backcheck, "backcheck", "raw")
+    duckdb_save_table(
+        PROJECT_ID,
+        pl.DataFrame(
+            {
+                "search_type": ["exact"],
+                "pattern": ["age"],
+                "column_name": [["age"]],
+                "category": [1],
+                "ok_range_type": [None],
+                "ok_range_values": [None],
+                "ttest": [False],
+                "prtest": [False],
+                "signrank": [False],
+                "reliability": [False],
+            },
+            schema_overrides={
+                "ok_range_type": pl.String,
+                "ok_range_values": pl.List(pl.Float64),
+            },
+        ),
+        "backchecks_household",
+        "logs",
+    )
+
+
+HOUSEHOLD_REF = PageRef(1, "Household", "household")
+INDIVIDUAL_REF = PageRef(2, "Individual", "individual")
+
+
+class TestPageDetails:
+    def test_progress_with_its_basis(self, two_pages):
+        details = page_details(PROJECT_ID, HOUSEHOLD_REF, COMPARISON)
+
+        assert details.has_data
+        assert (details.progress.achieved, details.progress.target) == (3, 10)
+        assert details.progress.basis == "unique IDs"
+        # Without a completion condition, progress counts submitted IDs.
+        assert details.counts_submissions
+
+    def test_details_for_each_page(self, two_pages):
+        for number, ref in enumerate((HOUSEHOLD_REF, INDIVIDUAL_REF), start=1):
+            ctx, _ = _summary_rows(number)
+
+            details = page_details(PROJECT_ID, ref, COMPARISON)
+
+            assert details.page == ref
+            assert details.progress.achieved == resolve_progress(ctx).achieved
+
+    def test_cumulative_progress_against_the_target(self, two_pages):
+        _save_pages(
+            _page("Household", "household", survey_target=10, survey_date="when")
+        )
+        survey = _survey(["h1", "h2", "h3"], [LAST_WEEK, LAST_WEEK, TODAY])
+        duckdb_save_table(PROJECT_ID, survey, "household", "raw")
+
+        details = page_details(PROJECT_ID, HOUSEHOLD_REF, COMPARISON)
+
+        assert details.cumulative[0] == (LAST_WEEK, 2)
+        assert details.cumulative[-1] == (TODAY, 3)
+        assert details.target_path[-1][1] == 10
+
+    def test_no_cumulative_chart_without_a_survey_date(self, two_pages):
+        details = page_details(PROJECT_ID, HOUSEHOLD_REF, COMPARISON)
+
+        assert details.cumulative == ()
+
+    def test_corrections_logged_by_check(self, logged):
+        details = page_details(PROJECT_ID, HOUSEHOLD_REF, COMPARISON)
+
+        assert dict(details.corrections_by_check) == {
+            "Corrections page": 1,
+            "Outliers": 1,
+            "Duplicates": 1,
+        }
+
+    def test_effort_by_action_type(self, logged):
+        actions = page_details(PROJECT_ID, HOUSEHOLD_REF, COMPARISON).actions
+
+        assert actions.values_corrected == 1
+        assert actions.flags_accepted == 1
+        assert actions.values_removed == 0
+        assert actions.rows_removed == 1
+        assert actions.backcheck_attributions == 1
+
+    def test_the_checks_table_lists_configured_checks_as_summary_shows_them(
+        self, two_pages
+    ):
+        _, rows = _summary_rows(1)
+
+        details = page_details(PROJECT_ID, HOUSEHOLD_REF, COMPARISON)
+
+        # Outliers, GPS Checks and Backchecks are not set up; Progress and
+        # Enumerator Stats describe the data rather than count issues.
+        assert [check.label for check in details.checks] == [
+            "Missing Values",
+            "Duplicates",
+        ]
+        duplicates = details.checks[1]
+        assert duplicates.still_open == rows["duplicates"].value == "2"
+        assert duplicates.resolved == rows["duplicates"].resolved == "0"
+        assert duplicates.flagged == "2"
+
+    def test_no_backcheck_metrics_without_backchecks(self, two_pages):
+        details = page_details(PROJECT_ID, HOUSEHOLD_REF, COMPARISON)
+
+        assert details.backcheck is None
+
+    def test_backcheck_metrics(self, two_pages):
+        _save_backchecks()
+        _, rows = _summary_rows(1)
+
+        backcheck = page_details(PROJECT_ID, HOUSEHOLD_REF, COMPARISON).backcheck
+
+        assert backcheck.error_rate == rows["backchecks"].headline.rate == 33.33
+        # 3 of 3 surveys backchecked against a 10% target; 10% of a survey
+        # target of 10 is 1 backcheck expected.
+        assert (backcheck.backchecked, backcheck.eligible) == (3, 3)
+        assert backcheck.coverage_percent == pytest.approx(100)
+        assert backcheck.target_percent == 10
+        assert backcheck.expected == 1
+        assert (backcheck.attributed, backcheck.mismatches) == (0, 1)
+        assert backcheck.error_rate_change is None
+
+    def test_the_error_rate_change_by_backcheck_date(self, two_pages):
+        _save_backchecks(backcheck_date="bcdate")
+
+        backcheck = page_details(PROJECT_ID, HOUSEHOLD_REF, COMPARISON).backcheck
+
+        # Last week: 1 mismatch of 2 compared (50%); now 1 of 3 (33.33%).
+        assert backcheck.error_rate_change == pytest.approx(33.33 - 50, abs=0.01)
+
+    def test_a_page_with_no_data(self, two_pages):
+        _save_pages(_page("Household", "endline"))
+
+        details = page_details(PROJECT_ID, HOUSEHOLD_REF, COMPARISON)
+
+        assert not details.has_data
+        assert details.checks == ()
+
+    def test_pages_sharing_a_survey_count_its_corrections_once(self, logged):
+        _save_pages(
+            _page("Household", "household", survey_target=10),
+            _page("Household revisit", "household", survey_target=10),
+        )
+
+        activity = build_overview(
+            PROJECT_ID, _include("household", "household_revisit"), COMPARISON
+        ).activity
+
+        assert activity.effort.corrections == 3
+        assert sum(c.count for c in activity.weekly_corrections) == 3
+
+    def test_a_log_that_cannot_be_read_leaves_the_rest_of_the_details(self, two_pages):
+        with patch(
+            "datasure.overview.details.page_logs", side_effect=OSError("locked")
+        ):
+            details = page_details(PROJECT_ID, HOUSEHOLD_REF, COMPARISON)
+
+        assert details.logs_unavailable
+        assert not details.error
+        assert details.progress.achieved == 3
+        assert [check.label for check in details.checks][-1] == "Duplicates"

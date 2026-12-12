@@ -1,0 +1,171 @@
+"""The Project Overview page, run through AppTest on real project data.
+
+The view is run from its file in a fresh namespace with the real Streamlit:
+tests/views imports view modules against a mock Streamlit. Its collaborators
+are patched where they are defined, which the fresh namespace imports from.
+Every DuckDB database and settings file lives in a temporary cache.
+"""
+
+from datetime import date, datetime
+from unittest.mock import patch
+
+import polars as pl
+import pytest
+from streamlit.testing.v1 import AppTest
+
+from datasure.checks.health import clear_headline_cache
+from datasure.overview import details as overview_details
+from datasure.overview.settings import SummaryReportSettings
+from datasure.utils.config_utils import CONFIG_SCHEMA
+from datasure.utils.duckdb_utils import duckdb_save_table
+
+PROJECT_ID = "overview_view"
+PAGE_NAMES = ["Household", "Individual", "Endline"]
+DETAILS_KEY = "project_overview_details_page"
+
+
+def _overview_app():
+    import runpy
+    from pathlib import Path
+
+    import datasure
+
+    path = Path(datasure.__file__).parent / "views" / "project_overview_view.py"
+    runpy.run_path(str(path), run_name="project_overview_page")["main"]()
+
+
+@pytest.fixture(autouse=True)
+def mock_database_functions():
+    """Override the autouse fixture from conftest to use real DuckDB files."""
+
+
+@pytest.fixture
+def included(tmp_path):
+    """Three dated pages and a correction log in a temp cache.
+
+    Yields the list of included page IDs, which each test fills.
+    """
+
+    def fake_cache_path(*parts):
+        path = tmp_path.joinpath(*map(str, parts))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path
+
+    pages: list[str] = []
+    clear_headline_cache()
+    with (
+        patch("datasure.utils.cache_utils.get_cache_path", fake_cache_path),
+        patch("datasure.utils.duckdb_utils.get_cache_path", fake_cache_path),
+        patch("datasure.checks.page_loading.get_cache_path", fake_cache_path),
+        patch(
+            "datasure.overview.settings.load_summary_report",
+            lambda _path: SummaryReportSettings(
+                enabled=True, title="Endline 2026", included_pages=pages
+            ),
+        ),
+    ):
+        rows = []
+        for name in PAGE_NAMES:
+            row = dict.fromkeys(CONFIG_SCHEMA)
+            row.update(
+                page_name=name,
+                survey_data_name=name.lower(),
+                survey_key="key",
+                survey_id="hhid",
+                survey_date="when",
+                survey_target=10,
+            )
+            rows.append(row)
+            survey = pl.DataFrame(
+                {
+                    "key": ["k1", "k2", "k3"],
+                    "hhid": ["h1", "h2", "h2"],
+                    "when": [date(2026, 11, 20), date(2026, 11, 27), date.today()],
+                }
+            )
+            duckdb_save_table(PROJECT_ID, survey, name.lower(), "raw")
+        duckdb_save_table(
+            PROJECT_ID,
+            pl.DataFrame(rows, schema=CONFIG_SCHEMA),
+            "check_config",
+            "logs",
+        )
+        duckdb_save_table(
+            PROJECT_ID,
+            pl.DataFrame(
+                {
+                    "date": [datetime(2026, 11, 27, 9)],
+                    "KEY": ["k1"],
+                    "action": ["modify value"],
+                    "source": ["corrections_page"],
+                    "user": ["Ama"],
+                }
+            ),
+            "corr_log_household",
+            "logs",
+        )
+        yield pages
+    clear_headline_cache()
+
+
+def _run(included: list[str], pages: list[str]) -> AppTest:
+    included[:] = pages
+    at = AppTest.from_function(_overview_app, default_timeout=60)
+    at.session_state["st_project_id"] = PROJECT_ID
+    return at.run()
+
+
+def _text(at: AppTest) -> str:
+    return " ".join(
+        str(element.value)
+        for kind in ("markdown", "caption", "subheader", "metric", "info")
+        for element in getattr(at, kind)
+    )
+
+
+@pytest.mark.parametrize(
+    "pages", [["household"], ["household", "individual", "endline"]]
+)
+def test_renders_without_errors(included, pages):
+    at = _run(included, pages)
+
+    assert not at.exception
+    assert not at.error
+    assert "Survey details" in _text(at)
+    assert "Corrections logged" in [metric.label for metric in at.metric]
+
+
+def test_the_segmented_control_computes_only_the_chosen_page(included):
+    with patch.object(
+        overview_details,
+        "safe_page_details",
+        wraps=overview_details.safe_page_details,
+    ) as details:
+        at = _run(included, ["household", "individual", "endline"])
+        first = [call.args[1].page_name for call in details.call_args_list]
+
+        details.reset_mock()
+        at.button_group(key=DETAILS_KEY).set_value("Endline").run()
+        second = [call.args[1].page_name for call in details.call_args_list]
+
+    assert not at.exception
+    assert first == ["Household"]
+    assert second == ["Endline"]
+
+
+def test_a_survey_without_data_shows_only_that_it_has_no_data(included):
+    duckdb_save_table(PROJECT_ID, pl.DataFrame({"key": []}), "household", "raw")
+
+    at = _run(included, ["household"])
+
+    assert not at.exception
+    assert [info.value for info in at.info][-1] == "No data loaded yet"
+    assert "Corrections logged" in [metric.label for metric in at.metric]
+    assert "Effort by action" not in _text(at)
+    assert "Values corrected" not in [metric.label for metric in at.metric]
+
+
+def test_reviewer_names_are_never_shown(included):
+    at = _run(included, ["household"])
+
+    assert "Ama" not in _text(at)

@@ -851,6 +851,43 @@ The percentage of the combined target only appears when every included page
 has data and a target, and all count progress the same way, so it never
 mixes completed interviews with unique IDs.
 
+**Review effort** shows the work that goes into data quality across the
+included pages, each figure with its change over the comparison period:
+
+- **Corrections logged**: entries in the correction logs, including values
+  corrected or removed, rows removed and flags accepted
+- **Backcheck attributions**: mismatches attributed to an error source
+- **Reviewers**: how many people logged a correction or an attribution. It is
+  a count only; names are never shown.
+- **Days with review activity**: days on which at least one correction was
+  logged
+
+**Weekly activity** shows two charts, stacked by page: interviews per week,
+by the week each ID was first completed (it needs a survey date on the
+Progress check), and corrections per week, by the week they were logged.
+Weeks start on Monday.
+
+**Survey details** shows one page at a time. Pick a page with the buttons at
+the top of the section; only that page's details are computed. It shows:
+
+- Progress: achieved, target and percentage, saying what progress counts. A
+  note explains when it counts unique IDs because no completion condition is
+  set.
+- A cumulative progress chart against the target, when the Progress check
+  has a survey date
+- **Checks**: each check set up on the page that counts issues, with issues
+  still open, resolved and flagged (open plus resolved), and the change over
+  the comparison period. The figures are the ones the page's Summary shows.
+- **Backchecks**, when backchecks are set up: the error rate and its change,
+  coverage against the backcheck target, backchecks done against the number
+  expected, and mismatches attributed
+- **Corrections logged by check**: which page each correction was logged
+  from
+- **Effort by action**: values corrected, flags accepted, values removed,
+  rows removed and backcheck attributions
+
+A page with no survey data shows only "No data loaded yet".
+
 #### Finding a Check
 
 Each check page shows two rows of controls above the report:
