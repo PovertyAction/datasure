@@ -73,7 +73,7 @@ def _import_app(
     st_mock.navigation.return_value = nav_mock
     if distinct_pages:
         # Each page its own object, so the navigation's order can be read.
-        st_mock.Page.side_effect = lambda **kwargs: SimpleNamespace(**kwargs)
+        st_mock.Page.side_effect = SimpleNamespace
 
     _original_exists = Path.exists
     _original_read_text = Path.read_text
