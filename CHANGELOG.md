@@ -61,8 +61,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gains `breakdowns` (up to 3 columns per `page_name_id`) and
   `suppression_threshold` (default 5), set in the setup dialog; the picker
   leaves out the identifier columns mapped in the page config and the
-  page's GPS columns (`gpschecks.compute.gps_setting_columns`) and warns
-  above 50 distinct values. Both travel in the config bundle; apply keeps
+  page's GPS columns (`gpschecks.compute.gps_setting_columns` and
+  `find_gps_columns`), and refuses columns that may be free text: more than
+  50 distinct values, or text columns where most answers occur once; the
+  check re-runs on the saved columns only when the page is shown. Blank
+  answers, null or empty, group as "(no value)"; issues no group can show
+  count in the total and are named in the caption. Both travel in the config bundle; apply keeps
   the higher threshold and adds breakdowns for pages without any. No group targets yet (count and share only).
 - **Summary Report settings** (#432): a Summary Report section on Configure
   Checks (`config_view._render_summary_report`) showing whether Project

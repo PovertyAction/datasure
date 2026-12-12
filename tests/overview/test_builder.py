@@ -7,6 +7,7 @@ pages do: the check_config table, saved page settings and the survey data.
 
 import json
 from datetime import date, datetime, time, timedelta
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import polars as pl
@@ -18,6 +19,7 @@ from datasure.checks.backchecks.attribution import (
     attribution_table,
 )
 from datasure.checks.context import CheckContext
+from datasure.checks.enumerator.attention import IssueCounts
 from datasure.checks.health import clear_headline_cache
 from datasure.checks.health_deltas import comparison_window
 from datasure.checks.health_period import ComparisonPeriod
@@ -854,24 +856,49 @@ class TestBreakdownChoices:
 
         assert names == ["district", "income"]
 
-    def test_a_column_with_more_than_50_values_is_flagged(self, districts):
+    def test_a_column_with_more_than_50_values_is_not_offered(self, districts):
         survey = pl.DataFrame(
             {
-                "key": [f"k{i}" for i in range(60)],
-                "hhid": [f"h{i}" for i in range(60)],
-                "village": [f"v{i % 51}" for i in range(60)],
-                "arm": [f"a{i % 50}" for i in range(60)],
+                "key": [f"k{i}" for i in range(102)],
+                "hhid": [f"h{i}" for i in range(102)],
+                "village": [f"v{i % 51}" for i in range(102)],
+                "arm": [f"a{i % 50}" for i in range(102)],
             }
         )
         duckdb_save_table(PROJECT_ID, survey, "household", "raw")
 
         choices = {c.name: c for c in breakdown_choices(PROJECT_ID, HOUSEHOLD_REF)}
 
-        assert (choices["village"].distinct, choices["village"].many_values) == (
-            51,
-            True,
+        assert "village" not in choices
+        assert choices["arm"].distinct == 50
+
+    def test_a_text_column_that_looks_like_free_text_is_not_offered(self, districts):
+        # Most names and comments were given by one submission each; a
+        # district with one rare value is still offered.
+        survey = DISTRICTS.with_columns(
+            pl.Series(
+                "name", ["Ama", "Kofi", "Esi", "Yaw", "Abena", "Kwame", "Ama", None, ""]
+            ),
+            pl.Series(
+                "comment", ["", "", "", "", "", "", "", "", "called John at home"]
+            ),
         )
-        assert (choices["arm"].distinct, choices["arm"].many_values) == (50, False)
+        duckdb_save_table(PROJECT_ID, survey, "household", "raw")
+
+        names = [c.name for c in breakdown_choices(PROJECT_ID, HOUSEHOLD_REF)]
+
+        assert names == ["district", "income"]
+
+    def test_a_column_that_looks_like_gps_is_never_offered(self, districts):
+        survey = DISTRICTS.with_columns(
+            pl.Series("home_gps", ["6.6 -0.2 10 5"] * 5 + ["6.7 -0.3 10 5"] * 4),
+            pl.Series("household_latitude", [6.6] * 9),
+        )
+        duckdb_save_table(PROJECT_ID, survey, "household", "raw")
+
+        names = [c.name for c in breakdown_choices(PROJECT_ID, HOUSEHOLD_REF)]
+
+        assert names == ["district", "income"]
 
     def test_a_page_with_no_data_offers_nothing(self, districts):
         _save_pages(_page("Household", "endline"))
@@ -947,3 +974,47 @@ class TestPageBreakdown:
 
     def test_an_identifier_column_is_refused(self, districts):
         assert page_breakdown(PROJECT_ID, HOUSEHOLD_REF, "hhid", 5) is None
+
+    def test_empty_strings_are_grouped_as_no_value(self, districts):
+        survey = DISTRICTS.with_columns(
+            pl.Series("district", ["A", "A", "A", "A", "A", "B", "B", "", " "])
+        )
+        duckdb_save_table(PROJECT_ID, survey, "household", "raw")
+
+        breakdown = page_breakdown(PROJECT_ID, HOUSEHOLD_REF, "district", threshold=1)
+
+        counts = {g.label: g.count for g in breakdown.groups}
+        assert counts == {"A": 5, "B": 2, NO_VALUE: 2}
+
+    def test_issues_no_group_shows_are_reported_as_unplaced(self, districts):
+        # No record lacks a district, so there is no "(no value)" group.
+        survey = DISTRICTS.with_columns(
+            pl.Series("district", ["A", "A", "A", "A", "A", "B", "B", "C", "C"])
+        )
+        duckdb_save_table(PROJECT_ID, survey, "household", "raw")
+        unattributed = IssueCounts(
+            check="Duplicates",
+            singular="record",
+            plural="records",
+            counts={"A": 1},
+            unattributed=2,
+        )
+
+        with patch(
+            "datasure.overview.breakdowns.catalogue.enumerator_other_checks",
+            return_value=SimpleNamespace(counts=[unattributed], errors=[]),
+        ):
+            breakdown = page_breakdown(
+                PROJECT_ID, HOUSEHOLD_REF, "district", threshold=1
+            )
+
+        assert breakdown.issues == 3
+        assert sum(g.issues or 0 for g in breakdown.groups) == 1
+        assert breakdown.unplaced == 2
+
+    def test_details_skip_breakdown_checks_when_none_are_saved(self, districts):
+        with patch("datasure.overview.breakdowns._offerable") as offerable:
+            details = page_details(PROJECT_ID, HOUSEHOLD_REF, COMPARISON)
+
+        assert details.breakdown_columns == ()
+        offerable.assert_not_called()
