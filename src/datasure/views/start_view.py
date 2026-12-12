@@ -67,7 +67,7 @@ _UPDATE_BANNER_CSS = f"""<style>
     background: #fff !important;
     border-color: #fff !important;
 }}
-.st-key-{_UPDATE_BANNER_KEY} button p {{
+.st-key-{_UPDATE_BANNER_KEY} button [data-testid="stMarkdownContainer"] p {{
     color: #c8420a !important;
     font-weight: 600;
 }}
@@ -75,7 +75,7 @@ _UPDATE_BANNER_CSS = f"""<style>
     background: transparent !important;
     border-color: rgba(255, 255, 255, 0.7) !important;
 }}
-.st-key-dismiss_update_banner button p {{
+.st-key-dismiss_update_banner button [data-testid="stMarkdownContainer"] p {{
     color: #fff !important;
 }}
 </style>"""
