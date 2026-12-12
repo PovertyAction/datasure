@@ -152,6 +152,9 @@ def _once_per_survey(logs: Iterable[PageLogs]) -> list[PageLogs]:
 
 
 def _stack(frames: Sequence[pl.DataFrame]) -> pl.DataFrame:
+    """The logs' entries in one frame; empty when no log could be read."""
+    if not frames:
+        return _entries(pl.DataFrame())
     return pl.concat([_entries(frame) for frame in frames], how="vertical")
 
 
