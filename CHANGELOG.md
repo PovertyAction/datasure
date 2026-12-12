@@ -10,8 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Python replication scripts**: replication packages include Polars
-  scripts, Parquet copies of the datasets and `data-dict.yaml` alongside the
-  Stata do-files, and the package README is Markdown (`README.md`)
+  scripts and Parquet copies of the datasets alongside the Stata do-files,
+  and the package README is Markdown (`README.md`)
+  - An **Include data-dict.yaml** checkbox (off by default, #506) adds
+    `1_docs/2_codebooks/data-dict.yaml`, built by
+    `replication/data_dict.generate_data_dict` from the same
+    `DataDictionary` as `{survey}_dictionary.xlsx`: labels, enum values from
+    choice lists, `display: restricted` for `pii: yes` and `primary_key` on
+    the key column. It holds no sample values; the only values from the data
+    are the `range` of non-PII numeric and date columns. Columns whose spec
+    type needs `examples` give their type in `description`. Without a
+    dictionary, each column has its type only. Unchecked, neither the file
+    nor its README lines are in the package
+  - `codebook.csv`'s sample values keep the data's order
+    (`unique(maintain_order=True)`), so rebuilding a package gives the same
+    file
   - `py_prep_script_generator` embeds the app's own logic in
     `3_prepare_data.py` instead of re-deriving it: `_remove_rows` (the
     remove-masks of `RemoveRowsOperation._remove_by_condition`, rows with an

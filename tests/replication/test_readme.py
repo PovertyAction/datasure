@@ -105,8 +105,24 @@ class TestGenerateReadme:
     def test_contains_data_pipeline_summary(self, readme):
         assert "Data Pipeline Summary" in readme
 
-    def test_mentions_data_dict_yaml(self, readme):
-        assert "data-dict.yaml" in readme
+    def test_leaves_out_data_dict_yaml_by_default(self, readme):
+        assert "data-dict" not in readme
+
+    def test_lists_data_dict_yaml_when_included(self):
+        result = generate_readme(
+            project_name="P",
+            survey_name="S",
+            datasure_version="1.0",
+            correction_count=0,
+            prep_count=0,
+            raw_rows=10,
+            prepped_rows=10,
+            corrected_rows=10,
+            n_corrections_by_action={},
+            include_data_dict=True,
+        )
+        assert "1_docs/2_codebooks/data-dict.yaml" in result
+        assert "codebook.csv, data-dict.yaml" in result
 
     def test_mentions_parquet(self, readme):
         assert ".parquet" in readme

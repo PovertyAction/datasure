@@ -282,14 +282,12 @@ class TestBuildReplicationPackage:
             names = zf.namelist()
         assert any("codebook.csv" in n for n in names)
 
-    def test_zip_contains_data_dict_yaml(self, zip_bytes):
+    def test_zip_leaves_out_data_dict_yaml_by_default(self, zip_bytes):
         with zipfile.ZipFile(BytesIO(zip_bytes)) as zf:
             names = zf.namelist()
-            assert any("data-dict.yaml" in n for n in names)
-            yaml_name = next(n for n in names if n.endswith("data-dict.yaml"))
-            content = zf.read(yaml_name).decode()
-        parsed = yaml.safe_load(content)
-        assert parsed["$version"] == "0.1.0"
+            readme = zf.read(next(n for n in names if n.endswith("README.md")))
+        assert not any("data-dict" in n for n in names)
+        assert b"data-dict" not in readme
 
     def test_zip_contains_raw_parquet(self, zip_bytes):
         with zipfile.ZipFile(BytesIO(zip_bytes)) as zf:
@@ -848,3 +846,67 @@ class TestFormDictionary:
         ):
             self._build(form_id="farm", warnings=warnings)
         assert NO_FORM_DICTIONARY not in warnings
+
+
+class TestDataDictOption:
+    """``include_data_dict`` adds data-dict.yaml and its README lines only (#506)."""
+
+    def _build(self, include_data_dict: bool) -> dict[str, bytes]:
+        with patch(
+            "datasure.replication.package_builder.duckdb_get_table",
+            side_effect=_mock_loader,
+        ):
+            data = build_replication_package(
+                project_id="p",
+                project_name="P",
+                survey_name="S",
+                alias="s",
+                key_col="key",
+                include_data_dict=include_data_dict,
+            )
+        with zipfile.ZipFile(BytesIO(data)) as zf:
+            return {n: zf.read(n) for n in zf.namelist()}
+
+    def test_on_adds_the_yaml_next_to_the_codebook(self):
+        files = self._build(include_data_dict=True)
+        path = next(n for n in files if n.endswith("data-dict.yaml"))
+        assert path.endswith("/1_docs/2_codebooks/data-dict.yaml")
+        doc = yaml.safe_load(files[path])
+        assert doc["$version"] == "0.1.0"
+        table = doc["tables"][0]
+        assert table["source"] == {
+            "parquet": "../../3_data/3_final/s_corrected.parquet"
+        }
+        assert [c["name"] for c in table["columns"]] == _RAW.columns
+
+    def test_on_lists_it_in_the_readme(self):
+        files = self._build(include_data_dict=True)
+        readme = next(v for n, v in files.items() if n.endswith("README.md"))
+        assert b"1_docs/2_codebooks/data-dict.yaml" in readme
+
+    def test_only_the_yaml_and_readme_differ(self):
+        """Off, the package is what it was before the option, apart from dates."""
+        off = self._build(include_data_dict=False)
+        on = self._build(include_data_dict=True)
+        added = set(on) - set(off)
+        assert len(added) == 1 and next(iter(added)).endswith("data-dict.yaml")
+        assert set(off) <= set(on)
+        changed = {n for n in off if off[n] != on[n]}
+        assert all(n.endswith("README.md") for n in changed), changed
+
+    def test_it_is_built_from_the_package_dictionary(self, no_form_dictionary):
+        dictionary = object()
+        no_form_dictionary.return_value = dictionary
+        with (
+            patch(
+                "datasure.replication.package_builder.dictionary_workbook",
+                return_value=b"xlsx",
+            ),
+            patch(
+                "datasure.replication.package_builder.generate_data_dict",
+                return_value="yaml",
+            ) as generate,
+        ):
+            files = self._build(include_data_dict=True)
+        assert generate.call_args[0][1] is dictionary
+        assert any(n.endswith("s_dictionary.xlsx") for n in files)

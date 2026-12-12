@@ -106,13 +106,16 @@ def _zip_filename(project_name: str, page_name: str) -> str:
     return f"replication_{safe_p}_{name_id(page_name)}.zip"
 
 
-def _package_tree(safe_project: str, safe_page: str, is_scto: bool) -> str:
+def _package_tree(
+    safe_project: str, safe_page: str, is_scto: bool, include_data_dict: bool = False
+) -> str:
     """Return the zip contents as a plain-text directory tree."""
     surveys_line = (
         f"│   ├── 1_surveys/{safe_page}_questionnaire.xlsx\n"
         if is_scto
         else "│   ├── 1_surveys/\n"
     )
+    data_dict_line = "│   │   ├── data-dict.yaml\n" if include_data_dict else ""
     return (
         f"replication_{safe_project}_{safe_page}/\n"
         f"├── README.md\n"
@@ -120,7 +123,7 @@ def _package_tree(safe_project: str, safe_page: str, is_scto: bool) -> str:
         f"{surveys_line}"
         f"│   ├── 2_codebooks/\n"
         f"│   │   ├── codebook.csv\n"
-        f"│   │   ├── data-dict.yaml\n"
+        f"{data_dict_line}"
         f"│   │   └── codebook.xlsx      (generated when scripts are run)\n"
         f"│   └── 3_notes/\n"
         f"├── 2_scripts/\n"
@@ -342,10 +345,17 @@ def _render_stata_names(project_id: str, alias: str) -> bool:
     return bool(errors)
 
 
-def _render_package_preview(safe_project: str, safe_page: str, is_scto: bool) -> None:
+def _render_package_preview(
+    safe_project: str, safe_page: str, is_scto: bool, include_data_dict: bool = False
+) -> None:
     """Render the collapsible zip-contents preview."""
     with st.expander("What's inside the zip?", expanded=False):
-        st.code(_package_tree(safe_project, safe_page, is_scto), language="text")
+        st.code(
+            _package_tree(
+                safe_project, safe_page, is_scto, include_data_dict=include_data_dict
+            ),
+            language="text",
+        )
 
 
 # ── Page ──────────────────────────────────────────────────────────────────────
@@ -416,12 +426,25 @@ with page_name_col:
         "name, or the computer login if no name was set. Check this to leave "
         "that column blank in the package. The project's own log is not changed."
     )
+    include_data_dict = bool(
+        st.checkbox(
+            "Include data-dict.yaml",
+            value=False,
+            key="_replication_include_data_dict",
+        )
+    )
+    st.caption(
+        "Adds a machine-readable data dictionary (data-dict.yaml) for the "
+        "Python route, built from this dataset's dictionary. It has labels, "
+        "choice lists and PII flags only when the dataset has a dictionary "
+        "(Import page); otherwise it lists each column's type."
+    )
 
 alias: str = ""
 key_col: str = ""
 
 # Clear any previously built zip when the page or export options change.
-build_settings = (selected_page, exclude_reviewer_names)
+build_settings = (selected_page, exclude_reviewer_names, include_data_dict)
 if st.session_state.get("_replication_build_settings") != build_settings:
     st.session_state.pop("_replication_zip", None)
     st.session_state.pop("_replication_filename", None)
@@ -482,6 +505,7 @@ if st.button(
             exclude_reviewer_names=exclude_reviewer_names,
             on_warning=build_warnings.append,
             stata_name_edits=load_stata_name_edits(project_id, alias),
+            include_data_dict=include_data_dict,
         )
         build_status.update(label="Package ready!", state="complete", expanded=False)
 
@@ -526,4 +550,5 @@ if selected_page and alias:
         safe_project,
         name_id(selected_page),
         is_scto,
+        include_data_dict,
     )

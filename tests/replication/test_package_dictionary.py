@@ -9,12 +9,14 @@ import zipfile
 from unittest.mock import Mock
 
 import pytest
+import yaml
 from openpyxl import load_workbook
 
 from datasure.connectors.local import FileConfig, import_local_file
 from datasure.connectors.scto import FormConfig, SurveyCTOClient
 from datasure.processing import data_dictionary as dd
 from datasure.replication.package_builder import build_replication_package
+from datasure.utils.duckdb_utils import duckdb_get_table, duckdb_save_table
 from datasure.utils.import_log import (
     save_dictionary_settings,
     save_local_dataset,
@@ -65,7 +67,9 @@ def _save_template(alias: str, mode: str, variables, choices=None) -> None:
     save_dictionary_settings(PROJECT, alias, mode, template)
 
 
-def _package(alias: str, form_id: str = "") -> zipfile.ZipFile:
+def _package(
+    alias: str, form_id: str = "", include_data_dict: bool = False
+) -> zipfile.ZipFile:
     data = build_replication_package(
         project_id=PROJECT,
         project_name="P",
@@ -73,6 +77,7 @@ def _package(alias: str, form_id: str = "") -> zipfile.ZipFile:
         alias=alias,
         key_col="KEY",
         form_id=form_id,
+        include_data_dict=include_data_dict,
     )
     return zipfile.ZipFile(io.BytesIO(data))
 
@@ -116,3 +121,89 @@ def test_a_surveycto_workbook_has_the_overlay_applied(farm):
     assert variables["owner"]["label"] == "Farm owner"
     assert variables["owner"]["pii_status"] == "cleared_by_template"
     assert variables["village"]["label"] == "Village"
+
+
+def _prepare(alias: str) -> None:
+    """Save the raw data as the prepped data, as a project that ran Prep has."""
+    duckdb_save_table(PROJECT, duckdb_get_table(PROJECT, alias, "raw"), alias, "prep")
+
+
+def _data_dict(package: zipfile.ZipFile) -> dict[str, dict]:
+    path = next(
+        n for n in package.namelist() if n.endswith("2_codebooks/data-dict.yaml")
+    )
+    doc = yaml.safe_load(package.read(path))
+    return {c["name"]: c for c in doc["tables"][0]["columns"]}
+
+
+def _value_labels(column: dict) -> str:
+    """The YAML's enum values in the workbook's ``value_labels`` format."""
+    return "; ".join(f"{code} = {label}" for code, label in column["values"].items())
+
+
+def test_data_dict_yaml_is_left_out_by_default(farm):
+    names = _package(farm, form_id="farm").namelist()
+    assert not any(n.endswith("data-dict.yaml") for n in names)
+
+
+def test_data_dict_yaml_matches_the_surveycto_workbook_with_template_edits(farm):
+    _save_template(
+        farm, dd.AUTO_TEMPLATE, [HEADER, ["owner", "Farm owner", "", "", "", "no"]]
+    )
+    _prepare(farm)
+    package = _package(farm, form_id="farm", include_data_dict=True)
+    variables = _variables(package)
+    columns = _data_dict(package)
+
+    assert columns["owner"]["label"] == "Farm owner"  # the template edit
+    labelled = [n for n, c in columns.items() if "label" in c]
+    enums = [n for n, c in columns.items() if c.get("type") == "enum"]
+    assert len(labelled) > 1, columns
+    assert enums, columns
+    for name in labelled:
+        assert columns[name]["label"] == variables[name]["label"], name
+    for name in enums:
+        assert _value_labels(columns[name]) == variables[name]["value_labels"], name
+
+
+def test_data_dict_yaml_marks_the_workbooks_pii_columns_restricted(farm):
+    _prepare(farm)
+    package = _package(farm, form_id="farm", include_data_dict=True)
+    variables = _variables(package)
+    columns = _data_dict(package)
+    flagged = {
+        name
+        for name, row in variables.items()
+        if row["pii_status"] in ("contains_pii", "may_contain_pii")
+    }
+    assert flagged
+    restricted = {n for n, c in columns.items() if c.get("display") == "restricted"}
+    assert flagged & set(columns) <= restricted
+
+
+def test_data_dict_yaml_takes_an_upload_templates_choice_labels(upload):
+    _save_template(
+        upload,
+        dd.TEMPLATE,
+        [
+            HEADER,
+            ["hhid", "Household"],
+            ["sex", "Sex", "select_one sex", "sex", "", "no"],
+        ],
+        [CHOICES_HEADER, ["sex", 1, "Male"], ["sex", 2, "Female"]],
+    )
+    _prepare(upload)
+    columns = _data_dict(_package(upload, include_data_dict=True))
+    assert columns["hhid"]["label"] == "Household"
+    # sex is numeric in the data, so its choices go in the description.
+    assert "`1` Male; `2` Female" in columns["sex"]["description"]
+
+
+def test_data_dict_yaml_for_mode_none_has_types_only(upload):
+    save_dictionary_settings(PROJECT, upload, dd.NONE, None)
+    _prepare(upload)
+    columns = _data_dict(_package(upload, include_data_dict=True))
+    assert columns == {
+        "hhid": {"name": "hhid", "description": "Type: number."},
+        "sex": {"name": "sex", "description": "Type: number."},
+    }
