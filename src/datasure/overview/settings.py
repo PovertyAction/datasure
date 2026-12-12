@@ -111,7 +111,7 @@ def load_summary_report(path: str | Path) -> SummaryReportSettings:
     """
     try:
         return SummaryReportSettings.model_validate(read_settings(path))
-    except (OSError, json.JSONDecodeError, ValidationError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValidationError):
         logger.warning("Could not read the Summary Report settings %s", path)
         return SummaryReportSettings()
 

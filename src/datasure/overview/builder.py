@@ -443,7 +443,12 @@ def project_totals(pages: Sequence[PageSummary]) -> Totals:
     progress = [page.progress for page in pages if page.progress is not None]
     interviews = sum(p.achieved for p in progress)
     # A page without a date column has no change, so neither has the total.
-    interviews_change = _sum_or_none(p.change for p in progress) if progress else None
+    # Every page counts, so a page without progress makes the total partial.
+    interviews_change = (
+        _sum_or_none(page.progress.change if page.progress else None for page in pages)
+        if progress
+        else None
+    )
 
     target = percent = percent_change = None
     combinable = (
