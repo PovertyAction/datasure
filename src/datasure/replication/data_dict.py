@@ -42,7 +42,7 @@ def _parquet_kind(dtype: pl.DataType) -> str:
         return "datetime"
     if dtype in (pl.String, pl.Categorical, pl.Enum):
         return "string"
-    return "other"
+    return str(dtype).lower()
 
 
 def _bound(value: object) -> object:
@@ -177,7 +177,7 @@ def generate_data_dict(
         options = lists.get(variable.choices) if variable and variable.choices else None
         columns.append(
             _describe_column(
-                df[col], variable, options, bool(key_col) and col == key_col
+                df[col], variable, options, is_key=bool(key_col) and col == key_col
             )
         )
 

@@ -87,19 +87,14 @@ def generate_readme(
         "preparation and correction scripts (Stata do-files and equivalent",
         "Python/Polars scripts), and audit logs. Running the master script —",
         "in either language — reproduces the prepped and corrected datasets",
-        *(
-            [
-                "from the raw source. A pre-generated codebook and a data-dict.yaml",
-                "data dictionary are also included, along with Parquet copies of the",
-                "raw/prepped/corrected datasets so the package is usable without Stata.",
-            ]
+        (
+            "from the raw source. A pre-generated codebook and a data-dict.yaml"
             if include_data_dict
-            else [
-                "from the raw source. A pre-generated codebook is also included,",
-                "along with Parquet copies of the raw/prepped/corrected datasets so",
-                "the package is usable without Stata.",
-            ]
+            else "from the raw source. A pre-generated codebook is also included,"
         ),
+        *(["data dictionary are also included,"] if include_data_dict else []),
+        "along with Parquet copies of the raw/prepped/corrected datasets so",
+        "the package is usable without Stata.",
         "",
         "## Folder Structure",
         "",

@@ -176,6 +176,13 @@ class TestTypes:
         assert col["description"] == "Type: integer."
 
 
+class TestUnmappedTypes:
+    def test_a_time_column_names_its_type(self):
+        df = pl.DataFrame({"t": [datetime.time(8, 30)]})
+        col = _column(_generate(df, None), "t")
+        assert col == {"name": "t", "description": "Type: time."}
+
+
 class TestKeyColumn:
     def test_key_column_keeps_its_primary_key_constraint(self):
         df = pl.DataFrame({"key": ["uuid:1", "uuid:2"]})
