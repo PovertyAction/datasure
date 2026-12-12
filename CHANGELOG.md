@@ -9,6 +9,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Project Overview** (#432, `overview/settings.py`, `overview/builder.py`,
+  `views/project_overview_view.py`): an opt-in page, registered first under
+  "DQA Reports" in `app.py` when `SummaryReportSettings.shows_overview`
+  holds (enabled, with at least one existing page included). One bordered
+  card per included page, each in its own `st.fragment`: progress against
+  target with its basis (`resolve_progress`), latest submission, issues
+  still open and resolved, and the backcheck error rate or "Not
+  configured"; a page without survey rows shows "No data loaded yet". A
+  totals row adds the cards up (interviews, % of combined target, issues
+  found, resolved and still open), with changes over Summary's saved
+  comparison period (`health.saved_comparison_period`). The combined % is
+  only set when every included page has data, a target and the same
+  progress basis, and a total change only when every part has one.
+  `build_overview(project_id, settings, comparison)` is Streamlit-free and
+  computes no check: figures come from `catalogue.check_health_rows`, now
+  shared with `summary_check_health`, so they match Summary's rows and share
+  the headline cache. Rows that aren't ready are left out; a row that errors
+  is named on the card; a page that fails to load shows a generic error,
+  with the reason only logged. Aggregates only: no rows, IDs, GPS points,
+  free text, column names or reviewer names.
+- **Summary Report settings** (#432): a Summary Report section on Configure
+  Checks (`config_view._render_summary_report`) showing whether Project
+  Overview is on and which pages it includes, with a Set up / Edit button
+  opening a dialog (`summary_report_dialog`) prefilled with the saved
+  enable toggle, project title and description, and an include toggle per
+  page, keyed on
+  `page_name_id` so removing a page moves no include. Saved as
+  `settings/summary_report_settings.json` (`SummaryReportSettings`); an
+  unreadable file reads as the defaults (off). `ProjectConfigBundle` gains
+  `summary_report` (empty when the project has none saved, so older bundles
+  parse); apply keeps the target's own toggle, title and description when it
+  has saved settings, even saved off, takes the bundle's when it has none,
+  and adds the bundle's included pages (`merge_summary_report`).
+- **`CheckHeadline.rate`** (#432): an optional percentage beside the count;
+  `backchecks_headline` sets it to the total error rate the detail shows.
+
 - **Python replication scripts**: replication packages include Polars
   scripts and Parquet copies of the datasets alongside the Stata do-files,
   and the package README is Markdown (`README.md`)
@@ -610,6 +646,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Page loading moved out of the view template** (#432,
+  `checks/page_loading.py`): `load_data_with_fallback`, `load_page_config`
+  and `load_check_data` moved from `views/output_view_template.py`, which
+  re-exports them, so Project Overview loads pages without importing a page
+  script.
 - **GPS distances are vectorized** (#485, `checks/gpschecks/compute.py`):
   `detect_outliers_with_clusters` and `_calculate_comparison_distances` use
   the new `haversine_meters` Polars expression instead of geopy's per-row

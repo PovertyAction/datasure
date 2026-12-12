@@ -703,7 +703,11 @@ class TestBackchecksHeadline:
         # h2's age differs (31 vs 99): 1 of 3 values compared, as the check's
         # "Error Rate (Total)" shows.
         assert self._headline(setting_file) == CheckHeadline(
-            "1", "33.33% error rate", outstanding=1, resolved=0
+            "1",
+            "33.33% error rate",
+            outstanding=1,
+            resolved=0,
+            rate=33.33,
         )
 
     def _attribute(self, survey_value: str) -> None:
@@ -734,7 +738,11 @@ class TestBackchecksHeadline:
 
         # The error rate still counts the mismatch, as on the check.
         assert headline == CheckHeadline(
-            "0", "33.33% error rate", outstanding=0, resolved=1
+            "0",
+            "33.33% error rate",
+            outstanding=0,
+            resolved=1,
+            rate=33.33,
         )
 
     def test_an_attribution_whose_values_changed_no_longer_applies(self, setting_file):

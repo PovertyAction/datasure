@@ -18,9 +18,9 @@ from collections import OrderedDict
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import astuple, dataclass, replace
 from datetime import date
-from enum import StrEnum
+from enum import Enum, StrEnum
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, TypeVar
 
 import polars as pl
 
@@ -583,6 +583,43 @@ def render_health_header() -> None:
     section_header("Check health", ":material/health_and_safety:")
 
 
+def _period_keys(project_id: str) -> tuple[str, str]:
+    """The view state keys of the comparison period and the week start."""
+    return f"health_period__{project_id}", f"health_week_start__{project_id}"
+
+
+def saved_comparison_period(
+    project_view_file: str | Path, project_id: str
+) -> tuple[ComparisonPeriod, Weekday]:
+    """Return the comparison period and week start saved on Summary.
+
+    Read without Streamlit, for pages that use Summary's choice without
+    drawing the box, such as Project Overview. A value that is missing or
+    no longer valid gives the default.
+    """
+    period_key, week_key = _period_keys(project_id)
+    saved = ViewState(project_view_file, PERIOD_SCOPE).values()
+    return (
+        _enum_or_default(ComparisonPeriod, saved.get(period_key), DEFAULT_PERIOD),
+        _enum_or_default(Weekday, saved.get(week_key), DEFAULT_WEEK_START),
+    )
+
+
+_E = TypeVar("_E", bound=Enum)
+
+
+def _enum_or_default(enum_cls: type[_E], value: object, default: _E) -> _E:
+    """Return `value` as an `enum_cls` member, or `default` if it is not one.
+
+    The view file is JSON a person can edit, so a saved value may be any
+    JSON type, a list included.
+    """
+    try:
+        return enum_cls(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def render_comparison_period(
     project_view_file: str | Path, project_id: str
 ) -> tuple[ComparisonPeriod, Weekday]:
@@ -608,6 +645,7 @@ def render_comparison_period(
     import streamlit as st
 
     view = ViewState(project_view_file, PERIOD_SCOPE)
+    period_key, week_key = _period_keys(project_id)
     periods = [period.value for period in ComparisonPeriod]
     with st.expander("Comparison period", icon=":material/date_range:"):
         left, right = st.columns([3, 1])
@@ -620,7 +658,7 @@ def render_comparison_period(
                 "with that many days ago; Week and Month with the start of this "
                 "week or month.",
                 **view.bind(
-                    f"health_period__{project_id}",
+                    period_key,
                     options=periods,
                     index=periods.index(DEFAULT_PERIOD.value),
                 ),
@@ -631,7 +669,7 @@ def render_comparison_period(
                 WEEKDAYS,
                 disabled=period != ComparisonPeriod.WEEK,
                 **view.bind(
-                    f"health_week_start__{project_id}",
+                    week_key,
                     options=WEEKDAYS,
                     index=WEEKDAYS.index(DEFAULT_WEEK_START.value),
                 ),

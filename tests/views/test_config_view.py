@@ -351,6 +351,7 @@ class TestRenderNavigation:
 class TestMain:
     """Test main function."""
 
+    @patch("datasure.views.config_view._render_summary_report")
     @patch("datasure.views.config_view._render_navigation")
     @patch("datasure.views.config_view._render_configurations_display")
     @patch("datasure.views.config_view._render_configuration_actions")
@@ -367,6 +368,7 @@ class TestMain:
         mock_config_actions,
         mock_config_display,
         mock_navigation,
+        mock_summary_report,
     ):
         """Test that main function orchestrates all components correctly."""
         from datasure.views.config_view import main
@@ -389,8 +391,10 @@ class TestMain:
             "test_project", ["alias1", "alias2"]
         )
         mock_config_display.assert_called_once_with(mock_service)
+        mock_summary_report.assert_called_once_with("test_project", mock_service)
         mock_navigation.assert_called_once_with(mock_service)
 
+    @patch("datasure.views.config_view._render_summary_report")
     @patch("datasure.views.config_view._render_navigation")
     @patch("datasure.views.config_view._render_configurations_display")
     @patch("datasure.views.config_view._render_configuration_actions")
@@ -407,6 +411,7 @@ class TestMain:
         mock_config_actions,
         mock_config_display,
         mock_navigation,
+        mock_summary_report,
     ):
         """Test main function with empty alias list."""
         from datasure.views.config_view import main
@@ -456,6 +461,7 @@ class TestModuleLevelExecution:
 class TestIntegrationScenarios:
     """Integration tests for common scenarios."""
 
+    @patch("datasure.views.config_view._render_summary_report")
     @patch("datasure.views.config_view._render_navigation")
     @patch("datasure.views.config_view.render_configuration_table")
     @patch("datasure.views.config_view.remove_check_configuration_form")
@@ -476,6 +482,7 @@ class TestIntegrationScenarios:
         mock_remove_form,
         mock_render_table,
         mock_navigation,
+        mock_summary_report,
     ):
         """Test complete flow with existing configurations."""
         import streamlit as st
@@ -512,6 +519,7 @@ class TestIntegrationScenarios:
         assert mock_get_aliases.called
         assert mock_service_class.called
 
+    @patch("datasure.views.config_view._render_summary_report")
     @patch("datasure.views.config_view._render_navigation")
     @patch("datasure.views.config_view.remove_check_configuration_form")
     @patch("datasure.views.config_view.add_check_configuration_form")
@@ -526,6 +534,7 @@ class TestIntegrationScenarios:
         mock_add_form,
         mock_remove_form,
         mock_navigation,
+        mock_summary_report,
     ):
         """Test complete flow with no existing configurations."""
         import streamlit as st
@@ -567,6 +576,7 @@ class TestEdgeCases:
 
         assert result == "   "
 
+    @patch("datasure.views.config_view._render_summary_report")
     @patch("datasure.views.config_view._render_navigation")
     @patch("datasure.views.config_view._render_configurations_display")
     @patch("datasure.views.config_view._render_configuration_actions")
@@ -583,6 +593,7 @@ class TestEdgeCases:
         mock_config_actions,
         mock_config_display,
         mock_navigation,
+        mock_summary_report,
     ):
         """Test main with special characters in project ID."""
         from datasure.views.config_view import main
@@ -595,3 +606,188 @@ class TestEdgeCases:
         main()
 
         mock_service_class.assert_called_once_with("project-with-special_chars@123")
+
+
+class TestSummaryReportSection:
+    """The Summary Report section opens a dialog that sets up Project Overview."""
+
+    @pytest.fixture
+    def report_file(self, tmp_path):
+        path = tmp_path / "settings" / "summary_report_settings.json"
+        with patch("datasure.views.config_view.summary_report_path", return_value=path):
+            yield path
+
+    @pytest.fixture(autouse=True)
+    def _st(self, monkeypatch):
+        import streamlit as st
+
+        self.monkeypatch = monkeypatch
+        self.st = st
+
+    @staticmethod
+    def _service(*page_names):
+        service = Mock()
+        service.get_page_names.return_value = list(page_names)
+        return service
+
+    def _fill(self, page_names, toggles, title="", description="", clicked=None):
+        """Draw the dialog filled in; ``clicked`` is "Save", "Cancel" or None.
+
+        Returns st.rerun, which saving and cancelling call to close it.
+        """
+        from datasure.views.config_view import _summary_report_dialog_body
+
+        save, cancel = Mock(), Mock()
+        save.button.return_value = clicked == "Save"
+        cancel.button.return_value = clicked == "Cancel"
+        widgets = {
+            "toggle": Mock(side_effect=toggles),
+            "text_input": Mock(return_value=title),
+            "text_area": Mock(return_value=description),
+            "columns": Mock(return_value=[save, cancel]),
+            "rerun": Mock(),
+        }
+        for name, widget in widgets.items():
+            self.monkeypatch.setattr(self.st, name, widget)
+        _summary_report_dialog_body("project_1", list(page_names))
+        return widgets["rerun"]
+
+    def test_saving_sets_the_toggle_title_description_and_includes(self, report_file):
+        from datasure.overview.settings import load_summary_report
+
+        rerun = self._fill(
+            ["Household HFC", "Individual HFC"],
+            [True, False, True],
+            title="Endline 2026",
+            description="Three districts.",
+            clicked="Save",
+        )
+
+        saved = load_summary_report(report_file)
+        assert saved.enabled
+        assert (saved.title, saved.description) == ("Endline 2026", "Three districts.")
+        assert saved.included_pages == ["individual_hfc"]
+        rerun.assert_called_once()
+
+    def test_editing_starts_from_the_saved_settings(self, report_file):
+        from datasure.overview.settings import (
+            SummaryReportSettings,
+            save_summary_report,
+        )
+
+        save_summary_report(
+            report_file,
+            SummaryReportSettings(
+                enabled=True, title="Endline", included_pages=["endline"]
+            ),
+        )
+
+        self._fill(["Household HFC", "Endline"], [True, False, True])
+
+        toggles = [c.kwargs["value"] for c in self.st.toggle.call_args_list]
+        assert toggles == [True, False, True]
+        assert self.st.text_input.call_args.kwargs["value"] == "Endline"
+
+    def test_an_edit_saves_over_the_previous_settings(self, report_file):
+        from datasure.overview.settings import (
+            SummaryReportSettings,
+            load_summary_report,
+            save_summary_report,
+        )
+
+        save_summary_report(
+            report_file,
+            SummaryReportSettings(
+                enabled=True, title="Old", included_pages=["household_hfc"]
+            ),
+        )
+
+        self._fill(
+            ["Household HFC", "Endline"], [True, False, True], "New", clicked="Save"
+        )
+
+        saved = load_summary_report(report_file)
+        assert saved.title == "New"
+        assert saved.included_pages == ["endline"]
+
+    def test_includes_are_keyed_by_page_id_so_a_removed_page_moves_nothing(
+        self, report_file
+    ):
+        from datasure.overview.settings import (
+            SummaryReportSettings,
+            load_summary_report,
+            save_summary_report,
+        )
+
+        # Midline (between the two) was included and has been removed.
+        save_summary_report(
+            report_file,
+            SummaryReportSettings(enabled=True, included_pages=["midline"]),
+        )
+
+        self._fill(["Household HFC", "Endline"], [True, False, False], clicked="Save")
+
+        saved = load_summary_report(report_file)
+        assert saved.included_pages == ["midline"]
+        assert not saved.shows_overview(["household_hfc", "endline"])
+
+    @pytest.mark.parametrize("clicked", [None, "Cancel"])
+    def test_nothing_is_saved_without_save(self, report_file, clicked):
+        rerun = self._fill(["Household HFC"], [True, True], clicked=clicked)
+
+        assert not report_file.exists()
+        assert rerun.called == (clicked == "Cancel")
+
+    def _section(self, *page_names):
+        from datasure.views.config_view import _render_summary_report
+
+        for name in ("button", "markdown"):
+            self.monkeypatch.setattr(self.st, name, Mock())
+        _render_summary_report("project_1", self._service(*page_names))
+
+    def test_the_section_offers_set_up_before_anything_is_saved(self, report_file):
+        from datasure.views.config_view import summary_report_dialog
+
+        self._section("Household HFC")
+
+        button = self.st.button.call_args
+        assert "Set Up Project Overview" in button.args[0]
+        assert button.kwargs["on_click"] is summary_report_dialog
+        assert button.kwargs["args"] == ("project_1", ["Household HFC"])
+        assert "**Off**" in self.st.markdown.call_args[0][0]
+
+    def test_the_section_offers_edit_and_the_status_once_saved(self, report_file):
+        from datasure.overview.settings import (
+            SummaryReportSettings,
+            save_summary_report,
+        )
+
+        save_summary_report(
+            report_file,
+            SummaryReportSettings(enabled=True, included_pages=["endline"]),
+        )
+
+        self._section("Household HFC", "Endline")
+
+        assert "Edit Project Overview" in self.st.button.call_args.args[0]
+        status = self.st.markdown.call_args[0][0]
+        assert "**On**" in status
+        assert "1 of 2 pages included: Endline" in status
+
+    def test_the_status_says_when_it_is_on_but_hidden(self, report_file):
+        from datasure.overview.settings import (
+            SummaryReportSettings,
+            save_summary_report,
+        )
+
+        save_summary_report(report_file, SummaryReportSettings(enabled=True))
+
+        self._section("Household HFC")
+
+        assert "On, but hidden" in self.st.markdown.call_args[0][0]
+
+    def test_without_pages_it_says_to_add_one(self, report_file):
+        self._section()
+
+        assert "Add a check configuration" in self.st.info.call_args[0][0]
+        self.st.button.assert_not_called()
