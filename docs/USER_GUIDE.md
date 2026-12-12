@@ -812,7 +812,7 @@ pages are included.
 
 **What You'll Do**:
 
-- Open a check page from **DQA Reports** in the sidebar (one page per check
+- Open a check page from **DQA Reports** in the menu (one page per check
   configuration)
 - Move between the quality checks on that page
 - Review metrics and visualizations
@@ -1238,6 +1238,30 @@ is built without the dictionary and the page shows a note. To add it, turn
 **Refresh** on for the dataset on the Import page, click **Load data**, then
 build the package again. Server datasets have no dictionary, and local files
 have one only with a template.
+
+#### data-dict.yaml (optional)
+
+Check **Include data-dict.yaml** under **Page Name** to add
+`1_docs/2_codebooks/data-dict.yaml`, a machine-readable data dictionary in the
+[data-dict.yaml format](https://data-dict.tidyverse.org/) for Python, R and
+automated pipelines. It is off by default; unchecked, the package has no YAML
+file and the README doesn't mention one.
+
+The file describes `3_data/3_final/{survey}_corrected.parquet`, by its column
+names, and is built from the same dictionary as `{survey}_dictionary.xlsx`,
+template edits included:
+
+- each column's label, and for a select_one question its choice codes and
+  labels (from the choice list, not the data)
+- personal information (`pii: yes`) marked `display: restricted`
+- the key column marked `primary_key`
+- the lowest and highest value (`range`) of numeric and date columns that are
+  not personal information: the only values it takes from the data
+
+It has no sample values. The format needs sample values to state a text or
+plain number column's type, so for those columns the type is written in the
+column's description instead. For a dataset without a dictionary (mode None)
+the file lists each column with its type only.
 
 #### Stata variable names
 
