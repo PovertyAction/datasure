@@ -89,6 +89,13 @@ class TestFile:
 
         assert load_summary_report(path) == SummaryReportSettings()
 
+    def test_a_file_that_is_not_utf8_gives_the_defaults(self, tmp_path):
+        path = tmp_path / "summary_report_settings.json"
+        # 0x81 is invalid in UTF-8 and in cp1252, the Windows default.
+        path.write_bytes(b'{"title": "\x81"}')
+
+        assert load_summary_report(path) == SummaryReportSettings()
+
 
 class TestMerge:
     def test_an_unconfigured_project_takes_the_bundles_settings(self):

@@ -412,6 +412,28 @@ class TestSavedComparisonPeriod:
             "Monday",
         )
 
+    def test_a_saved_value_of_another_json_type_gives_the_default(self, tmp_path):
+        view_file = tmp_path / "project_view.json"
+        view_file.write_text(
+            json.dumps(
+                {
+                    "view_state": {
+                        "scopes": {
+                            "check_health": {
+                                f"health_period__{PROJECT_ID}": ["7 days"],
+                                f"health_week_start__{PROJECT_ID}": {"day": 1},
+                            }
+                        }
+                    }
+                }
+            )
+        )
+
+        assert saved_comparison_period(view_file, PROJECT_ID) == (
+            ComparisonPeriod.DAY,
+            "Sunday",
+        )
+
 
 class TestHeadlineCache:
     def test_headlines_are_cached_for_the_same_data_and_settings(self, tmp_path):
