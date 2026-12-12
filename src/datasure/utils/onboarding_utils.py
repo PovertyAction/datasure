@@ -292,19 +292,18 @@ class ImportDemoInfo:
         The sections below connect DataSure to real data sources. Your demo data is
         already imported, so you need no SurveyCTO server or credentials here. Read
         how a live project would import a SurveyCTO form, then scroll down to
-        **Preview Imported Data**.
+        **Preview**.
 
-        1. Under **Manage Credentials**, **Add Credentials** asks for your
+        1. Under **Connections**, **Add connection** asks for your
            **Server name**, **Email address** and **Password**.
            **Connect & Save Credentials** signs in and stores the password in your
            computer's secure keyring, never in the project.
-        2. Under **Import Data From Sources**, **Add Import Configuration** with
-           **Import Type** set to **SurveyCTO** asks you to
-           **Select Server Credentials**, **Select Form ID** and enter an
-           **Alias**, then **Add Form** adds the form to the import log.
+        2. **Add dataset** opens a dialog. Choose **SurveyCTO**, then pick the
+           **Server** and **Form** and enter an **Alias**. **Next: review** shows
+           a summary, and **Add dataset** puts the form on the list.
 
         You can open these forms to look around, but do not click
-        **Connect & Save Credentials** or **Add Form** in the demo.
+        **Connect & Save Credentials** or **Add dataset** in the demo.
     """
 
     @classmethod
@@ -360,7 +359,7 @@ class OnboardingSteps:
         duplicate household IDs, and inconsistent income reporting — exactly the kind
         of issues DataSure is designed to catch.
 
-        **:material/arrow_downward: What to do now:** Scroll down to **Preview Imported Data**,
+        **:material/arrow_downward: What to do now:** Scroll down to **Preview**,
         switch between the **demo_survey** and **demo_backcheck** datasets to explore the data,
         then click **Prepare Your Data** to continue.
         """,
@@ -453,8 +452,8 @@ class OnboardingSteps:
         - **Exploration:** Descriptive Stats
 
         **Before you correct or accept anything:** open **:material/person: Reviewer:**
-        in the sidebar, below the page list and just above **Demo Help**, and type
-        your name under **Reviewer name**.
+        in the sidebar, just above **Demo Help**, and type your name under
+        **Reviewer name**.
         DataSure records it as the user on every correction and acceptance, for
         example in the Correction Log. Left blank, your computer login is used.
         The name is saved for the whole app, so it stays set after the demo.
@@ -477,13 +476,14 @@ class OnboardingSteps:
         A replication package shares the data; a configuration file shares the
         setup, so a colleague can start the same project. Export it before you build
         the package: ticking the PII confirmation at the end completes the demo.
-        1. Open **Start Here** in the sidebar. On the **{DEMO_PROJECT_NAME}** row,
-           click **Export**.
+        1. Open **Start Here** in the navigation menu. On the
+           **{DEMO_PROJECT_NAME}** row, click **Export**.
         2. Keep **Include record-level decisions (corrections and backcheck
            attribution)** ticked to include your corrections, or untick it to share
            only the setup.
         3. Click **Download configuration** to save the `.json` file.
-        4. Click **Export Replication Package** in the sidebar to come back here.
+        4. Click **Export Replication Package** in the navigation menu to come back
+           here.
 
         For your own projects, the **More** menu on each Start Here row also has
         **Update from configuration**, which applies a configuration file to an
@@ -556,7 +556,7 @@ class OnboardingSteps:
            **Outliers & Constraints** in the quality reports: the value is no longer
            flagged, and the Check health row on Summary counts it as resolved.
 
-        **Next:** Use the navigation button below or click **Replication Package** in the sidebar to proceed to the final step — exporting a Stata replication package of your corrected dataset.
+        **Next:** Use the navigation button below or click **Replication Package** in the navigation menu to proceed to the final step — exporting a Stata replication package of your corrected dataset.
         """,
     }
 

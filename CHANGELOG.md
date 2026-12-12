@@ -9,6 +9,159 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Python replication scripts**: replication packages include Polars
+  scripts and Parquet copies of the datasets alongside the Stata do-files,
+  and the package README is Markdown (`README.md`)
+  - An **Include data-dict.yaml** checkbox (off by default, #506) adds
+    `1_docs/2_codebooks/data-dict.yaml`, built by
+    `replication/data_dict.generate_data_dict` from the same
+    `DataDictionary` as `{survey}_dictionary.xlsx`: labels, enum values from
+    choice lists, `display: restricted` for `pii: yes` and `primary_key` on
+    the key column. It holds no sample values; the only values from the data
+    are the `range` of non-PII numeric and date columns. Columns whose spec
+    type needs `examples` give their type in `description`. Without a
+    dictionary, each column has its type only. Unchecked, neither the file
+    nor its README lines are in the package
+  - `codebook.csv`'s sample values keep the data's order
+    (`unique(maintain_order=True)`), so rebuilding a package gives the same
+    file
+  - `py_prep_script_generator` embeds the app's own logic in
+    `3_prepare_data.py` instead of re-deriving it: `_remove_rows` (the
+    remove-masks of `RemoveRowsOperation._remove_by_condition`, rows with an
+    unknown condition kept, `""` as missing), `_drop_rows_by_index`
+    (`row_index.parse_row_indices` spans resolved against the row count at
+    run time, so negative positions work) and `_parse_flexible_datetime`
+    with `models.enums.DATETIME_FORMATS`, the list `prep.py` now reads too.
+    It translates every transform the app has, `to string` and `to number`
+    included, plus copy-of-column and rename steps
+  - `4_corrections.py` writes each new value as text and `_set_value` casts
+    it to the column's type at run time, as
+    `CorrectionProcessor._apply_modify_value` does, so `"007"` in a text
+    column stays `"007"`. Corrections and prep steps whose log `status` is
+    `Failed` are written as skipped comments
+  - A step the Python generator cannot translate gets a `NOTE` instead of
+    stopping the build, and `generate_prepare_data_script_py(on_warning=…)`
+    reports it on the Replication page, as the Stata generator does
+  - The scripts write `{survey}_prepped_replicated.parquet` and
+    `{survey}_corrected_replicated.parquet` (`REPLICATED_SUFFIX`), so a run
+    never overwrites the bundled copies of DataSure's own data
+  - Free text in generated comments (a correction's reason, a step's
+    description) is put on one line, so a line break in it can't become code
+
+- **Page menu on top for hosts**: with the `DATASURE_NAV_POSITION`
+  environment variable set to `top` (`app.NAV_POSITION_ENV_VAR`), `app.py`
+  passes `position="top"` to `st.navigation`, so a host that shows DataSure
+  beside its own side menu doesn't get two. The same pages are registered;
+  the last group is labelled "Corrections and export" in the top bar, where
+  the sidebar's `---` divider would be a nameless drop-down. The sidebar
+  keeps the reviewer setting, demo help and links. Any other value, or none,
+  leaves the menu in the sidebar. The Descriptive Stats hint now says "in the
+  menu" instead of "in the sidebar"
+
+- **Open a project from the URL**: `app.py` reads `?project=<project_id>` at
+  the start of a session and opens that project if it is registered, so a
+  host that embeds DataSure can link to a project and page (for example
+  `/prep_view?project=abc12345`) instead of landing on the home page. An
+  unknown ID is ignored; a project that can't be opened (unreadable registry
+  or a failed output-view sync) shows an error and leaves no project open
+  instead of stopping the page. The parameter is applied once per session
+  (`st_url_project_applied`, kept across Exit Demo), so choosing another
+  project in the app is not undone. Stamping `last_used` moved to
+  `project_registry.stamp_last_used`, shared by the home page and the URL
+  parameter; it logs a registry it can't write instead of raising.
+- **Data dictionaries on the Import page** (#462,
+  `processing/data_dictionary.py`, `utils/dictionary_ui.py`): each dataset
+  has a dictionary mode, stored in the import log's `dictionary` column:
+  Auto (SurveyCTO and local `.dta` default: #398's `build_form_dictionary`,
+  or for a `.dta` file `stata_dictionary`, its labels and inferred types),
+  Auto + template, Template (other uploads) or None (their default). Templates are Excel workbooks
+  (Variables: `variable`, `label`, `type`, `choices`, `relevance`, `pii`;
+  Choices: `list_name`, `value`, `label`); their rows are kept by alias in
+  the new `dictionary_overlays` table in `logs.duckdb` and deleted with the
+  dataset. `check_template` reports every error (missing `variable`
+  column, an empty template, duplicate variables, undefined lists, columns
+  of one question given different types, lists or relevance, repeated
+  codes, non-numeric codes on numeric variables other than select_multiple
+  binaries) and warning (variables not in the data or form, unknown types,
+  unreadable relevance, checked against the form's question names and
+  repeats) with its sheet and row. Auto + template merges per cell, a
+  question-wide value set on one column applies to all its columns, a row
+  naming a question (`tools`, `plot_size`) applies to each of its columns
+  without a row of its own, a template list replaces the auto list of the same name, and the overlay is
+  reapplied by name after a new form version. Template `relevance` feeds the
+  skip-aware stats, Template mode counts the project's missing codes apart
+  from answers, and template `pii` overrides the rule-based flag
+  (`contains_pii` / `cleared_by_template`).
+  Rows show a dictionary badge (with **Add one** for None) and a
+  **Dictionary** menu item opening a dialog with the mode, **Download
+  pre-filled template**, the upload, the check report, a preview and Save
+  (disabled on errors); the add dialog has a Dictionary step between
+  Connection and Review, which keeps an uploaded template when you go Back
+  and starts again when you change the source; the preview's Dictionary tab shows the dictionary
+  with template values marked and **Download dictionary (.xlsx)**, built
+  only while the tab is open. Local `.dta` imports keep their variable and
+  value labels (`stata_labels` in `logs.duckdb`, from
+  `polars_readstat.ScanReadstat`) for their Auto dictionary. Before a
+  dataset's data loads, the pre-filled template is filled once from its
+  source: a local file's first 10,000 rows (`read_data_sample`) and `.dta`
+  labels, or a SurveyCTO form's compiled XML (`download_saved_form_xml`,
+  `form_template_dictionary`, one row per question); a source it can't
+  read gives a blank template with a note why. The
+  replication package writes the dictionary workbook for every alias with a
+  dictionary, uploads included (`dictionary_workbook`); `codebook.csv` is
+  unchanged for the others. `FormDictionary` now keeps its cast `table` and
+  `sentinels` so stats can be recounted, and `surveycto.codebook` exposes
+  `choice_list_name`, `choice_rows` and `add_sheet`
+
+- **Load data keeps the app on the Import page** (`views/import_view.py`,
+  `app.py`, #490): opening another page during a load started a new script
+  run and stopped the load partway through a dataset, sometimes before its
+  prep and corrections were reapplied. **Load data** now sets
+  `st_import_running`; while it is set the app has only the Import page,
+  with its menu hidden (so the sidebar logo is no longer a link home either),
+  and the Import page shows only the load progress. The flag is always cleared, even
+  when the load raises, and the outcome shows once the full page returns.
+- **Load data progress** (`views/import_view.py`,
+  `utils/dataset_list.py`): one `st.status` for the whole load, whose label
+  names the dataset and stage ("Loading 2 of 4: household_survey ·
+  downloading from SurveyCTO"), with one progress bar for the batch and one
+  line per dataset (rows, new SurveyCTO rows, time, or the error).
+  `LoadResult`, `result_line` and `load_outcome` (no Streamlit) build the
+  lines and the final label; the status ends in the error state, and open,
+  when any dataset failed, instead of always saying "Data loaded
+  successfully!". A failed dataset no longer stops the batch or rebuilds
+  its prep and corrected data, and keeps its imported copy. The page calls
+  `SurveyCTOClient.import_data` and the new `connectors/local.import_local_file`
+  (which raises `LocalImportError` and returns the row count) instead of
+  `download_forms` and `load_local_data`, which keep their messages for the
+  project bundle import. `local.read_data_file` is the raising reader behind
+  `load_data_efficiently`. Media download bars clear when a field finishes
+
+- **Import page around a dataset list** (#461, `views/import_view.py`,
+  `utils/import_ui.py`): the import-log grid and the three popover sections
+  are replaced by a header with **Add dataset**, a **Connections** expander
+  (add and remove a connection, keyring diagnostics; open only while nothing
+  is connected), one bordered row per dataset with a source badge, details,
+  row count, last load and Refresh / Load / Media toggles (Media disabled
+  with a tooltip for local and demo datasets) and an Edit / Remove menu, an
+  All / SurveyCTO / Local filter above 8 datasets, **Load data** with a
+  summary, and a preview with Data | Dictionary tabs. Add and Edit share a
+  `st.dialog` with Source → Connection → Review steps and Back; nothing is
+  written before Review is confirmed. The local-file step checks the path
+  live (exists, supported type, `.xlsx` sheets). Adding still only
+  registers a dataset and Load data still imports.
+  `utils/dataset_list.build_dataset_list` (no Streamlit) turns the import
+  log and load information into the rows, the Load data summary, the filter
+  flag and the empty state. `utils/import_log.py` (no Streamlit) owns
+  writing the import log: `save_local_dataset`, `save_surveycto_dataset`
+  (an edit now also updates `username`), `set_dataset_flag` and
+  `remove_dataset`, plus `record_load` / `get_load_info` over a new
+  `dataset_loads` table in `logs.duckdb` (`duckdb_utils.save_dataset_load`,
+  `load_dataset_load_times`, `delete_dataset_load`, `duckdb_row_counts`);
+  removing a dataset deletes its load record too. Removing a connection now
+  asks first (`confirm_dialog`). The demo's SurveyCTO guidance names the new
+  labels
+
 - **Why a GPS point is an outlier** (#487, `checks/gpschecks/compute.py`):
   `detect_outliers_with_clusters` and `detect_outliers_with_lof` add an
   `outlier_reason` column (None for points that are not outliers), shown in

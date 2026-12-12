@@ -7,7 +7,7 @@ No Streamlit: views and checks call these functions.
 
 import io
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import polars as pl
 import pyarrow as pa
@@ -37,11 +37,18 @@ class FormDictionary:
     stats : list[dict]
         One row per column from ``stats_rows``: counted only over the rows where
         the question was asked, with the missing codes set apart.
+    table : pa.Table | None
+        The cast table the stats were counted on, so they can be counted
+        again with a dictionary template's relevance.
+    sentinels : dict[int, str]
+        The project's missing codes the stats set apart.
     """
 
     questions: list[dict]
     dictionary: dict
     stats: list[dict]
+    table: pa.Table | None = field(default=None, compare=False, repr=False)
+    sentinels: dict[int, str] = field(default_factory=dict)
 
 
 def sentinels_from_missing_codes(missing_codes: pl.DataFrame) -> dict[int, str]:
@@ -111,7 +118,11 @@ def build_form_dictionary(
     blocks = classify(table, dictionary, questions, PiiConfig(), None)
     attach(dictionary, blocks, questions, [])
     return FormDictionary(
-        questions, dictionary, stats_rows(table, questions, dictionary, sentinels)
+        questions,
+        dictionary,
+        stats_rows(table, questions, dictionary, sentinels),
+        table,
+        sentinels,
     )
 
 
