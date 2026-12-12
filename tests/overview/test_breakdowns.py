@@ -2,6 +2,7 @@
 
 import pytest
 
+from datasure.checks.progress import GroupTargets
 from datasure.overview.breakdowns import (
     HIDDEN,
     OTHER,
@@ -136,3 +137,117 @@ class TestSecondarySuppression:
         groups = group_table({"a": 30, "b": 9}, {}, threshold=5)
 
         assert all(g.hidden is Hidden.NONE for g in groups)
+
+
+def _targets(**units: tuple[int, int]) -> GroupTargets:
+    """Targets where each value names its own unit: value=(target, completed)."""
+    return GroupTargets(
+        level="village",
+        keys={label: label for label in units},
+        targets={label: target for label, (target, _) in units.items()},
+        completed={label: done for label, (_, done) in units.items()},
+        target=sum(target for target, _ in units.values()),
+        achieved=sum(done for _, done in units.values()),
+    )
+
+
+class TestTargets:
+    def test_each_group_has_its_target_and_completed_share_of_it(self):
+        targets = _targets(a=(40, 20), b=(10, 10))
+
+        groups = _by_label(group_table({"a": 30, "b": 12}, {}, 5, targets))
+
+        assert (groups["a"].target, groups["a"].percent) == (40, pytest.approx(50))
+        assert groups["a"].cells(with_targets=True) == (
+            "30",
+            "71.4%",
+            "0",
+            "40",
+            "50.0%",
+        )
+        assert (groups["b"].target, groups["b"].percent) == (10, pytest.approx(100))
+
+    def test_a_value_the_tracking_dataset_has_no_target_for_shows_none(self):
+        groups = _by_label(group_table({"a": 30, "z": 9}, {}, 5, _targets(a=(40, 20))))
+
+        assert (groups["z"].target, groups["z"].percent) == (None, None)
+        assert groups["z"].cells(with_targets=True)[3:] == ("—", "—")
+
+    def test_other_sums_its_groups_targets_counting_each_unit_once(self):
+        counts = {**_counts(15, size=50), "x1": 8, "x2": 7}
+        targets = _targets(**{label: (60, 30) for label in counts})
+        # Two spellings of one unit, as with leading zeros stripped.
+        targets.keys["x2"] = "x1"
+
+        other = group_table(counts, {}, 5, targets)[-1]
+
+        assert (other.label, other.target) == (OTHER, 60)
+        # The unit's 30 completed IDs, once.
+        assert other.percent == pytest.approx(50)
+
+    def test_other_with_no_targeted_group_has_no_target(self):
+        counts = {**_counts(15, size=50), "x1": 8, "x2": 7}
+        targets = _targets(**{label: (60, 30) for label in _counts(15)})
+
+        other = group_table(counts, {}, 5, targets)[-1]
+
+        assert (other.target, other.percent) == (None, None)
+
+    def test_suppressed_groups_hide_their_target_figures_too(self):
+        targets = _targets(a=(40, 20), b=(30, 9), c=(30, 9), d=(5, 2))
+
+        groups = _by_label(
+            group_table({"a": 30, "b": 20, "c": 9, "d": 2}, {}, 5, targets)
+        )
+
+        assert (groups["d"].target, groups["d"].percent) == (None, None)
+        assert groups["d"].cells(with_targets=True) == ("<5",) * 5
+        assert (groups["c"].target, groups["c"].percent) == (None, None)
+        assert groups["c"].cells(with_targets=True) == (HIDDEN,) * 5
+
+    def test_a_suppressed_group_with_a_target_hides_the_smallest_targeted_one(self):
+        # The page's completed IDs show on its progress card. Hiding "c", which
+        # has no target, would leave "d"'s completed IDs as that total minus
+        # the shown groups' completed IDs.
+        targets = _targets(a=(40, 20), b=(30, 9), d=(5, 2))
+
+        groups = _by_label(
+            group_table({"a": 30, "b": 20, "c": 9, "d": 2}, {}, 5, targets)
+        )
+
+        assert groups["d"].hidden is Hidden.PRIMARY
+        assert groups["b"].hidden is Hidden.SECONDARY
+        assert groups["c"].hidden is Hidden.NONE
+
+    def test_a_suppressed_group_without_a_target_hides_the_smallest(self):
+        targets = _targets(a=(40, 20), b=(30, 9))
+
+        groups = _by_label(
+            group_table({"a": 30, "b": 20, "c": 9, "d": 2}, {}, 5, targets)
+        )
+
+        assert groups["c"].hidden is Hidden.SECONDARY
+
+    def test_values_naming_one_unit_share_a_row(self):
+        # "01" and "1" name one unit, as with leading zeros stripped.
+        targets = _targets(**{"1": (40, 20), "2": (30, 9)})
+        targets.keys["01"] = "1"
+
+        groups = group_table({"01": 2, "1": 30, "2": 20}, {"01": 1}, 5, targets)
+
+        assert [(g.label, g.count, g.issues, g.target) for g in groups] == [
+            ("01 / 1", 32, 1, 40),
+            ("2", 20, 0, 30),
+        ]
+        assert groups[0].percent == pytest.approx(50)
+
+    def test_without_targets_values_keep_their_own_rows(self):
+        groups = group_table({"01": 6, "1": 30}, {}, 5)
+
+        assert [g.label for g in groups] == ["1", "01"]
+
+    def test_without_targets_groups_have_three_cells(self):
+        (group,) = group_table({"a": 30}, {}, 5)
+
+        assert group.target is None
+        assert group.cells() == ("30", "100.0%", "0")

@@ -18,12 +18,10 @@ import polars as pl
 import streamlit as st
 
 from datasure.checks.health import saved_comparison_period
-from datasure.checks.progress import LINE_COLOR, TARGET_COLOR
 from datasure.overview.activity import ActionCounts, Effort, WeeklyCount
 from datasure.overview.breakdowns import (
     NO_NUMBER,
     Breakdown,
-    Hidden,
     page_breakdown,
 )
 from datasure.overview.builder import (
@@ -57,6 +55,12 @@ from datasure.utils.nav_ui import PROJECT_VIEW_FILE
 from datasure.utils.ui_utils import metric_row, page_header, section_header
 
 logger = logging.getLogger(__name__)
+
+# IPA orange leads every chart; the rest tell stacked pages apart.
+ORANGE = "#f26529"
+SERIES_COLORS = (ORANGE, "#155240", "#f5cb57", "#4d5e90", "#c9c9c8", "#8c3b1a")
+# The target line, dashed, apart from the orange progress line.
+TARGET_LINE_COLOR = "#155240"
 
 TITLE = "Project Overview"
 DETAILS_KEY = "project_overview_details_page"
@@ -290,16 +294,38 @@ def _render_effort(effort: Effort, since: str) -> None:
     )
 
 
-def _weekly_frame(counts: Sequence[WeeklyCount]) -> pl.DataFrame:
-    """The counts as a frame for a bar chart stacked by page."""
-    return pl.DataFrame(
-        {
-            "Week": [c.week for c in counts],
-            "Page": [c.page for c in counts],
-            "Count": [c.count for c in counts],
-        },
-        schema={"Week": pl.Date, "Page": pl.String, "Count": pl.Int64},
+def _weekly_figure(counts: Sequence[WeeklyCount]) -> go.Figure:
+    """Weekly counts as bars stacked by page, the first page in orange.
+
+    The count axis starts at 0: counts are never negative.
+    """
+    pages = list(dict.fromkeys(c.page for c in counts))
+    fig = go.Figure()
+    for page, color in zip(pages, _series_colors(len(pages)), strict=True):
+        rows = [c for c in counts if c.page == page]
+        fig.add_trace(
+            go.Bar(
+                x=[c.week for c in rows],
+                y=[c.count for c in rows],
+                name=page,
+                marker_color=color,
+            )
+        )
+    fig.update_layout(
+        barmode="stack",
+        height=300,
+        margin={"l": 0, "r": 0, "t": 10, "b": 0},
+        legend={"orientation": "h", "y": -0.25},
+        showlegend=len(pages) > 1,
+        xaxis_title="Week starting",
     )
+    fig.update_yaxes(rangemode="nonnegative", tickformat=",d")
+    return fig
+
+
+def _series_colors(n: int) -> list[str]:
+    """One color per series, orange first, repeating past the palette."""
+    return [SERIES_COLORS[i % len(SERIES_COLORS)] for i in range(n)]
 
 
 def _render_weekly_chart(title: str, counts: Sequence[WeeklyCount], empty: str) -> None:
@@ -307,15 +333,7 @@ def _render_weekly_chart(title: str, counts: Sequence[WeeklyCount], empty: str) 
     if not counts:
         st.caption(empty)
         return
-    st.bar_chart(
-        _weekly_frame(counts),
-        x="Week",
-        y="Count",
-        color="Page",
-        stack=True,
-        x_label="Week starting",
-        y_label="",
-    )
+    st.plotly_chart(_weekly_figure(counts), width="stretch")
 
 
 def _render_weekly(activity: Activity) -> None:
@@ -392,7 +410,6 @@ def _render_details(details: PageDetails) -> None:
             icon=":material/error:",
         )
         return
-    _render_corrections_by_check(details.corrections_by_check)
     _render_actions(details.actions)
 
 
@@ -428,15 +445,20 @@ def _breakdown_section(
 
 
 def _breakdown_frame(breakdown: Breakdown) -> pl.DataFrame:
-    """The breakdown table: each group's cells, then the page total."""
-    rows = [(group.label, *group.cells()) for group in breakdown.groups]
+    """The breakdown table: each group's cells, then the page total.
+
+    Target and % of target are shown when the groups have targets.
+    """
+    targets = breakdown.has_targets
+    rows = [(group.label, *group.cells(targets)) for group in breakdown.groups]
     issues = NO_NUMBER if breakdown.issues is None else f"{breakdown.issues:,}"
-    rows.append(("All submissions", f"{breakdown.submissions:,}", "100.0%", issues))
-    return pl.DataFrame(
-        rows,
-        schema=["Group", "Submissions", "Share", "Open issues"],
-        orient="row",
-    )
+    total = ["All submissions", f"{breakdown.submissions:,}", "100.0%", issues]
+    schema = ["Group", "Submissions", "Share", "Open issues"]
+    if targets:
+        total += [_count(breakdown.target), _percent(breakdown.percent, 1)]
+        schema += ["Target", "% of target"]
+    rows.append(tuple(total))
+    return pl.DataFrame(rows, schema=schema, orient="row")
 
 
 def _render_breakdown(breakdown: Breakdown) -> None:
@@ -449,23 +471,30 @@ def _render_breakdown(breakdown: Breakdown) -> None:
             icon=":material/lock:",
         )
     st.dataframe(_breakdown_frame(breakdown), hide_index=True, width="stretch")
-    shown = [g for g in breakdown.groups if g.hidden is Hidden.NONE]
-    if shown:
-        st.bar_chart(
-            pl.DataFrame(
-                {
-                    "Group": [g.label for g in shown],
-                    "Submissions": [g.count for g in shown],
-                }
-            ),
-            x="Group",
-            y="Submissions",
-            horizontal=True,
-            sort=False,
-            x_label="",
-            y_label="",
-        )
     st.caption(_breakdown_caption(breakdown))
+    st.caption(_targets_caption(breakdown))
+
+
+# Why a breakdown's groups have no targets, by `Breakdown.no_targets`.
+_NO_TARGETS = {
+    "no tracking dataset": "This page's target doesn't come from a tracking "
+    "file or master list, so groups have no targets.",
+    "tracking dataset unusable": "The page's tracking dataset can't be used "
+    "now (the Progress page says why), so groups have no targets.",
+    "no match": "**{column}** isn't a unit or parent column of the page's "
+    "tracking dataset, so groups have no targets.",
+}
+
+
+def _targets_caption(breakdown: Breakdown) -> str:
+    """Say where group targets come from, or why there are none."""
+    if breakdown.has_targets:
+        return (
+            "Targets come from the page's tracking dataset, as on the Progress "
+            "page; % of target counts completed IDs. A group the tracking "
+            f"dataset has no target for shows {NO_NUMBER}."
+        )
+    return _NO_TARGETS[breakdown.no_targets].format(column=breakdown.column)
 
 
 def _breakdown_caption(breakdown: Breakdown) -> str:
@@ -524,7 +553,7 @@ def _cumulative_figure(details: PageDetails) -> go.Figure:
             y=[count for _, count in details.cumulative],
             mode="lines+markers",
             name="Completed",
-            line={"color": LINE_COLOR, "width": 2},
+            line={"color": ORANGE, "width": 2},
         )
     )
     if details.target_path:
@@ -534,7 +563,7 @@ def _cumulative_figure(details: PageDetails) -> go.Figure:
                 y=[value for _, value in details.target_path],
                 mode="lines",
                 name="Target",
-                line={"color": TARGET_COLOR, "dash": "dash"},
+                line={"color": TARGET_LINE_COLOR, "dash": "dash"},
             )
         )
     fig.update_layout(
@@ -610,23 +639,6 @@ def _render_backcheck(backcheck: BackcheckDetails, since: str | None) -> None:
                 f"of {backcheck.mismatches:,} mismatches",
             ),
         ]
-    )
-
-
-def _render_corrections_by_check(counts: Sequence[tuple[str, int]]) -> None:
-    st.markdown("**Corrections logged by check**")
-    if not counts:
-        st.caption("No corrections logged yet.")
-        return
-    st.bar_chart(
-        pl.DataFrame(
-            {"Check": [c for c, _ in counts], "Corrections": [n for _, n in counts]}
-        ),
-        x="Check",
-        y="Corrections",
-        horizontal=True,
-        x_label="",
-        y_label="",
     )
 
 
