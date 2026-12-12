@@ -10,6 +10,7 @@ import polars as pl
 import streamlit as st
 
 from datasure.processing.column_names import stata_name_edit_errors, stata_name_map
+from datasure.processing.data_dictionary import NONE, dataset_mode
 from datasure.replication.package_builder import build_replication_package
 from datasure.replication.stata_names import (
     PACKAGE_VARIABLES,
@@ -20,6 +21,7 @@ from datasure.replication.stata_names import (
 )
 from datasure.utils.cache_utils import get_cache_path
 from datasure.utils.config_utils import ConfigurationService
+from datasure.utils.dataset_list import SURVEYCTO_SOURCE
 from datasure.utils.duckdb_utils import duckdb_get_columns, duckdb_get_table
 from datasure.utils.names import name_id
 from datasure.utils.navigations_utils import (
@@ -106,10 +108,37 @@ def _zip_filename(project_name: str, page_name: str) -> str:
     return f"replication_{safe_p}_{name_id(page_name)}.zip"
 
 
+def _has_dictionary_mode(import_row: dict | None) -> bool:
+    """Whether the dataset's dictionary mode asks for a data dictionary.
+
+    Read from the import log so the preview does not build the dictionary on
+    every rerun; an auto mode whose form cannot be read still ships
+    codebook.csv, which the preview says.
+    """
+    if import_row is None:
+        return False
+    mode = dataset_mode(
+        import_row.get("source") or SURVEYCTO_SOURCE,
+        import_row.get("dictionary"),
+        import_row.get("filename"),
+    )
+    return mode != NONE
+
+
 def _package_tree(
-    safe_project: str, safe_page: str, is_scto: bool, include_data_dict: bool = False
+    safe_project: str,
+    safe_page: str,
+    is_scto: bool,
+    include_data_dict: bool = False,
+    has_dictionary: bool = False,
 ) -> str:
     """Return the zip contents as a plain-text directory tree."""
+    codebook_line = (
+        f"│   │   ├── {safe_page}_dictionary.xlsx"
+        "  (codebook.csv if it cannot be built)\n"
+        if has_dictionary
+        else "│   │   ├── codebook.csv\n"
+    )
     surveys_line = (
         f"│   ├── 1_surveys/{safe_page}_questionnaire.xlsx\n"
         if is_scto
@@ -122,7 +151,7 @@ def _package_tree(
         f"├── 1_docs/\n"
         f"{surveys_line}"
         f"│   ├── 2_codebooks/\n"
-        f"│   │   ├── codebook.csv\n"
+        f"{codebook_line}"
         f"{data_dict_line}"
         f"│   │   └── codebook.xlsx      (generated when scripts are run)\n"
         f"│   └── 3_notes/\n"
@@ -346,13 +375,21 @@ def _render_stata_names(project_id: str, alias: str) -> bool:
 
 
 def _render_package_preview(
-    safe_project: str, safe_page: str, is_scto: bool, include_data_dict: bool = False
+    safe_project: str,
+    safe_page: str,
+    is_scto: bool,
+    include_data_dict: bool = False,
+    has_dictionary: bool = False,
 ) -> None:
     """Render the collapsible zip-contents preview."""
     with st.expander("What's inside the zip?", expanded=False):
         st.code(
             _package_tree(
-                safe_project, safe_page, is_scto, include_data_dict=include_data_dict
+                safe_project,
+                safe_page,
+                is_scto,
+                include_data_dict=include_data_dict,
+                has_dictionary=has_dictionary,
             ),
             language="text",
         )
@@ -551,4 +588,5 @@ if selected_page and alias:
         name_id(selected_page),
         is_scto,
         include_data_dict,
+        has_dictionary=_has_dictionary_mode(import_row),
     )

@@ -54,6 +54,7 @@ with (
     from datasure.views.replication_view import (
         _fetch_scto_assets,
         _get_import_log_row,
+        _has_dictionary_mode,
         _on_progress,
         _package_tree,
         _questionnaire_status,
@@ -165,6 +166,11 @@ class TestPackageTree:
         tree = _package_tree("p", "s", is_scto=False, include_data_dict=True)
         assert "│   │   ├── data-dict.yaml\n" in tree
 
+    def test_tree_names_the_dictionary_workbook_when_there_is_one(self):
+        tree = _package_tree("p", "hh", is_scto=True, has_dictionary=True)
+        assert "│   │   ├── hh_dictionary.xlsx" in tree
+        assert "├── codebook.csv" not in tree
+
     def test_tree_contains_parquet_files(self):
         tree = _package_tree("proj", "hh_survey", is_scto=False)
         assert "hh_survey_raw.parquet" in tree
@@ -184,6 +190,22 @@ class TestPackageTree:
         tree = _package_tree("p", "s", is_scto=False)
         assert "2_import_data.do" in tree
         assert "2_import_data.do / .py" not in tree
+
+
+class TestHasDictionaryMode:
+    def test_no_import_row(self):
+        assert _has_dictionary_mode(None) is False
+
+    def test_surveycto_defaults_to_a_dictionary(self):
+        assert _has_dictionary_mode({"source": "SurveyCTO"}) is True
+
+    def test_csv_upload_defaults_to_no_dictionary(self):
+        row = {"source": "local", "filename": "hh.csv"}
+        assert _has_dictionary_mode(row) is False
+
+    def test_csv_upload_with_a_template_has_a_dictionary(self):
+        row = {"source": "local", "filename": "hh.csv", "dictionary": "template"}
+        assert _has_dictionary_mode(row) is True
 
 
 # ---------------------------------------------------------------------------

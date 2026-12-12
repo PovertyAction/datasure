@@ -380,6 +380,17 @@ class TestPyAddColumn:
         result = _assert_same_as_app(tmp_path, _RAW, step)
         assert result.columns[:2] == ["age", "age_copy"]
 
+    def test_count_skips_missing_values_as_the_app_does(self, tmp_path):
+        raw = pl.DataFrame({"a": [1, None, None], "b": [2, 3, None]})
+        step = {
+            "action": "add new column",
+            "method": "count",
+            "column_names": "n",
+            "source_columns": ["a", "b"],
+        }
+        result = _assert_same_as_app(tmp_path, raw, step)
+        assert result["n"].to_list() == [2, 1, 0]
+
 
 class TestRenameMatchesApp:
     def test_by_name_swap(self, tmp_path):

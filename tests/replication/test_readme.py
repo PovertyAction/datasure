@@ -124,6 +124,37 @@ class TestGenerateReadme:
         assert "1_docs/2_codebooks/data-dict.yaml" in result
         assert "codebook.csv, data-dict.yaml" in result
 
+    def test_lists_codebook_csv_without_a_dictionary(self, readme):
+        assert "# codebook.csv (pre-generated)" in readme
+        assert "| 1_docs/2_codebooks/codebook.csv " in readme
+        assert "_dictionary.xlsx" not in readme
+
+    @pytest.mark.parametrize("include_data_dict", [False, True])
+    def test_lists_the_dictionary_workbook_instead_of_codebook_csv(
+        self, include_data_dict
+    ):
+        result = generate_readme(
+            project_name="P",
+            survey_name="Baseline Survey",
+            datasure_version="1.0",
+            correction_count=0,
+            prep_count=0,
+            raw_rows=10,
+            prepped_rows=10,
+            corrected_rows=10,
+            n_corrections_by_action={},
+            include_form_dictionary=True,
+            include_data_dict=include_data_dict,
+        )
+        assert "codebook.csv" not in result
+        assert "1_docs/2_codebooks/baseline_survey_dictionary.xlsx" in result
+        listed = (
+            "# baseline_survey_dictionary.xlsx, data-dict.yaml (pre-generated)"
+            if include_data_dict
+            else "# baseline_survey_dictionary.xlsx (pre-generated)"
+        )
+        assert listed in result
+
     def test_mentions_parquet(self, readme):
         assert ".parquet" in readme
 

@@ -198,6 +198,15 @@ class TestGenerateCorrectionsScriptPy:
         assert "df = _set_value(df, 'k1', 'age', '26')" in script
         assert "df = df.filter(pl.col(KEY) != 'k2')" in script
 
+    def test_names_with_line_breaks_stay_in_the_header_comment(self):
+        script = generate_corrections_script_py(
+            pl.DataFrame(), "key", "P\nimport os", "S\r\nprint(1)", "1.0.0"
+        )
+        header = script[: script.index("from pathlib")]
+        ast.parse(header)
+        assert "# Project: P import os\n" in header
+        assert "# Survey: S print(1)\n" in header
+
     def test_reads_and_writes_the_replicated_files(self):
         """It never overwrites the bundled copies of DataSure's own data."""
         script = generate_corrections_script_py(

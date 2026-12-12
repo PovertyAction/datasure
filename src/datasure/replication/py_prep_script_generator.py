@@ -346,7 +346,7 @@ _AGG_FUNCS_PY = {
     "var": lambda c: f"pl.concat_list({c!r}).list.var()",
     "first": lambda c: f"pl.concat_list({c!r}).list.first()",
     "last": lambda c: f"pl.concat_list({c!r}).list.last()",
-    "count": lambda c: f"pl.concat_list({c!r}).list.len()",
+    "count": lambda c: f"pl.concat_list({c!r}).list.drop_nulls().list.len()",
     "nunique": lambda c: f"pl.concat_list({c!r}).list.unique().list.len()",
     "product": lambda c: (
         f"pl.fold(acc=pl.lit(1), function=lambda acc, x: acc * x, exprs={c!r})"
