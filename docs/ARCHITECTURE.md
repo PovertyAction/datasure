@@ -209,6 +209,22 @@ preview's Dictionary tab and the replication package all go through it.
   the answers. A template `pii` gives
   `contains_pii` (yes) or `cleared_by_template` (no); an upload's column
   with no `pii` is `not_checked`.
+- **data-dict.yaml.** With **Include data-dict.yaml** ticked on the
+  Replication page (off by default), `replication/data_dict.generate_data_dict`
+  writes `1_docs/2_codebooks/data-dict.yaml`
+  ([data-dict spec](https://data-dict.tidyverse.org/spec.html)) from the
+  same `DataDictionary` as the workbook, describing the corrected Parquet
+  file by its column names. It is never a second dictionary builder. A
+  variable's label is `label`; a `select_one` on a text column is an
+  `enum` whose `values` map each code of the choice list to its label; a
+  `pii: yes` column gets `display: restricted`; the key column keeps
+  `primary_key`. The only values taken from the data are the `range` of
+  numeric (`number(quantity)`) and date columns the dictionary describes
+  and doesn't mark `pii: yes`. The spec requires sample `examples` for
+  `string`, `number` and `number(id)`, which DataSure never writes, so those
+  columns (and numeric codes, select_multiple, PII numbers and dates) carry
+  no `type` and give theirs in `description` (`Type: text.`, plus the
+  choices). Without a dictionary (mode None) each column has its type only.
 - **Stata labels.** `connectors/local.import_local_file` keeps a `.dta`
   file's variable and value labels, read with `polars_readstat.ScanReadstat`,
   in `stata_labels` (`logs.duckdb`, one JSON row per alias); importing
