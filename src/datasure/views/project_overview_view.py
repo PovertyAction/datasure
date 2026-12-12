@@ -350,11 +350,11 @@ def _render_details(details: PageDetails) -> None:
         return
     if not details.has_data:
         st.info(NO_DATA, icon=":material/hourglass_empty:")
-    else:
-        _render_detail_progress(details)
-        _render_checks_table(details.checks, details.since)
-        if details.backcheck is not None:
-            _render_backcheck(details.backcheck, details.since)
+        return
+    _render_detail_progress(details)
+    _render_checks_table(details.checks, details.since)
+    if details.backcheck is not None:
+        _render_backcheck(details.backcheck, details.since)
     if details.logs_unavailable:
         st.error(
             "Could not read this page's correction or attribution log, so its "
