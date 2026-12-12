@@ -801,9 +801,10 @@ Overview** once it has been saved) to open the setup dialog, where you can:
 - For each included page, choose up to three columns to **Break down by**,
   such as district or treatment arm. Identifier columns (the Survey KEY and
   ID, enumerator, team, backchecker and backchecker team columns) and the
-  page's GPS columns are never offered. A warning appears when a chosen
-  column has more than 50 distinct values, since it may be free text or
-  close to an identifier.
+  page's GPS columns, set up in GPS Checks or not, are never offered. Nor
+  are columns that may be free text: those with more than 50 distinct
+  values, and text columns where most answers were given by only one
+  submission, such as names or comments.
 - Set the **Suppression threshold** (5 by default): breakdown groups with
   fewer submissions than this are hidden. Raise it if an ethics board or
   data agreement asks for a stricter rule.
@@ -898,12 +899,16 @@ the top of the section; only that page's details are computed. It shows:
   rows removed and backcheck attributions
 - **Breakdown**, when breakdown columns are chosen for the page: pick one
   column with **Break down by** to see a table and chart of its 15 largest
-  groups by submissions, with the rest folded into **Other**. Each group
+  groups by submissions, with the rest folded into **Other** (or **Other
+  (all remaining)** when one of the shown groups is itself called "Other").
+  Blank answers form a **(no value)** group. Each group
   shows its submissions, its share of all submissions and its open issues.
   Open issues by group are the duplicates, outliers and constraint
   violations and GPS outliers found in the group's records; a record with a
   duplicated ID counts once. Missing Values is left out, and a caption says
-  so. Until group targets are available, breakdowns show counts and shares
+  so. Issues on records no group shows, such as a record that is no longer
+  in the survey, count only in **All submissions**, and the caption says
+  how many there are. Until group targets are available, breakdowns show counts and shares
   only.
 
 To protect respondent privacy, a group with fewer submissions than the

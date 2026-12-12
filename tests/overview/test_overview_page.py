@@ -31,6 +31,13 @@ class _Included(list):
         super().__init__()
         self.breakdowns: dict[str, list[str]] = {}
 
+    def __eq__(self, other):
+        if isinstance(other, _Included):
+            return list.__eq__(self, other) and self.breakdowns == other.breakdowns
+        return list.__eq__(self, other)
+
+    __hash__ = None
+
 
 def _overview_app():
     import runpy
@@ -207,3 +214,33 @@ def test_a_breakdown_with_its_privacy_notice_and_caption(included):
     assert table["Submissions"].to_list() == ["hidden", "<2", "3"]
     assert "hidden to protect respondent privacy" in _text(at)
     assert "Missing Values is left out" in _text(at)
+
+
+@pytest.mark.parametrize(
+    ("unplaced", "said"),
+    [
+        (0, None),
+        (1, "1 open issue is on records no group shows"),
+        (3, "3 open issues are on records no group shows"),
+    ],
+)
+def test_the_caption_says_how_many_issues_no_group_shows(unplaced, said):
+    from datasure.overview.breakdowns import Breakdown
+    from datasure.views.project_overview_view import _breakdown_caption
+
+    breakdown = Breakdown(
+        column="district",
+        groups=(),
+        submissions=9,
+        issues=4,
+        threshold=5,
+        counted=("Duplicates",),
+        unplaced=unplaced,
+    )
+
+    caption = _breakdown_caption(breakdown)
+
+    if said is None:
+        assert "no group shows" not in caption
+    else:
+        assert said in caption

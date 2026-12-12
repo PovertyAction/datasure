@@ -375,12 +375,19 @@ and its values as group labels, with small groups suppressed.
   applied; `builder.load_context` reads the page. Columns are limited to
   `breakdown_choices`: every survey column but the identifiers mapped in the
   page config (`survey_key`, `survey_id`, `enumerator`, `team`,
-  `backchecker`, `backchecker_team`) and the page's GPS columns
+  `backchecker`, `backchecker_team`), the page's GPS columns
   (`gpschecks.compute.gps_setting_columns`, including a geopoint's
-  SurveyCTO parts); `allowed_columns` re-applies this at display time, so a
-  column mapped as an identifier after it was chosen is never shown.
-  `group_table` keeps the 15 largest groups (ties by label) and folds the
-  rest into "Other", then suppresses: a group below the threshold is
+  SurveyCTO parts, plus any column `find_gps_columns` detects), and the
+  columns that may be free text (`_offerable`: more than 50 distinct
+  non-blank values, or a text column where more than half the distinct
+  answers occur once). A suppressed group still shows its label, so this
+  filter is what keeps free text off the page. `allowed_columns`
+  re-applies it at display time to the saved columns only (nothing when
+  none are saved), so a column mapped as an identifier, or one whose values
+  came to look like free text, after it was chosen is never shown. Blanks
+  (null or empty strings) group as "(no value)". `group_table` keeps the 15
+  largest groups (ties by label) and folds the rest into "Other" ("Other
+  (all remaining)" when a shown group is called "Other"), then suppresses: a group below the threshold is
   `Hidden.PRIMARY` ("<N"), and when exactly one is, the smallest shown group
   is `Hidden.SECONDARY` ("hidden"). A hidden group's numbers are dropped, so
   they never reach the view; `Breakdown.suppressed` drives the privacy
@@ -390,7 +397,10 @@ and its values as group labels, with small groups suppressed.
   Constraints, GPS Checks): the same counters the Enumerator page uses, so
   a record holding a duplicated ID counts once. Missing Values has no such
   counter, and the Backchecks counter leaves out mismatches attributed to
-  the backchecker or respondent, so both are left out. No group targets
+  the backchecker or respondent, so both are left out. Issues the counters
+  can't place go to "(no value)" when the data has that group; otherwise
+  they are `Breakdown.unplaced`, counted in the page total and named in the
+  caption. No group targets
   yet: count and share only.
 - **View.** `views/project_overview_view.py` draws each page's card in its
   own `st.fragment` (calling `safe_page_summary`), then fills the totals row,

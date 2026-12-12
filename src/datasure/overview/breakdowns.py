@@ -6,7 +6,16 @@ the column's values, suppression already applied. `group_table` does the
 folding and suppression on counts alone, and `breakdown_choices` gives the
 columns the Summary Report settings may offer.
 
-Groups are the 15 largest by submissions; the rest are folded into "Other".
+A column is offered only when its values can safely be shown as group labels
+(`excluded_columns`, `_offerable`): never an identifier or GPS column, never a
+column with more than 50 distinct values, and never a text column where most
+distinct answers were each given by only one submission, which is how free
+text such as names and comments looks. A suppressed group still shows its
+label, so this filter, not suppression, is what keeps free text off the page.
+
+Blank answers (null or an empty string) form the "(no value)" group. Groups
+are the 15 largest by submissions; the rest are folded into "Other" (or
+"Other (all remaining)" when a shown group is itself labelled "Other").
 Suppression runs after folding, so "Other" can be suppressed too:
 
 - primary: a group with fewer submissions than the threshold has every value
@@ -34,18 +43,20 @@ import polars as pl
 from datasure.checks import catalogue
 from datasure.checks.context import CheckContext
 from datasure.checks.enumerator.attention import IssueCounts
-from datasure.checks.gpschecks.compute import gps_setting_columns
+from datasure.checks.gpschecks.compute import find_gps_columns, gps_setting_columns
 from datasure.checks.headline import EnumeratorScope
 from datasure.overview.builder import PageRef, load_context
 
 OTHER = "Other"
+# The folded row's label when a shown group is itself labelled "Other".
+OTHER_REMAINING = "Other (all remaining)"
 HIDDEN = "hidden"
 NO_NUMBER = "—"
 # The group of records with no value in the column.
 NO_VALUE = "(no value)"
 MAX_GROUPS = 15
 # A column with more distinct values than this may be free text or close to
-# an identifier, so the picker warns about it.
+# an identifier, so it is never offered.
 MANY_VALUES = 50
 # The checks whose open issues are counted by group, in catalogue order.
 ISSUE_CHECKS = ("duplicates", "outliers", "gps")
@@ -114,7 +125,8 @@ def _folded(
     groups = [(label, count, issues_in([label])) for label, count in shown]
     if rest:
         labels = [label for label, _ in rest]
-        groups.append((OTHER, sum(count for _, count in rest), issues_in(labels)))
+        other = OTHER_REMAINING if any(g[0] == OTHER for g in groups) else OTHER
+        groups.append((other, sum(count for _, count in rest), issues_in(labels)))
     return groups
 
 
@@ -175,11 +187,6 @@ class ColumnChoice:
     name: str
     distinct: int
 
-    @property
-    def many_values(self) -> bool:
-        """Whether it has more than `MANY_VALUES` distinct values."""
-        return self.distinct > MANY_VALUES
-
 
 @dataclass(frozen=True)
 class Breakdown:
@@ -203,6 +210,10 @@ class Breakdown:
         The checks whose issues are counted, such as "Duplicates".
     unavailable : tuple[str, ...]
         The checks whose issues could not be counted, which are left out.
+    unplaced : int
+        Open issues no group shows: those on records the check could not
+        place (a KEY no longer in the survey, say) when the data has no
+        "(no value)" group to put them in. They are in `issues`.
     """
 
     column: str
@@ -212,6 +223,7 @@ class Breakdown:
     threshold: int
     counted: tuple[str, ...] = ()
     unavailable: tuple[str, ...] = ()
+    unplaced: int = 0
 
     @property
     def suppressed(self) -> bool:
@@ -223,7 +235,9 @@ def excluded_columns(ctx: CheckContext) -> set[str]:
     """The page's identifier and GPS columns, which are never offered.
 
     The identifiers are those mapped in the page's configuration: Survey
-    KEY, ID, enumerator, team, backchecker and backchecker team.
+    KEY, ID, enumerator, team, backchecker and backchecker team. The GPS
+    columns are those set up in GPS Checks and any column that looks like
+    GPS data (`find_gps_columns`), set up or not.
     """
     config = ctx.config
     identifiers = {
@@ -235,24 +249,61 @@ def excluded_columns(ctx: CheckContext) -> set[str]:
         config.backchecker_team,
     }
     gps = gps_setting_columns(ctx.project_id, config.page_name_id)
+    gps |= set(find_gps_columns(ctx.data.page_data))
     return (identifiers | gps) - {None, ""}
+
+
+def _values(column: str) -> pl.Expr:
+    """The column as text, with blanks (null or empty) as "(no value)"."""
+    as_text = pl.col(column).cast(pl.String)
+    blank = as_text.is_null() | (as_text.str.strip_chars() == "")
+    return pl.when(blank).then(pl.lit(NO_VALUE)).otherwise(as_text).alias(column)
+
+
+def _offerable(data: pl.DataFrame, names: Sequence[str]) -> tuple[ColumnChoice, ...]:
+    """The columns, of those named, whose values may be shown as group labels.
+
+    A column is left out when it has more than `MANY_VALUES` distinct
+    non-blank values, or when it is a text column where more than half of
+    its distinct non-blank answers were each given by only one submission,
+    as names and comments are.
+    """
+    if not names:
+        return ()
+    answers = [_values(name).filter(_values(name) != NO_VALUE) for name in names]
+    stats = data.select(
+        *(
+            a.n_unique().alias(f"distinct:{n}")
+            for a, n in zip(answers, names, strict=True)
+        ),
+        *(
+            (a.value_counts().struct.field("count") == 1).sum().alias(f"single:{n}")
+            for a, n in zip(answers, names, strict=True)
+        ),
+    ).row(0, named=True)
+    choices = []
+    for name in names:
+        distinct = int(stats[f"distinct:{name}"])
+        # Free text: most answers were given by only one submission.
+        mostly_single = 2 * int(stats[f"single:{name}"] or 0) > distinct
+        if distinct > MANY_VALUES or (data.schema[name] == pl.String and mostly_single):
+            continue
+        choices.append(ColumnChoice(name, distinct))
+    return tuple(choices)
 
 
 def _choices(ctx: CheckContext) -> tuple[ColumnChoice, ...]:
     excluded = excluded_columns(ctx)
     data = ctx.data.page_data
-    names = [name for name in data.columns if name not in excluded]
-    if not names:
-        return ()
-    distinct = data.select(pl.col(name).drop_nulls().n_unique() for name in names)
-    return tuple(ColumnChoice(name, int(distinct[name][0])) for name in names)
+    return _offerable(data, [name for name in data.columns if name not in excluded])
 
 
 def breakdown_choices(project_id: str, page: PageRef) -> tuple[ColumnChoice, ...]:
     """Return the columns a page may be broken down by, in the data's order.
 
     Every column of the page's survey data but its identifier and GPS
-    columns (`excluded_columns`). Empty when the page has no data.
+    columns (`excluded_columns`) and the columns whose values could be free
+    text (`_offerable`). Empty when the page has no data.
 
     Raises
     ------
@@ -264,36 +315,47 @@ def breakdown_choices(project_id: str, page: PageRef) -> tuple[ColumnChoice, ...
 
 
 def allowed_columns(ctx: CheckContext, saved: Iterable[str]) -> tuple[str, ...]:
-    """The saved breakdown columns still in the data and not identifiers.
+    """The saved breakdown columns that may still be shown.
 
-    A column mapped as an identifier, or set up for GPS Checks, after it was
-    chosen is never shown.
+    A column no longer in the data, mapped as an identifier, set up for or
+    looking like GPS data, or whose values now look like free text after it
+    was chosen is never shown. Only the saved columns are checked, so a page
+    with none saved reads nothing.
     """
-    allowed = {choice.name for choice in _choices(ctx)}
+    saved = list(dict.fromkeys(saved))
+    if not saved:
+        return ()
+    data = ctx.data.page_data
+    excluded = excluded_columns(ctx)
+    present = [c for c in saved if c in data.columns and c not in excluded]
+    allowed = {choice.name for choice in _offerable(data, present)}
     return tuple(column for column in saved if column in allowed)
 
 
 def _group_counts(data: pl.DataFrame, column: str) -> dict[str, int]:
-    values = data.select(pl.col(column).cast(pl.String).fill_null(NO_VALUE))
+    values = data.select(_values(column))
     return dict(values.group_by(column).len().iter_rows())
 
 
 def _group_issues(
     found: Sequence[IssueCounts], groups: Mapping[str, int]
-) -> tuple[dict[str, int], int]:
-    """Open issues by group, and on the whole page.
+) -> tuple[dict[str, int], int, int]:
+    """Open issues by group, on the whole page, and in no group.
 
     Issues on records with no value (or that the check could not place) go
-    to the "(no value)" group when the data has one.
+    to the "(no value)" group when the data has one; otherwise they are
+    returned as unplaced, so the page can say no group shows them.
     """
     by_group: dict[str, int] = {}
     total = 0
     for counts in found:
         for label, count in counts.counts.items():
-            by_group[label] = by_group.get(label, 0) + count
+            key = NO_VALUE if label is None or not str(label).strip() else label
+            by_group[key] = by_group.get(key, 0) + count
         by_group[NO_VALUE] = by_group.get(NO_VALUE, 0) + counts.unattributed
         total += sum(counts.counts.values()) + counts.unattributed
-    return {label: n for label, n in by_group.items() if label in groups}, total
+    placed = {label: n for label, n in by_group.items() if label in groups}
+    return placed, total, total - sum(placed.values())
 
 
 def page_breakdown(
@@ -331,7 +393,7 @@ def page_breakdown(
     by_group = catalogue.enumerator_other_checks(
         ctx, EnumeratorScope(enumerator=column), slugs=ISSUE_CHECKS
     )
-    issues, total_issues = _group_issues(by_group.counts, counts)
+    issues, total_issues, unplaced = _group_issues(by_group.counts, counts)
     counted = tuple(c.check for c in by_group.counts)
     return Breakdown(
         column=column,
@@ -341,4 +403,5 @@ def page_breakdown(
         threshold=threshold,
         counted=counted,
         unavailable=tuple(item.check for item in by_group.errors),
+        unplaced=unplaced if counted else 0,
     )

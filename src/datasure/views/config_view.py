@@ -169,9 +169,10 @@ def _summary_report_from_form(
 def _breakdown_picker(project_id: str, page: PageRef, saved: list[str]) -> list[str]:
     """Draw a page's "Break down by" picker; return the columns chosen.
 
-    Offers every column of the page's data but its identifier and GPS
-    columns, and warns about a chosen column with many distinct values.
-    When the columns can't be read the saved ones are kept.
+    Offers the page's columns whose values may be shown as group labels:
+    not identifier or GPS columns, nor ones that could be free text
+    (`breakdown_choices`). When the columns can't be read the saved ones are
+    kept.
     """
     try:
         choices = breakdown_choices(project_id, page)
@@ -198,17 +199,11 @@ def _breakdown_picker(project_id: str, page: PageRef, saved: list[str]) -> list[
         max_selections=MAX_BREAKDOWNS,
         key=f"summary_report_breakdowns__{project_id}__{page.page_name_id}",
         help=f"Up to {MAX_BREAKDOWNS} columns, such as district or treatment "
-        "arm. Identifier and GPS columns are never offered.",
+        "arm. Identifier and GPS columns are never offered, nor are columns "
+        f"with more than {MANY_VALUES} distinct values or text columns where "
+        "most answers were given by only one submission, since they may be "
+        "free text.",
     )
-    for choice in choices:
-        if choice.name in chosen and choice.many_values:
-            st.warning(
-                f"**{choice.name}** has {choice.distinct:,} distinct values, more "
-                f"than {MANY_VALUES}. It may be free text or close to an "
-                "identifier; most of its groups would be folded into Other or "
-                "hidden.",
-                icon=":material/warning:",
-            )
     return list(chosen)
 
 
