@@ -504,6 +504,38 @@ class TestGeneratePrepareDataScriptPy:
         assert "\nimport os" not in script
 
 
+class TestUuidStepWarns:
+    """A uuid column is translated, but the page says its values will differ."""
+
+    def _warnings(self, step: dict, status: str | None = None) -> list[str]:
+        warnings: list[str] = []
+        generate_prepare_data_script_py(
+            _prep_log(step, status=status),
+            "P",
+            "S",
+            "1.0.0",
+            on_warning=warnings.append,
+        )
+        return warnings
+
+    def test_uuid_step_warns(self):
+        warnings = self._warnings(
+            {"action": "add new column", "column_names": "uid", "method": "uuid"}
+        )
+        assert len(warnings) == 1
+        assert "Step 1" in warnings[0]
+        assert "UUID" in warnings[0]
+        assert "survey name" in warnings[0]
+
+    def test_other_add_column_steps_do_not_warn(self):
+        step = {"action": "add new column", "column_names": "i", "method": "index"}
+        assert self._warnings(step) == []
+
+    def test_failed_uuid_step_does_not_warn(self):
+        step = {"action": "add new column", "column_names": "uid", "method": "uuid"}
+        assert self._warnings(step, status="Failed") == []
+
+
 class TestUntranslatedStepsWarn:
     """Each step left as a NOTE is reported through on_warning."""
 

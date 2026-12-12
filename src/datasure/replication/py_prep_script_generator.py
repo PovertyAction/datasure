@@ -565,12 +565,37 @@ def _py_emit_prep_step(
         ]
     try:
         body = _py_step_body(action, description, args, survey_name)
+        _warn_if_uuid(i, action, description, args, on_warning)
     except _UntranslatableStepError as e:
         body = _untranslated_step_py(i, action, description, e, on_warning)
     except Exception as e:
         logger.exception("Could not translate prep step %d (%s)", i, action)
         body = _untranslated_step_py(i, action, description, e, on_warning)
     return [*comment, *body, ""]
+
+
+def _warn_if_uuid(
+    i: int,
+    action: str,
+    description: str,
+    args: dict,
+    on_warning: Callable[[str], None] | None,
+) -> None:
+    """Tell on_warning that a uuid column will not match DataSure's values.
+
+    DataSure seeds the hashes on the internal project ID, which the package
+    leaves out, so the script seeds them on the survey name instead.
+    """
+    if on_warning is None or action != _ACT_ADD_COL:
+        return
+    if (args.get("method") or "").lower() != "uuid":
+        return
+    on_warning(
+        f"Step {i} ({description or action}) adds a UUID column. "
+        "`3_prepare_data.py` seeds the UUIDs on the survey name, not "
+        "DataSure's internal project ID, so its values differ from the "
+        "prepped data, and corrections keyed on that column will not match."
+    )
 
 
 def _untranslated_step_py(

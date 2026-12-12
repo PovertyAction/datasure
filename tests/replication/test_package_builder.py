@@ -408,9 +408,13 @@ class TestBuildReplicationPackage:
         assert ("# NOTE: step 1 could not be translated" in prepare_py) == (
             "Python" in languages
         )
-        assert len(warnings) == len(languages)
-        for language, warning in zip(languages, warnings, strict=True):
+        untranslated = [w for w in warnings if "could not be translated" in w]
+        assert len(untranslated) == len(languages)
+        for language, warning in zip(languages, untranslated, strict=True):
             assert f"could not be translated to {language}" in warning
+        # The Python uuid translation also says its values will differ
+        uuid_warnings = [w for w in warnings if "adds a UUID column" in w]
+        assert len(uuid_warnings) == ('"uuid"' in prep_args)
 
 
 class TestPackageKeepsAcceptancesInAuditLog:
