@@ -773,8 +773,9 @@ travel.
   the local one, other local labels are kept.
 - **Summary Report.** Export includes the settings file only when the
   project has one. Apply (`merge_summary_report`) keeps the project's own
-  enable toggle, title and description when it has any, else takes the
-  bundle's, and adds the bundle's included pages to its own.
+  enable toggle, title and description when it has a settings file, even
+  one saved off with no title, else takes the bundle's, and adds the
+  bundle's included pages to its own.
 - **Versions.** Export sets `bundle_version` (`BUNDLE_VERSION`). A bundle
   without it predates check tables and missing codes; it still applies, and
   the import dialog warns that those aren't included

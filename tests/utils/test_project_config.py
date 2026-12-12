@@ -1580,6 +1580,31 @@ class TestSummaryReport:
         assert (applied.enabled, applied.title) == (False, "Ours")
         assert applied.included_pages == ["baseline", PAGE_ID]
 
+    def test_apply_keeps_a_project_saved_off(
+        self, mock_service_cls, mock_load_local, mock_correction_cls
+    ):
+        from datasure.overview.settings import (
+            SummaryReportSettings,
+            load_summary_report,
+            save_summary_report,
+        )
+
+        mock_service_cls.return_value = _page_config_service()
+        _seed_source_project()
+        save_summary_report(
+            self._report_file(SRC_PROJECT),
+            SummaryReportSettings(
+                enabled=True, title="Theirs", included_pages=[PAGE_ID]
+            ),
+        )
+        save_summary_report(self._report_file(DST_PROJECT), SummaryReportSettings())
+
+        apply_project_config(DST_PROJECT, self._export_and_parse(), self.local_paths)
+
+        applied = load_summary_report(self._report_file(DST_PROJECT))
+        assert (applied.enabled, applied.title) == (False, "")
+        assert applied.included_pages == [PAGE_ID]
+
     def test_an_older_bundle_without_settings_still_parses(
         self, mock_service_cls, mock_load_local, mock_correction_cls
     ):

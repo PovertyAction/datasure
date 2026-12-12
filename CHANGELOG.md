@@ -40,7 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unreadable file reads as the defaults (off). `ProjectConfigBundle` gains
   `summary_report` (empty when the project has none saved, so older bundles
   parse); apply keeps the target's own toggle, title and description when it
-  has any and adds the bundle's included pages (`merge_summary_report`).
+  has saved settings, even saved off, takes the bundle's when it has none,
+  and adds the bundle's included pages (`merge_summary_report`).
 - **`CheckHeadline.rate`** (#432): an optional percentage beside the count;
   `backchecks_headline` sets it to the total error rate the detail shows.
 

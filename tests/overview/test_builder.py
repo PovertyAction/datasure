@@ -22,6 +22,7 @@ from datasure.checks.progress import resolve_progress
 from datasure.overview.builder import (
     PAGE_ERROR,
     Comparison,
+    Issues,
     PageRef,
     PageSummary,
     Progress,
@@ -351,6 +352,20 @@ class TestChanges:
 
         assert totals.interviews == 5
         assert totals.interviews_change is None
+
+    def test_no_issue_changes_when_a_page_has_no_issue_figures(self):
+        counted = PageSummary(
+            PageRef(1, "Household", "household"),
+            has_data=True,
+            issues=Issues(open=3, resolved=1, open_change=2, resolved_change=1),
+        )
+        empty = PageSummary(PageRef(2, "Individual", "individual"), has_data=False)
+
+        totals = project_totals([counted, empty])
+
+        assert (totals.issues.open, totals.issues.resolved) == (3, 1)
+        assert totals.issues.open_change is None
+        assert totals.issues.resolved_change is None
 
 
 class TestIncludedPages:
