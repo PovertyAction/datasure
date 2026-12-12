@@ -382,9 +382,9 @@ def _py_add_special_column(method: str, new_col_src: str, seed: str) -> list[str
     if method == "uuid":
         return [
             "import hashlib",
-            'df = df.with_row_index("__idx__")',
+            'df = df.with_row_index("__temp_idx__")',
             "df = df.with_columns(",
-            '    pl.col("__idx__")',
+            '    pl.col("__temp_idx__")',
             "    .map_elements(",
             "        lambda idx: hashlib.sha256("
             f"({seed!r} + '_' + str(idx)).encode()"
@@ -393,7 +393,7 @@ def _py_add_special_column(method: str, new_col_src: str, seed: str) -> list[str
             "    )",
             f"    .alias({new_col_src})",
             ")",
-            'df = df.drop("__idx__")',
+            'df = df.drop("__temp_idx__")',
             "# NOTE: uuid values are seeded on the survey name (DataSure's",
             "# internal project id isn't available outside the app), so exact",
             "# hash values will differ from the in-app output.",

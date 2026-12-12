@@ -360,6 +360,16 @@ class TestPyAddColumn:
         assert "'Baseline Survey'" in joined
         assert "hashlib" in joined
 
+    def test_uuid_keeps_a_column_named_idx(self, tmp_path):
+        """The temporary index uses the app's name, so ``__idx__`` survives."""
+        raw = pl.DataFrame({"__idx__": ["a", "b"]})
+        step = {"action": "add new column", "column_names": "uid", "method": "uuid"}
+        script = generate_prepare_data_script_py(_prep_log(step), "P", "S", "1.0.0")
+        result = _run_script(tmp_path, raw, script)
+        assert result.columns == ["__idx__", "uid"]
+        assert result["__idx__"].to_list() == ["a", "b"]
+        assert result["uid"].n_unique() == 2
+
     def test_random(self):
         lines = _py_add_column({"column_names": "r", "method": "random"}, "")
         joined = "\n".join(lines)
