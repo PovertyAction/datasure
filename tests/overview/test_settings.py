@@ -103,9 +103,20 @@ class TestMerge:
             enabled=True, title="Endline", included_pages=["household"]
         )
 
-        merged = merge_summary_report(SummaryReportSettings(), incoming)
+        merged = merge_summary_report(None, incoming)
 
         assert merged == incoming
+
+    def test_a_project_saved_off_keeps_its_own_and_adds_the_bundles_pages(self):
+        local = SummaryReportSettings(included_pages=["individual"])
+        incoming = SummaryReportSettings(
+            enabled=True, title="Theirs", description="d", included_pages=["household"]
+        )
+
+        merged = merge_summary_report(local, incoming)
+
+        assert (merged.enabled, merged.title, merged.description) == (False, "", "")
+        assert merged.included_pages == ["individual", "household"]
 
     def test_a_configured_project_keeps_its_own_and_adds_the_bundles_pages(self):
         local = SummaryReportSettings(title="Ours", included_pages=["individual"])

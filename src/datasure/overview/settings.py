@@ -122,24 +122,26 @@ def save_summary_report(path: str | Path, settings: SummaryReportSettings) -> No
 
 
 def merge_summary_report(
-    local: SummaryReportSettings, incoming: SummaryReportSettings
+    local: SummaryReportSettings | None, incoming: SummaryReportSettings
 ) -> SummaryReportSettings:
     """Merge a configuration bundle's Summary Report settings into the local ones.
 
-    The project's own enable toggle, title and description are kept when it
-    has any; otherwise the bundle's are used. Includes are combined, so the
-    bundle's pages are added and the project's own stay included.
+    A project that has saved settings keeps its own enable toggle, title
+    and description, even when it saved the overview off with no title;
+    only a project with nothing saved takes the bundle's. Includes are
+    combined, so the bundle's pages are added and the project's own stay
+    included.
 
     Parameters
     ----------
-    local : SummaryReportSettings
-        The target project's saved settings (defaults when none are saved).
+    local : SummaryReportSettings | None
+        The target project's saved settings; None when it has none saved.
     incoming : SummaryReportSettings
         The bundle's settings.
     """
-    configured = local.enabled or local.title or local.description
-    base = local if configured else incoming
-    return base.model_copy(
+    if local is None:
+        return incoming.model_copy()
+    return local.model_copy(
         update={
             "included_pages": list(
                 dict.fromkeys(local.included_pages + incoming.included_pages)
