@@ -16,6 +16,14 @@ To check which version you have, run `datasure --version`. Versions with `a`, `b
 
 ## Open issues
 
+### KI-040: On the Replication Package page, the chosen page resets when there is more than one page
+
+- **Status:** 🟡 Planned
+- **Affected versions:** 1.3.0a5 and earlier
+- **Symptom:** On **Export Replication Package**, choosing a page in **Page Name** doesn't stick: the box goes back to blank, so **Build Replication Package** stays disabled. It only happens when the project has more than one page.
+- **Workaround:** None.
+- **Issue:** [#502](https://github.com/PovertyAction/datasure/issues/502)
+
 ### KI-039: Outliers & Constraints tab crashes with `type Float64 is incompatible with expected type Null`
 
 - **Status:** 🔴 Open

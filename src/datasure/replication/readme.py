@@ -202,7 +202,7 @@ def generate_readme(
         *(
             [
                 f"| {'1_docs/2_codebooks/' + safe_survey + '_dictionary.xlsx':<45}"
-                f" | {'Form labels, skip logic, raw-data stats':<40} |"
+                f" | {'Labels, skip logic, raw-data stats':<40} |"
             ]
             if include_form_dictionary
             else []

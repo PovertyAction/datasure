@@ -105,11 +105,17 @@ fails until you configure one:
 - Select it with the `PYTHON_KEYRING_BACKEND` environment variable, for
   example `PYTHON_KEYRING_BACKEND=keyrings.cryptfile.cryptfile.CryptFileKeyring`.
 - Plaintext file backends (such as `keyrings.alt.file.PlaintextKeyring`) are
-  not supported: **Import Data → Keyring Diagnostics** warns when one is
-  active.
+  not supported: **Import Data → Connections → Keyring diagnostics** warns
+  when one is active.
 
-**Import Data → Keyring Diagnostics → Test Keyring Availability** shows which
-backend is active and whether it is usable.
+**Import Data → Connections → Keyring diagnostics → Test keyring** shows
+which backend is active and whether it is usable.
+
+If you show DataSure inside another web page that has its own side menu, set
+the `DATASURE_NAV_POSITION` environment variable to `top` when you start
+DataSure. The page menu then runs across the top instead of down the side, so
+the two menus don't sit next to each other. Every page stays in the menu, and
+the sidebar keeps the reviewer setting, the demo help and the links.
 
 ## Data Quality Check Modules
 
@@ -189,7 +195,7 @@ The web interface will open in your default browser (typically at `http://localh
 
 ### 6. Monitor Data Quality
 
-- **DQA Reports**: Access your configured check pages in the sidebar
+- **DQA Reports**: Access your configured check pages in the menu
 - **Check Tabs**: Each report includes tabs for Summary, Missing Data, Duplicates, GPS, Outliers, Enumerator Performance, Progress, Descriptive Statistics, and Back-checks
 - **Column Selector**: Use the inline selector to choose which columns to include in each analysis
 

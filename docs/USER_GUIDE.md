@@ -43,7 +43,7 @@ Version 1.2 - Comprehensive Guide to Survey Data Quality Management
 - **Interactive Visualizations**: Charts, tables, and heatmaps for easy interpretation
 - **Audit Trails**: Complete tracking of all data corrections and modifications
 - **Demo Mode**: Guided tutorial with sample household survey data
-- **Replication Package Export**: Generate Stata or Python scripts that reproduce your complete data pipeline for sharing or archiving. For a SurveyCTO dataset the package also holds a data dictionary to share with PIs: each question's label, choices and relevance, with summary stats counted only where the question was asked
+- **Replication Package Export**: Generate Stata or Python scripts that reproduce your complete data pipeline for sharing or archiving. For a dataset with a data dictionary (built from a SurveyCTO form, or your own template) the package also holds it to share with PIs: each variable's label, choices and relevance, with summary stats counted only where the variable was asked
 
 ---
 
@@ -165,9 +165,23 @@ When you import a configuration file:
 - Preview imported data
 - Verify data structure
 
-#### Import Options
+#### The Import Page
 
-Import sources are added via the **"Add Import Configuration"** popover. Click it and select the import type from the **Import Type** dropdown.
+The page lists every dataset in the project. From top to bottom it has:
+
+- **Add dataset**: the button next to the page title. It opens a step-by-step
+  dialog
+- **Connections**: your saved SurveyCTO servers. This section is open while
+  nothing is connected, and folded away with a one-line summary once a
+  server is saved
+- **Datasets**: one row per dataset, showing its source, where it comes from,
+  how many rows it has and when it was last loaded
+- **Load data**: imports the datasets, with a line saying what it will do,
+  for example "Loads 3 datasets · refreshes 2 from source"
+- **Preview**: a look at one imported dataset
+
+A new project shows a short message telling you to add a connection or a
+dataset first.
 
 **Naming rules.** Dataset aliases and check page names follow the same rules:
 
@@ -179,11 +193,11 @@ Import sources are added via the **"Add Import Configuration"** popover. Click i
   name, so DataSure rejects the second one and names the existing one it
   clashes with
 
-##### Option A: SurveyCTO Integration
+#### Connections
 
-First save your SurveyCTO sign-in, once per server:
+Save your SurveyCTO sign-in once per server:
 
-1. Under **Manage Credentials**, click **Add Credentials**
+1. Open **Connections** and click **Add connection**
 2. Enter:
    - **Server name**: The name of your SurveyCTO server, for example
      `myserver` for `myserver.surveycto.com`
@@ -192,56 +206,230 @@ First save your SurveyCTO sign-in, once per server:
      keyring, never written to disk)
 3. Click **Connect & Save Credentials**
 
-**Remove Credentials** deletes a saved sign-in, including the password in
-your OS keyring.
+**Remove connection** deletes a saved sign-in, including the password in your
+OS keyring. **Keyring diagnostics** checks that DataSure can store passwords
+on this computer, with tips if it can't.
 
-Then add each form:
+Local files need no connection.
 
-1. Under **Import Data From Sources**, click **Add Import Configuration**
-2. Select **"SurveyCTO"** from the Import Type dropdown
-3. Choose the saved sign-in under **Select Server Credentials**
-4. Choose the form under **Select Form ID**
-5. Configure import settings:
-   - **Alias**: A short name for the dataset (see **Naming rules** above)
-   - **Download attachments** (optional)
-   - **File path for Private Key** (encrypted forms only)
-   - **File path to save data** (optional)
-6. Click **Add Form**
-7. Click **Load Data** to download the data
+#### Adding a Dataset
+
+Click **Add dataset**. The dialog has four steps, and **Back** returns to the
+previous step without losing your answers. Nothing is saved until you
+confirm the last step.
+
+1. **Source**: choose **SurveyCTO** or **Local file**
+2. **Connection**: say where the data is (see below)
+3. **Dictionary** (optional): choose the dataset's data dictionary, with the
+   same controls as the Dictionary dialog (see
+   [Data Dictionaries](#data-dictionaries)). The dataset isn't loaded yet,
+   so the template is checked on its own, and the template you can download
+   is blank
+4. **Review**: check the summary, then click **Add dataset**
+
+Adding a dataset only puts it on the list. Click **Load data** to import it,
+so you can add several datasets and load them together.
+
+**SurveyCTO forms.** Choose the saved server and the form, then set:
+
+- **Alias**: A short name for the dataset (see **Naming rules** above).
+  DataSure suggests one from the form title
+- **Private key file** (encrypted forms only): the path to the form's `.pem`
+  key. Without it, only published fields are downloaded
+- **Also save a copy to** (optional): a file path for a copy of the data
+- **Download media** (optional): download images, audio and other files
+
+If no server is saved yet, the step asks you to add one under
+**Connections** first.
 
 > **Note**: Each refresh downloads every submission again, so refreshing a
 > large or encrypted form takes about as long as the first import. Your data
 > is complete either way. See [KNOWN_ISSUES.md](../KNOWN_ISSUES.md)
 > (KI-015).
 
-##### Option B: Local File
+**Local files.** DataSure reads the file from where it is on your computer,
+so you enter its path rather than uploading it. Enter:
 
-DataSure reads the file from where it is on your computer, so you enter its
-path rather than uploading it. **Load Data** reads the file again, so a file
-you update in place is picked up on the next load.
+- **Alias**: A short name for the dataset (see **Naming rules** above)
+- **File path**: The file's full path, for example `C:/data/survey.dta`.
+  Supported formats: .csv, .xlsx, .json, .dta (Stata), .parquet. Save legacy
+  Excel (.xls) files as .xlsx first
 
-1. Click **Add Import Configuration**
-2. Select **"local storage"** from the Import Type dropdown
-3. Enter:
-   - **Alias**: A short name for the dataset (see **Naming rules** above)
-   - **File Path**: The file's full path, for example `C:/data/survey.dta`.
-     Supported formats: .csv, .xlsx, .json, .dta (Stata), .parquet. Save
-     legacy Excel (.xls) files as .xlsx first
-   - **Sheet Name** (Excel files only)
-4. Click **Add File**
-5. Click **Load Data**
+DataSure checks the path as you type: it says whether the file exists and
+whether its type is supported, and lists the sheets of an Excel file so you
+can pick one. The file is read again from that path each time the dataset is
+refreshed, so keep it in place; a synced folder works well.
 
-Use **Edit Import Configuration** to change a source, and **Remove Import
-Configuration** to delete it with its imported, prepared and corrected data.
+#### Working with the Dataset List
+
+Each row shows the dataset's dictionary as a badge: **Auto**, **Auto +
+template**, **Template** or **None**. A dataset with no dictionary has an
+**Add one** shortcut beside its badge, which opens the Dictionary dialog.
+
+Each row has three switches:
+
+- **Refresh**: download or re-read the dataset from its source on the next
+  **Load data**. Turn it off to keep the copy already imported
+- **Load**: include the dataset when you click **Load data**
+- **Media**: download media files with a SurveyCTO form. It's switched off
+  and greyed out for local files, which have no media
+
+Switches are saved as soon as you change them and take effect on the next
+**Load data**. Refresh only matters for datasets marked Load.
+
+When a project has more than 8 datasets, a **All / SurveyCTO / Local** filter
+appears above the list.
+
+The **⋮** menu on each row has:
+
+- **Edit**: opens the same dialog, filled in with the dataset's settings. The
+  alias and source can't be changed. Saving a SurveyCTO dataset turns its
+  Refresh and Load back on
+- **Dictionary**: opens the Dictionary dialog (see
+  [Data Dictionaries](#data-dictionaries))
+- **Remove**: asks first, then deletes the dataset's settings, its
+  imported, prepared and corrected data, its dictionary template and any
+  stored SurveyCTO form definitions. The source file or form isn't changed
+
+#### Data Dictionaries
+
+A data dictionary describes each variable: its label, type, choice list,
+when it's asked (relevance) and whether it holds personal information (PII).
+It appears in the preview's **Dictionary** tab and, for every dataset that
+has one, in the replication package.
+
+Each dataset has one of these modes:
+
+| Mode | For | What the dictionary is |
+| --- | --- | --- |
+| **Auto** (default) | SurveyCTO forms and Stata (.dta) files | Built by DataSure from the form, or from the file's variable and value labels |
+| **Auto + template** | SurveyCTO forms and Stata (.dta) files | Auto, with your template on top |
+| **None** (default) | Other local files | No dictionary |
+| **Template** | Other local files | Your template |
+
+**The Dictionary dialog** (from the row's **⋮** menu or **Add one**) has:
+
+- the mode
+- **Download pre-filled template**: an Excel workbook filled in with the
+  dataset's current dictionary. For a local file without a dictionary, it
+  lists the columns and the type DataSure infers for each; for a Stata
+  (.dta) file it also holds the file's variable and value labels. Edit it
+  and upload it back. When you add a dataset, before its data is loaded,
+  the template is filled from the file, or for a SurveyCTO form from the
+  form's questions, labels and choices. It lists each form question once,
+  such as `tools` or `plot_size`, and that row applies to all the question's
+  columns. If DataSure can't read the file or form, the template starts
+  blank and the dialog says why
+- **Template**: the upload, for Auto + template and Template
+- the check report: every problem in the template at once, each with its
+  sheet and row
+- a preview of the dictionary you'll get
+- **Save**, which stays disabled while the template has errors
+
+**Template columns.** The **Variables** sheet has one row per variable:
+
+| Column | What it holds |
+| --- | --- |
+| `variable` | Required. The column name, exactly as in the data |
+| `label` | What the variable holds |
+| `type` | The type, as in SurveyCTO: `text`, `integer`, `decimal`, `select_one`, `date`... |
+| `choices` | The name of the variable's list in the Choices sheet |
+| `relevance` | When the variable is asked, in SurveyCTO syntax, such as `${consent} = 1`. Summary stats count only the rows where it holds, with the project's missing codes counted apart from the answers |
+| `pii` | `yes` or `no`. Overrides DataSure's rule-based PII flag |
+
+The **Choices** sheet (optional) has one row per code: `list_name`, `value`
+(the code stored in the data) and `label`.
+
+In a SurveyCTO dataset, `relevance` names questions, as the form does: write
+`${plot_size} > 0`, not `${plot_size_1} > 0`. A relevance can only name a
+question in the same repeat as the variable, or outside any repeat.
+
+**Auto + template rules.** The template is laid over the form's dictionary,
+cell by cell:
+
+- A blank cell keeps DataSure's value, and a filled cell replaces it
+- A variable the template leaves out keeps DataSure's row
+- A list in the Choices sheet replaces DataSure's list of the same name
+- A row for a question, such as `tools` or `plot_size`, applies to each of
+  its columns that has no row of its own
+- A `type`, `choices` or `relevance` you change on one column of a question
+  applies to all its columns, such as every repeat instance (`plot_size_1`,
+  `plot_size_2`) or every option of a select_multiple (`tools_1`, `tools_2`)
+- The Dictionary tab marks each value that came from your template in its
+  **from_template** column. A cell you leave as DataSure filled it isn't
+  marked, so uploading the pre-filled template unchanged gives the same
+  dictionary
+
+**What the check reports.** Errors block **Save**:
+
+- the Variables sheet, or its `variable` column, is missing
+- the template has no variables and no lists
+- a variable is listed twice
+- a variable uses a choice list that isn't defined (a list from the form
+  counts as defined)
+- two columns of the same question are given different types, lists or
+  relevance
+- a code is repeated within a list
+- a list a numeric variable uses has a code that isn't a number (a
+  select_multiple's option columns hold 0 or 1, so they don't count)
+
+Warnings allow saving:
+
+- a variable isn't in the data or the form. Auto + template leaves it out;
+  a Template keeps it, without summary stats
+- a `type` DataSure doesn't know. It's kept as written
+- a `relevance` DataSure can't read, or that names a variable not in the
+  data (for a SurveyCTO dataset, a question not in the form or in a repeat
+  that doesn't enclose the variable). Summary stats count every row for that
+  variable
+- a `pii` value other than yes or no. DataSure ignores it
+
+**New form versions.** The dictionary always uses the latest form version
+DataSure has stored, and your template is applied again by variable name.
+If a variable in your template no longer exists, the Dictionary tab and the
+Dictionary dialog say so.
+
+#### Loading Data
+
+**Load data** imports every dataset marked Load. A status box shows which
+dataset is loading and what it's doing, for example "Loading 2 of 4:
+household_survey · downloading from SurveyCTO", with a bar for the whole
+batch. Media files show their own bar while they download.
+
+While data loads, the app stays on the Import page: the page menu and the
+page's other buttons are hidden until the load finishes, so nothing can stop
+it partway through a dataset. Don't refresh or close the browser tab during a
+load, as that still stops it.
+
+As each dataset finishes, the box adds a line for it:
+
+- a SurveyCTO form shows its rows and how many are new, for example
+  "1,284 rows (38 new) · 12 s"
+- a local file shows its rows and says it was re-read from the file
+- a dataset with Refresh off keeps the copy already imported
+- a dataset that fails shows why, for example a sign-in or file problem.
+  The other datasets still load, and the failed one keeps its last
+  imported copy
+- a dataset that loaded but needs attention shows a warning, for example
+  when its prep and corrections couldn't be rebuilt from the new data. Its
+  Prep and Correction pages may still show the previous import until you
+  load it again
+
+The box ends with a summary, such as "Loaded 3 of 4 datasets · 1 failed".
+It stays open when something failed or needs attention, and folds away when
+everything loaded.
+The rows above then show the new last-loaded times.
 
 #### Preview Imported Data
 
-After import, you'll see:
+Pick an imported dataset under **Dataset** to see:
 
-- **Dataset tabs**: Switch between imported datasets
-- **Column information**: Names, types, counts
-- **Sample data**: First 100 rows preview
-- **Data metrics**: Total rows, columns, missing values
+- **Data metrics**: Total rows, columns and the share of missing values
+- **Data**: the imported data
+- **Dictionary**: the dataset's data dictionary in its mode, with
+  **Download dictionary (.xlsx)**. Values from your template are marked in
+  the **from_template** column. A dataset with no dictionary points you to
+  its menu
 
 **Demo Data Includes**:
 
@@ -599,7 +787,7 @@ DataSure automatically creates a comprehensive quality analysis page with:
 
 **What You'll Do**:
 
-- Open a check page from **DQA Reports** in the sidebar (one page per check
+- Open a check page from **DQA Reports** in the menu (one page per check
   configuration)
 - Move between the quality checks on that page
 - Review metrics and visualizations
@@ -969,12 +1157,13 @@ click **Build Replication Package**. Confirm the PII notice and click
 [Correction Audit Trail](#correction-audit-trail) for the **Exclude reviewer
 names** option.
 
-#### Data dictionary (SurveyCTO forms)
+#### Data dictionary
 
-For a SurveyCTO form, the package's codebook is
+For a dataset with a dictionary (any mode but None, see
+[Data Dictionaries](#data-dictionaries)), the package's codebook is
 `1_docs/2_codebooks/{survey}_dictionary.xlsx`, a data dictionary to share
-with PIs. It replaces `codebook.csv`, which other datasets still get. It has
-four sheets:
+with PIs, with your template's values applied. It replaces `codebook.csv`,
+which datasets without a dictionary still get. It has four sheets:
 
 - **Instructions**: what each sheet holds and what each Variables column means
 - **Variables**: one row per raw column, with its question label, type,
@@ -990,7 +1179,8 @@ DataSure builds the dictionary from the form definition it stores when it
 loads the data. A dataset loaded before version 1.3 has none, so the package
 is built without the dictionary and the page shows a note. To add it, turn
 **Refresh** on for the dataset on the Import page, click **Load data**, then
-build the package again. Server datasets and local files have no dictionary.
+build the package again. Server datasets have no dictionary, and local files
+have one only with a template.
 
 #### Stata variable names
 

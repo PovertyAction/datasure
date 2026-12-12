@@ -8,7 +8,7 @@ import polars as pl
 import streamlit as st
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
-from polars_readstat import scan_readstat
+from polars_readstat import ScanReadstat, scan_readstat
 from pydantic import (
     BaseModel,
     Field,
@@ -21,6 +21,7 @@ from datasure.utils.duckdb_utils import (
     alias_clash,
     duckdb_get_table,
     duckdb_save_table,
+    save_stata_labels,
 )
 from datasure.utils.names import (
     NAME_MAX_LENGTH,
@@ -121,8 +122,89 @@ def get_excel_sheet_names(file_path: str) -> list[str]:
         return []
 
 
+class LocalImportError(Exception):
+    """A local file couldn't be read into the project; the message says why."""
+
+
+def read_data_file(filename: str, sheet_name: str | None = None) -> pl.DataFrame:
+    """Read a local data file with Polars.
+
+    Raises
+    ------
+    OSError, ValueError, pl.exceptions.PolarsError
+        When the file can't be read or its type isn't supported.
+    """
+    file_ext = Path(filename).suffix.lower()
+    if file_ext == ".csv":
+        # Polars CSV reader is much faster than pandas
+        return pl.read_csv(
+            filename,
+            encoding="utf8-lossy",  # More robust encoding handling
+            ignore_errors=True,  # Continue reading despite minor errors
+            infer_schema_length=10000,  # Better type inference
+        )
+    if file_ext == ".xlsx":
+        return pl.read_excel(filename, sheet_name=sheet_name, engine="openpyxl")
+    if file_ext == ".json":
+        return pl.read_json(filename)
+    if file_ext == ".dta":
+        return scan_readstat(filename).collect()
+    if file_ext == ".parquet":
+        return pl.read_parquet(filename)
+    raise ValueError(f"Unsupported file format: {file_ext}")
+
+
+# Rows a sample reads: the CSV import infers its types from as many.
+SAMPLE_ROWS = 10_000
+
+
+def read_data_sample(filename: str, sheet_name: str | None = None) -> pl.DataFrame:
+    """Read a local data file's columns and up to :data:`SAMPLE_ROWS` rows.
+
+    Enough to name and type the columns without reading a large file whole.
+    Excel and JSON files are read whole: their readers can't stop early.
+
+    Raises
+    ------
+    OSError, ValueError, pl.exceptions.PolarsError
+        When the file can't be read or its type isn't supported.
+    """
+    file_ext = Path(filename).suffix.lower()
+    if file_ext == ".csv":
+        return pl.read_csv(
+            filename,
+            encoding="utf8-lossy",
+            ignore_errors=True,
+            infer_schema_length=SAMPLE_ROWS,
+            n_rows=SAMPLE_ROWS,
+        )
+    if file_ext == ".dta":
+        return scan_readstat(filename).head(SAMPLE_ROWS).collect()
+    if file_ext == ".parquet":
+        return pl.scan_parquet(filename).head(SAMPLE_ROWS).collect()
+    return read_data_file(filename, sheet_name)
+
+
+def read_stata_labels(filename: str) -> dict:
+    """Return a .dta file's labels by column, from the Stata reader's metadata.
+
+    Each column maps to its variable ``label``, its value-label ``list``
+    name and the list's ``values`` (code to label); missing ones are
+    ``None`` or empty.
+    """
+    labels = {}
+    for variable in ScanReadstat(filename).metadata.get("variables", []):
+        values = variable.get("value_labels") or {}
+        labels[variable["name"]] = {
+            "label": variable.get("label") or None,
+            "list": (variable.get("value_label_name") or None) if values else None,
+            "values": {str(code): str(label) for code, label in values.items()},
+        }
+    return labels
+
+
 def load_data_efficiently(filename: str, sheet_name: str | None = None) -> pl.DataFrame:
-    """Load data efficiently using Polars.
+    """Load data efficiently using Polars, showing an error if it fails.
 
     Args:
         filename: Path to the file
@@ -130,41 +212,43 @@ def load_data_efficiently(filename: str, sheet_name: str | None = None) -> pl.Da
 
     Returns
     -------
-        Polars DataFrame with the loaded data
+        Polars DataFrame with the loaded data, empty when it couldn't be read
     """
-    file_path = Path(filename)
-    file_ext = file_path.suffix.lower()
-
     try:
-        if file_ext == ".csv":
-            # Polars CSV reader is much faster than pandas
-            return pl.read_csv(
-                filename,
-                encoding="utf8-lossy",  # More robust encoding handling
-                ignore_errors=True,  # Continue reading despite minor errors
-                infer_schema_length=10000,  # Better type inference
-            )
-
-        elif file_ext == ".xlsx":
-            return pl.read_excel(filename, sheet_name=sheet_name, engine="openpyxl")
-
-        elif file_ext == ".json":
-            # Polars has efficient JSON reading
-            return pl.read_json(filename)
-
-        elif file_ext == ".dta":
-            return scan_readstat(filename).collect()
-
-        elif file_ext == ".parquet":
-            return pl.read_parquet(filename)
-
-        else:
-            raise ValueError(f"Unsupported file format: {file_ext}")  # noqa: TRY301
-
+        return read_data_file(filename, sheet_name)
     except (OSError, ValueError, pl.exceptions.PolarsError) as e:
         logger.warning("Failed to load file %s: %s", filename, e)
         st.error(f"Error loading file {filename}: {e}")
         return pl.DataFrame()
+
+
+def import_local_file(
+    project_id: str, alias: str, filename: str, sheet_name: str | None = None
+) -> int:
+    """Read a local file into the project's raw data and return its row count.
+
+    A file that can't be read, or has no data, leaves the imported copy as it
+    was.
+
+    Raises
+    ------
+    LocalImportError
+        When the file can't be read or has no data.
+    """
+    try:
+        data = read_data_file(filename, sheet_name)
+    except (OSError, ValueError, pl.exceptions.PolarsError) as e:
+        logger.warning("Failed to load file %s: %s", filename, e)
+        raise LocalImportError(f"couldn't read {filename}: {e}") from e
+    if data.is_empty():
+        raise LocalImportError(f"{filename} has no data")
+    duckdb_save_table(project_id, data, alias=alias, db_name="raw")
+    # Kept for the dictionary's pre-filled template; another file type has none.
+    is_stata = Path(filename).suffix.lower() == ".dta"
+    save_stata_labels(
+        project_id, alias, read_stata_labels(filename) if is_stata else None
+    )
+    return data.height
 
 
 # --- Streamlit Form with Enhanced Validation ---

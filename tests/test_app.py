@@ -5,11 +5,14 @@ controlled mocks to exercise all branches without running a real server.
 """
 
 import importlib
+import json
 import sys
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
+
+from datasure.utils import cache_utils
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -44,6 +47,8 @@ def _import_app(
     assets_dir_exists: bool = True,
     logo_exists: bool = True,
     footer_assets_exist: bool = True,
+    query_params: dict | None = None,
+    sync_error: Exception | None = None,
 ) -> tuple:
     """Remove datasure.app from sys.modules, then re-import under controlled mocks.
 
@@ -51,9 +56,15 @@ def _import_app(
     """
     sys.modules.pop("datasure.app", None)
 
-    ss = MockSessionState(session_state or {})
+    # A MockSessionState is used as-is so a test can inspect it after a raise.
+    ss = (
+        session_state
+        if isinstance(session_state, MockSessionState)
+        else MockSessionState(session_state or {})
+    )
     st_mock = MagicMock()
     st_mock.session_state = ss
+    st_mock.query_params = dict(query_params or {})
 
     nav_mock = MagicMock()
     st_mock.navigation.return_value = nav_mock
@@ -84,6 +95,7 @@ def _import_app(
         patch.object(Path, "read_text", _mock_read_text),
     ):
         cs_cls.return_value.get_page_names.return_value = list(page_names or [])
+        cs_cls.return_value.sync_output_view_files.side_effect = sync_error
         importlib.import_module("datasure.app")
 
     return st_mock, ss, cs_cls, nav_mock
@@ -415,6 +427,104 @@ class TestSidebarFooter:
 
 
 # ---------------------------------------------------------------------------
+# Opening a project from the URL
+# ---------------------------------------------------------------------------
+
+
+class TestProjectFromUrl:
+    """``?project=<id>`` opens a registered project at the start of a session."""
+
+    def _import(self, tmp_path, project, session_state=None, sync_error=None):
+        registry = tmp_path / "projects.json"
+        registry.write_text(
+            json.dumps({"abc12345": {"name": "P", "last_used": "2025-01-01 00:00:00"}})
+        )
+        with patch("datasure.utils.cache_utils.get_cache_path", return_value=registry):
+            _, ss, cs_cls, _ = _import_app(
+                session_state=session_state,
+                query_params={"project": project},
+                sync_error=sync_error,
+            )
+        return ss, cs_cls, json.loads(registry.read_text())
+
+    def test_failed_sync_shows_error_and_leaves_no_project_open(self, tmp_path):
+        ss = MockSessionState({})
+        registry = tmp_path / "projects.json"
+        registry.write_text(
+            json.dumps({"abc12345": {"name": "P", "last_used": "2025-01-01 00:00:00"}})
+        )
+        with patch("datasure.utils.cache_utils.get_cache_path", return_value=registry):
+            st_mock, ss, _, _ = _import_app(
+                session_state=ss,
+                query_params={"project": "abc12345"},
+                sync_error=OSError("boom"),
+            )
+        assert ss.st_project_id == ""
+        assert ss.st_url_project_applied is True
+        st_mock.error.assert_called_once()
+        st_mock.navigation.assert_called()
+        assert (
+            json.loads(registry.read_text())["abc12345"]["last_used"]
+            == "2025-01-01 00:00:00"
+        )
+
+    def test_unreadable_registry_shows_error_and_loads_page(self, tmp_path):
+        with patch(
+            "datasure.utils.project_registry.read_registry",
+            side_effect=OSError("locked"),
+        ):
+            ss, *_ = self._import(tmp_path, "abc12345")
+        assert ss.st_project_id == ""
+
+    @staticmethod
+    def _registry_path_patch(registry_error: Exception | None = None):
+        """Patch get_cache_path for projects.json; other paths resolve as usual."""
+        real_get_cache_path = cache_utils.get_cache_path
+
+        def _get_cache_path(*parts):
+            if parts == ("projects.json",) and registry_error is not None:
+                raise registry_error
+            return real_get_cache_path(*parts)
+
+        return patch(
+            "datasure.utils.cache_utils.get_cache_path", side_effect=_get_cache_path
+        )
+
+    def test_unavailable_cache_dir_shows_error_and_loads_page(self):
+        with self._registry_path_patch(OSError("read-only")):
+            st_mock, ss, _, _ = _import_app(query_params={"project": "abc12345"})
+        assert ss.st_project_id == ""
+        st_mock.error.assert_called_once()
+        st_mock.navigation.assert_called()
+
+    def test_no_link_does_not_resolve_the_registry(self):
+        with self._registry_path_patch() as get_path:
+            st_mock, ss, _, _ = _import_app()
+        assert call("projects.json") not in get_path.call_args_list
+        assert ss.st_url_project_applied is True
+        st_mock.error.assert_not_called()
+
+    def test_registered_project_is_opened_and_stamped(self, tmp_path):
+        ss, cs_cls, registry = self._import(tmp_path, "abc12345")
+        assert ss.st_project_id == "abc12345"
+        assert registry["abc12345"]["last_used"] > "2025-01-01 00:00:00"
+        cs_cls.return_value.sync_output_view_files.assert_called_once()
+
+    def test_unknown_project_is_ignored(self, tmp_path):
+        ss, _, registry = self._import(tmp_path, "../../etc")
+        assert ss.st_project_id == ""
+        assert registry["abc12345"]["last_used"] == "2025-01-01 00:00:00"
+
+    def test_url_does_not_override_a_later_choice(self, tmp_path):
+        ss, *_ = self._import(
+            tmp_path,
+            "abc12345",
+            session_state={"st_url_project_applied": True, "st_project_id": ""},
+        )
+        assert ss.st_project_id == ""
+
+
+# ---------------------------------------------------------------------------
 # Read-only notice
 # ---------------------------------------------------------------------------
 
@@ -439,3 +549,80 @@ class TestReadOnlyNotice:
     def test_no_warning_when_writable(self):
         st_mock, _ = self._import(None)
         st_mock.warning.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Menu position
+# ---------------------------------------------------------------------------
+
+
+class TestNavPosition:
+    """A host can move the page menu to a top bar; nothing is lost either way."""
+
+    def _nav_call(self, monkeypatch, value):
+        if value is None:
+            monkeypatch.delenv("DATASURE_NAV_POSITION", raising=False)
+        else:
+            monkeypatch.setenv("DATASURE_NAV_POSITION", value)
+        st_mock, *_ = _import_app(
+            session_state={"st_project_id": "abc12345"},
+            page_names=["Page A", "Page B"],
+        )
+        return st_mock.navigation.call_args
+
+    @pytest.mark.parametrize("value", [None, "", "sidebar", "hidden", "left"])
+    def test_menu_stays_in_the_sidebar_by_default(self, monkeypatch, value):
+        call = self._nav_call(monkeypatch, value)
+        assert call.kwargs["position"] == "sidebar"
+        assert len(call.args[0]["---"]) == 2
+
+    @pytest.mark.parametrize("value", ["top", " TOP "])
+    def test_host_can_move_the_menu_to_the_top(self, monkeypatch, value):
+        call = self._nav_call(monkeypatch, value)
+        assert call.kwargs["position"] == "top"
+
+    def test_top_menu_keeps_every_page_and_names_the_last_group(self, monkeypatch):
+        sidebar = self._nav_call(monkeypatch, None).args[0]
+        top = self._nav_call(monkeypatch, "top").args[0]
+        assert "---" not in top
+        assert len(top["Corrections and export"]) == len(sidebar["---"]) == 2
+        assert [len(pages) for pages in top.values()] == [
+            len(pages) for pages in sidebar.values()
+        ]
+
+    def test_no_project_menu_follows_the_position_too(self, monkeypatch):
+        monkeypatch.setenv("DATASURE_NAV_POSITION", "top")
+        st_mock, *_ = _import_app(session_state={})
+        assert st_mock.navigation.call_args.kwargs["position"] == "top"
+
+
+# ---------------------------------------------------------------------------
+# Navigation - Load data running
+# ---------------------------------------------------------------------------
+
+
+class TestNavigationWhileLoading:
+    """While Load data runs, the app has only the Import page, menu hidden."""
+
+    def test_only_the_import_page_is_registered(self):
+        st_mock, ss, *_ = _import_app(
+            session_state={"st_project_id": "abc12345", "st_import_running": True},
+            page_names=["Household HFC"],
+        )
+        nav_arg = st_mock.navigation.call_args[0][0]
+        # One page: nothing to navigate to, and the logo is no home link.
+        assert nav_arg == [ss.st_import_data_page]
+        assert st_mock.navigation.call_args.kwargs["position"] == "hidden"
+
+    def test_menu_is_shown_when_no_load_runs(self):
+        st_mock, *_ = _import_app(
+            session_state={"st_project_id": "abc12345"}, page_names=[]
+        )
+        assert st_mock.navigation.call_args.kwargs["position"] == "sidebar"
+
+    def test_a_stale_flag_without_a_project_does_not_lock(self):
+        """With no project the Import page can't load, so it must not trap."""
+        st_mock, *_ = _import_app(session_state={"st_import_running": True})
+        nav_arg = st_mock.navigation.call_args[0][0]
+        assert list(nav_arg.keys()) == [""]
+        assert st_mock.navigation.call_args.kwargs["position"] == "sidebar"

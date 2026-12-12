@@ -1,5 +1,7 @@
+import json
 import logging
 import re
+from datetime import datetime
 from pathlib import Path
 
 import duckdb  # type: ignore
@@ -611,3 +613,117 @@ def load_form_definition(
             [alias],
         ).fetchall()
     return rows[0] if rows else None
+
+
+# --- Stata labels of local .dta files ---#
+
+STATA_LABELS_TABLE = "stata_labels"
+
+
+def save_stata_labels(project_id: str, alias: str, labels: dict | None) -> None:
+    """Keep a local .dta file's variable and value labels in ``logs``.
+
+    ``labels`` maps each column to its ``label``, value-label ``list`` name
+    and ``values`` (code to label); ``None`` deletes what the alias had.
+    """
+    if labels is None:
+        delete_stata_labels(project_id, alias)
+        return
+    with duckdb.connect(database_path(project_id, "logs")) as conn:
+        conn.execute(
+            f"CREATE TABLE IF NOT EXISTS {STATA_LABELS_TABLE} "
+            "(alias VARCHAR PRIMARY KEY, labels VARCHAR)"
+        )
+        conn.execute(
+            f"INSERT OR REPLACE INTO {STATA_LABELS_TABLE} VALUES (?, ?)",
+            [alias, json.dumps(labels)],
+        )
+
+
+def load_stata_labels(project_id: str, alias: str) -> dict | None:
+    """Return the labels kept for an alias's .dta file, or ``None``."""
+    if not duckdb_table_exists(project_id, STATA_LABELS_TABLE, "logs"):
+        return None
+    with duckdb.connect(database_path(project_id, "logs")) as conn:
+        row = conn.execute(
+            f"SELECT labels FROM {STATA_LABELS_TABLE} WHERE alias = ?", [alias]
+        ).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def delete_stata_labels(project_id: str, alias: str) -> None:
+    """Delete the labels kept for an alias, if any."""
+    if duckdb_table_exists(project_id, STATA_LABELS_TABLE, "logs"):
+        duckdb_delete_rows(
+            project_id=project_id,
+            alias=STATA_LABELS_TABLE,
+            db_name="logs",
+            column="alias",
+            value=alias,
+        )
+
+
+DATASET_LOADS_TABLE = "dataset_loads"
+
+
+def _ensure_dataset_loads_table(conn: duckdb.DuckDBPyConnection) -> None:
+    conn.execute(
+        f"CREATE TABLE IF NOT EXISTS {DATASET_LOADS_TABLE} "
+        "(alias VARCHAR PRIMARY KEY, loaded_at TIMESTAMP)"
+    )
+
+
+def save_dataset_load(project_id: str, alias: str, loaded_at: datetime) -> None:
+    """Record when a dataset was last loaded, in ``logs`` (one row per alias)."""
+    with duckdb.connect(database_path(project_id, "logs")) as conn:
+        _ensure_dataset_loads_table(conn)
+        conn.execute(
+            f"INSERT OR REPLACE INTO {DATASET_LOADS_TABLE} (alias, loaded_at) "
+            "VALUES (?, ?)",
+            [alias, loaded_at],
+        )
+
+
+def load_dataset_load_times(project_id: str) -> dict[str, datetime]:
+    """Return each dataset's last load time by alias; empty before any load."""
+    if not duckdb_table_exists(project_id, DATASET_LOADS_TABLE, "logs"):
+        return {}
+    with duckdb.connect(database_path(project_id, "logs")) as conn:
+        rows = conn.execute(
+            f"SELECT alias, loaded_at FROM {DATASET_LOADS_TABLE}"
+        ).fetchall()
+    return dict(rows)
+
+
+def delete_dataset_load(project_id: str, alias: str) -> None:
+    """Delete a dataset's load record, if there is one."""
+    if duckdb_table_exists(project_id, DATASET_LOADS_TABLE, "logs"):
+        duckdb_delete_rows(
+            project_id=project_id,
+            alias=DATASET_LOADS_TABLE,
+            db_name="logs",
+            column="alias",
+            value=alias,
+        )
+
+
+def duckdb_row_counts(project_id: str, aliases: list[str], db_name: str) -> dict:
+    """Count the rows of each alias that has a table in ``db_name``.
+
+    Aliases without a table are left out.
+    """
+    with duckdb.connect(database_path(project_id, db_name)) as conn:
+        tables = {
+            name
+            for (name,) in conn.execute(
+                "SELECT table_name FROM information_schema.tables "
+                "WHERE table_schema = 'main'"
+            ).fetchall()
+        }
+        return {
+            alias: conn.execute(
+                f"SELECT COUNT(*) FROM {alias_table(alias)}"
+            ).fetchone()[0]
+            for alias in aliases
+            if alias_table(alias) in tables
+        }

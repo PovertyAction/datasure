@@ -394,8 +394,11 @@ page_name_col, _ = st.columns(2)
 with page_name_col:
     selected_page: str | None = st.selectbox(
         "Page Name",
-        options=[None] + configs["page_name"].unique().to_list(),
+        # Keep the order stable: if the options reorder between reruns,
+        # Streamlit treats the selectbox as new and the choice resets.
+        options=[None] + configs["page_name"].unique(maintain_order=True).to_list(),
         index=0,
+        key="_replication_selected_page",
         help=(
             "Select the check configuration to export. "
             "The associated dataset will be included as raw data in the package."
