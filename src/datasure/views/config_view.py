@@ -1,11 +1,17 @@
 """Check configuration view for DataSure application."""
 
+import logging
 import sys
 
 import streamlit as st
 
+from datasure.overview.breakdowns import MANY_VALUES, breakdown_choices
+from datasure.overview.builder import PageRef
 from datasure.overview.settings import (
     DESCRIPTION_MAX_LENGTH,
+    MAX_BREAKDOWNS,
+    MAX_SUPPRESSION_THRESHOLD,
+    MIN_SUPPRESSION_THRESHOLD,
     TITLE_MAX_LENGTH,
     SummaryReportSettings,
     load_summary_report,
@@ -44,6 +50,9 @@ from datasure.utils.ui_utils import (
 if "pytest" not in sys.modules:
     add_demo_navigation("config_view.py", step=4)
     demo_sidebar_help()
+
+
+logger = logging.getLogger(__name__)
 
 
 def _get_project_id() -> str:
@@ -135,18 +144,67 @@ def _summary_report_from_form(
     title: str,
     description: str,
     includes: dict[str, bool],
+    breakdowns: dict[str, list[str]],
+    threshold: int,
 ) -> SummaryReportSettings:
     """Return the settings the Summary Report form sets.
 
-    Includes are keyed by each page's ``page_name_id``; pages not on the
-    form keep their saved choice.
+    Includes and breakdown columns are keyed by each page's
+    ``page_name_id``; pages not on the form keep their saved choices.
     """
-    return SummaryReportSettings(
-        enabled=enabled,
-        title=title,
-        description=description,
-        included_pages=saved.included_pages,
-    ).with_includes(includes)
+    return (
+        SummaryReportSettings(
+            enabled=enabled,
+            title=title,
+            description=description,
+            included_pages=saved.included_pages,
+            breakdowns=saved.breakdowns,
+            suppression_threshold=threshold,
+        )
+        .with_includes(includes)
+        .with_breakdowns(breakdowns)
+    )
+
+
+def _breakdown_picker(project_id: str, page: PageRef, saved: list[str]) -> list[str]:
+    """Draw a page's "Break down by" picker; return the columns chosen.
+
+    Offers the page's columns whose values may be shown as group labels:
+    not identifier or GPS columns, nor ones that could be free text
+    (`breakdown_choices`). When the columns can't be read the saved ones are
+    kept.
+    """
+    try:
+        choices = breakdown_choices(project_id, page)
+    # UI boundary: one page's data must not stop the dialog. The error is
+    # shown in place of the page's picker and its saved columns are kept, so
+    # the rest of the dialog still saves (see CONTRIBUTING "Error Handling
+    # Conventions").
+    except Exception:
+        logger.exception("Could not read the columns of page %r", page.page_name)
+        st.error(
+            "Could not read this page's data, so its breakdown columns can't "
+            "be changed now.",
+            icon=":material/error:",
+        )
+        return saved
+    if not choices:
+        st.caption("Load this page's data to choose breakdown columns.")
+        return saved
+    names = [choice.name for choice in choices]
+    chosen = st.multiselect(
+        f"Break {page.page_name} down by",
+        options=names,
+        default=[column for column in saved if column in names],
+        max_selections=MAX_BREAKDOWNS,
+        key=f"summary_report_breakdowns__{project_id}__{page.page_name_id}",
+        help=f"Up to {MAX_BREAKDOWNS} columns, such as district or treatment "
+        "arm. Identifier and GPS columns are never offered, nor are columns "
+        f"with more than {MANY_VALUES} distinct values or text columns where "
+        "most answers were given by only one submission, since they may be "
+        "free text.",
+    )
+    return list(chosen)
 
 
 def _summary_report_status(saved: SummaryReportSettings, page_names: list[str]) -> str:
@@ -196,13 +254,30 @@ def _summary_report_dialog_body(project_id: str, page_names: list[str]) -> None:
     )
     st.markdown("**Pages to include**")
     includes = {}
-    for page_name in page_names:
+    breakdowns = {}
+    for page_number, page_name in enumerate(page_names, start=1):
         page_id = name_id(page_name)
         includes[page_id] = st.toggle(
             page_name,
             value=page_id in saved.included_pages,
             key=f"summary_report_include__{project_id}__{page_id}",
         )
+        if includes[page_id]:
+            breakdowns[page_id] = _breakdown_picker(
+                project_id,
+                PageRef(page_number, page_name, page_id),
+                saved.breakdown_columns(page_id),
+            )
+    threshold = st.number_input(
+        "Suppression threshold",
+        min_value=MIN_SUPPRESSION_THRESHOLD,
+        max_value=MAX_SUPPRESSION_THRESHOLD,
+        value=saved.suppression_threshold,
+        step=1,
+        key=f"summary_report_threshold__{project_id}",
+        help="Breakdown groups with fewer submissions than this are hidden to "
+        "protect respondent privacy.",
+    )
 
     save_col, cancel_col = st.columns(2)
     if cancel_col.button("Cancel", width="stretch", key="summary_report_cancel"):
@@ -212,7 +287,13 @@ def _summary_report_dialog_body(project_id: str, page_names: list[str]) -> None:
     ):
         return
     settings = _summary_report_from_form(
-        saved, bool(enabled), title or "", description or "", includes
+        saved,
+        bool(enabled),
+        title or "",
+        description or "",
+        includes,
+        breakdowns,
+        int(threshold),
     )
     save_summary_report(path, settings)
     if settings.enabled and not settings.included(list(includes)):

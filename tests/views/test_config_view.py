@@ -630,8 +630,22 @@ class TestSummaryReportSection:
         service.get_page_names.return_value = list(page_names)
         return service
 
-    def _fill(self, page_names, toggles, title="", description="", clicked=None):
+    def _fill(
+        self,
+        page_names,
+        toggles,
+        title="",
+        description="",
+        clicked=None,
+        *,
+        choices=(),
+        picked=(),
+        threshold=5,
+    ):
         """Draw the dialog filled in; ``clicked`` is "Save", "Cancel" or None.
+
+        ``choices`` are the columns each included page offers to break down
+        by, and ``picked`` what each picker returns, in turn.
 
         Returns st.rerun, which saving and cancelling call to close it.
         """
@@ -644,11 +658,18 @@ class TestSummaryReportSection:
             "toggle": Mock(side_effect=toggles),
             "text_input": Mock(return_value=title),
             "text_area": Mock(return_value=description),
+            "multiselect": Mock(side_effect=list(picked) or None, return_value=[]),
+            "number_input": Mock(return_value=threshold),
+            "warning": Mock(),
             "columns": Mock(return_value=[save, cancel]),
             "rerun": Mock(),
         }
         for name, widget in widgets.items():
             self.monkeypatch.setattr(self.st, name, widget)
+        self.monkeypatch.setattr(
+            "datasure.views.config_view.breakdown_choices",
+            Mock(return_value=tuple(choices)),
+        )
         _summary_report_dialog_body("project_1", list(page_names))
         return widgets["rerun"]
 
@@ -730,6 +751,59 @@ class TestSummaryReportSection:
         saved = load_summary_report(report_file)
         assert saved.included_pages == ["midline"]
         assert not saved.shows_overview(["household_hfc", "endline"])
+
+    def test_saving_sets_each_included_pages_breakdowns_and_the_threshold(
+        self, report_file
+    ):
+        from datasure.overview.breakdowns import ColumnChoice
+        from datasure.overview.settings import load_summary_report
+
+        self._fill(
+            ["Household HFC", "Individual HFC"],
+            [True, True, True],
+            clicked="Save",
+            choices=[ColumnChoice("district", 3), ColumnChoice("arm", 2)],
+            picked=[["district", "arm"], ["arm"]],
+            threshold=10,
+        )
+
+        saved = load_summary_report(report_file)
+        assert saved.breakdowns == {
+            "household_hfc": ["district", "arm"],
+            "individual_hfc": ["arm"],
+        }
+        assert saved.suppression_threshold == 10
+
+    def test_the_picker_offers_the_pages_choices_up_to_three(self, report_file):
+        from datasure.overview.breakdowns import ColumnChoice
+        from datasure.overview.settings import (
+            SummaryReportSettings,
+            save_summary_report,
+        )
+
+        save_summary_report(
+            report_file,
+            SummaryReportSettings(
+                included_pages=["household_hfc"],
+                breakdowns={"household_hfc": ["district", "gone"]},
+            ),
+        )
+
+        self._fill(
+            ["Household HFC"],
+            [False, True],
+            choices=[ColumnChoice("district", 3), ColumnChoice("arm", 2)],
+        )
+
+        picker = self.st.multiselect.call_args.kwargs
+        assert picker["options"] == ["district", "arm"]
+        assert picker["default"] == ["district"]
+        assert picker["max_selections"] == 3
+
+    def test_a_page_left_out_has_no_picker(self, report_file):
+        self._fill(["Household HFC"], [True, False])
+
+        self.st.multiselect.assert_not_called()
 
     @pytest.mark.parametrize("clicked", [None, "Cancel"])
     def test_nothing_is_saved_without_save(self, report_file, clicked):

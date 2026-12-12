@@ -46,6 +46,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `builder.load_page` now loads a page and its Summary rows for both the
   cards and the details. No snapshot store, so open issues over time are not
   charted.
+- **Project Overview breakdowns** (#434, `overview/breakdowns.py`): Survey
+  details gains a "Break down by" selector, in its own `st.fragment`, over
+  the page's saved breakdown columns, one at a time. A table and chart show
+  the 15 largest groups by submissions with the rest folded into "Other",
+  each with its share and open issues (Duplicates, Outliers & Constraints
+  and GPS Checks, counted per group with `catalogue.enumerator_other_checks`
+  and its new `slugs` filter; a record with a duplicated ID counts once;
+  Missing Values left out, as a caption says). Suppression runs after
+  folding: a group below the threshold shows "<N" in every column and,
+  when it is the only one, the next-smallest group shows "hidden"; their
+  numbers never leave the builder. A notice says when values are hidden;
+  the "All submissions" total is never suppressed. `SummaryReportSettings`
+  gains `breakdowns` (up to 3 columns per `page_name_id`) and
+  `suppression_threshold` (default 5), set in the setup dialog; the picker
+  leaves out the identifier columns mapped in the page config and the
+  page's GPS columns (`gpschecks.compute.gps_setting_columns` and
+  `find_gps_columns`), and refuses columns that may be free text: more than
+  50 distinct values, or text columns where most answers occur once; the
+  check re-runs on the saved columns only when the page is shown. Blank
+  answers, null or empty, group as "(no value)"; issues no group can show
+  count in the total and are named in the caption. Both travel in the config bundle; apply keeps
+  the higher threshold and adds breakdowns for pages without any. No group targets yet (count and share only).
 - **Summary Report settings** (#432): a Summary Report section on Configure
   Checks (`config_view._render_summary_report`) showing whether Project
   Overview is on and which pages it includes, with a Set up / Edit button
