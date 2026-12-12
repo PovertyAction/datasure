@@ -167,6 +167,18 @@ def test_the_segmented_control_computes_only_the_chosen_page(included):
     assert second == ["Endline"]
 
 
+def test_a_survey_without_data_shows_only_that_it_has_no_data(included):
+    duckdb_save_table(PROJECT_ID, pl.DataFrame({"key": []}), "household", "raw")
+
+    at = _run(included, ["household"])
+
+    assert not at.exception
+    assert [info.value for info in at.info][-1] == "No data loaded yet"
+    assert "Corrections logged" in [metric.label for metric in at.metric]
+    assert "Effort by action" not in _text(at)
+    assert "Values corrected" not in [metric.label for metric in at.metric]
+
+
 def test_reviewer_names_are_never_shown(included):
     at = _run(included, ["household"])
 

@@ -32,9 +32,13 @@ from datasure.overview.breakdowns import (
 from datasure.overview.builder import (
     PAGE_ERROR,
     Comparison,
+    Issues,
     PageRef,
+    PageSummary,
+    Progress,
     build_overview,
     overview_pages,
+    project_totals,
 )
 from datasure.overview.details import page_details
 from datasure.overview.settings import SummaryReportSettings
@@ -347,6 +351,33 @@ class TestChanges:
         assert (page.progress.change, page.issues.open_change) == (None, None)
         assert overview.totals.interviews_change is None
 
+    def test_no_total_change_when_a_page_has_no_progress(self):
+        dated = PageSummary(
+            PageRef(1, "Household", "household"),
+            has_data=True,
+            progress=Progress(achieved=5, target=10, basis="unique IDs", change=2),
+        )
+        empty = PageSummary(PageRef(2, "Individual", "individual"), has_data=False)
+
+        totals = project_totals([dated, empty])
+
+        assert totals.interviews == 5
+        assert totals.interviews_change is None
+
+    def test_no_issue_changes_when_a_page_has_no_issue_figures(self):
+        counted = PageSummary(
+            PageRef(1, "Household", "household"),
+            has_data=True,
+            issues=Issues(open=3, resolved=1, open_change=2, resolved_change=1),
+        )
+        empty = PageSummary(PageRef(2, "Individual", "individual"), has_data=False)
+
+        totals = project_totals([counted, empty])
+
+        assert (totals.issues.open, totals.issues.resolved) == (3, 1)
+        assert totals.issues.open_change is None
+        assert totals.issues.resolved_change is None
+
 
 class TestIncludedPages:
     def test_pages_are_included_by_id_in_navigation_order(self):
@@ -496,6 +527,18 @@ class TestEffort:
 
         assert (effort.corrections, effort.reviewers, effort.review_days) == (0, 0, 0)
         assert effort.corrections_change == 0
+
+    def test_no_page_logs_could_be_read_is_no_effort(self, logged):
+        with patch(
+            "datasure.overview.builder.page_logs", side_effect=OSError("locked")
+        ):
+            activity = build_overview(
+                PROJECT_ID, _include("household", "individual"), COMPARISON
+            ).activity
+
+        assert activity.unavailable == ("Household", "Individual")
+        assert (activity.effort.corrections, activity.effort.reviewers) == (0, 0)
+        assert activity.weekly_corrections == ()
 
 
 # Monday 23 and Monday 30 November 2026.

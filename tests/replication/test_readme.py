@@ -100,7 +100,78 @@ class TestGenerateReadme:
         assert "└── 4_output/" in readme
 
     def test_contains_how_to_run_section(self, readme):
-        assert "HOW TO RUN" in readme
+        assert "How to Run" in readme
 
     def test_contains_data_pipeline_summary(self, readme):
-        assert "DATA PIPELINE SUMMARY" in readme
+        assert "Data Pipeline Summary" in readme
+
+    def test_leaves_out_data_dict_yaml_by_default(self, readme):
+        assert "data-dict" not in readme
+
+    def test_lists_data_dict_yaml_when_included(self):
+        result = generate_readme(
+            project_name="P",
+            survey_name="S",
+            datasure_version="1.0",
+            correction_count=0,
+            prep_count=0,
+            raw_rows=10,
+            prepped_rows=10,
+            corrected_rows=10,
+            n_corrections_by_action={},
+            include_data_dict=True,
+        )
+        assert "1_docs/2_codebooks/data-dict.yaml" in result
+        assert "codebook.csv, data-dict.yaml" in result
+
+    def test_lists_codebook_csv_without_a_dictionary(self, readme):
+        assert "# codebook.csv (pre-generated)" in readme
+        assert "| 1_docs/2_codebooks/codebook.csv " in readme
+        assert "_dictionary.xlsx" not in readme
+
+    @pytest.mark.parametrize("include_data_dict", [False, True])
+    def test_lists_the_dictionary_workbook_instead_of_codebook_csv(
+        self, include_data_dict
+    ):
+        result = generate_readme(
+            project_name="P",
+            survey_name="Baseline Survey",
+            datasure_version="1.0",
+            correction_count=0,
+            prep_count=0,
+            raw_rows=10,
+            prepped_rows=10,
+            corrected_rows=10,
+            n_corrections_by_action={},
+            include_form_dictionary=True,
+            include_data_dict=include_data_dict,
+        )
+        assert "codebook.csv" not in result
+        assert "1_docs/2_codebooks/baseline_survey_dictionary.xlsx" in result
+        listed = (
+            "# baseline_survey_dictionary.xlsx, data-dict.yaml (pre-generated)"
+            if include_data_dict
+            else "# baseline_survey_dictionary.xlsx (pre-generated)"
+        )
+        assert listed in result
+
+    def test_mentions_parquet(self, readme):
+        assert ".parquet" in readme
+
+    def test_mentions_python_scripts(self, readme):
+        assert "0_main.py" in readme
+        assert "3_prepare_data.py" in readme
+        assert "4_corrections.py" in readme
+
+    def test_no_python_import_script(self, readme):
+        assert "2_import_data.py" not in readme
+
+    def test_contains_python_how_to_run_section(self, readme):
+        assert "How to Run (Python" in readme
+
+    def test_is_markdown_with_h1_title(self, readme):
+        assert readme.startswith("# ")
+
+    def test_folder_tree_is_fenced(self, readme):
+        assert "```text" in readme
+        assert readme.count("```") >= 2

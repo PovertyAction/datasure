@@ -218,6 +218,22 @@ preview's Dictionary tab and the replication package all go through it.
   the answers. A template `pii` gives
   `contains_pii` (yes) or `cleared_by_template` (no); an upload's column
   with no `pii` is `not_checked`.
+- **data-dict.yaml.** With **Include data-dict.yaml** ticked on the
+  Replication page (off by default), `replication/data_dict.generate_data_dict`
+  writes `1_docs/2_codebooks/data-dict.yaml`
+  ([data-dict spec](https://data-dict.tidyverse.org/spec.html)) from the
+  same `DataDictionary` as the workbook, describing the corrected Parquet
+  file by its column names. It is never a second dictionary builder. A
+  variable's label is `label`; a `select_one` on a text column is an
+  `enum` whose `values` map each code of the choice list to its label; a
+  `pii: yes` column gets `display: restricted`; the key column keeps
+  `primary_key`. The only values taken from the data are the `range` of
+  numeric (`number(quantity)`) and date columns the dictionary describes
+  and doesn't mark `pii: yes`. The spec requires sample `examples` for
+  `string`, `number` and `number(id)`, which DataSure never writes, so those
+  columns (and numeric codes, select_multiple, PII numbers and dates) carry
+  no `type` and give theirs in `description` (`Type: text.`, plus the
+  choices). Without a dictionary (mode None) each column has its type only.
 - **Stata labels.** `connectors/local.import_local_file` keeps a `.dta`
   file's variable and value labels, read with `polars_readstat.ScanReadstat`,
   in `stata_labels` (`logs.duckdb`, one JSON row per alias); importing
@@ -398,6 +414,19 @@ Report pages are created at runtime: `ConfigurationService`
 registers them in `st.navigation`. The numbered files match the gitignore
 pattern `output_view_?.py` — never commit them and never edit them directly;
 edit the template instead.
+
+### Page menu position
+
+The page menu is in the sidebar unless the `DATASURE_NAV_POSITION` environment
+variable is `top` (`app.NAV_POSITION_ENV_VAR`), which a host sets when it shows
+DataSure inside a page that has its own side menu. `app.py` passes the position
+to every `st.navigation` call. The same pages are registered either way; only
+the last group changes its label, from the sidebar's `---` divider to
+"Corrections and export", because a top bar shows each group as a drop-down
+that needs a name. The sidebar keeps its other content (reviewer setting, demo
+help, version and links). On a narrow window Streamlit moves a top menu back
+into the sidebar by itself. Text that tells users where to click should say
+"the menu", not "the sidebar".
 
 ### Check navigation
 
@@ -733,7 +762,8 @@ Per project (UUID-keyed):
   file in one step so a failed write leaves the previous registry intact. A
   corrupt registry reads as empty, and the next write keeps it as
   `projects.json.corrupt`. `last_used` is stamped whenever a project is
-  opened from the home page. It changes when a project is opened, not while
+  opened from the home page or by `?project=` (see [URL state](#url-state)).
+  It changes when a project is opened, not while
   it is in use, so its age says nothing about whether the project is still
   open: DataSure has no "close project" action (the home page keeps the
   project in the session) and Streamlit has no session-end event. A host
@@ -812,10 +842,11 @@ travel.
   the local one, other local labels are kept.
 - **Summary Report.** Export includes the settings file only when the
   project has one. Apply (`merge_summary_report`) keeps the project's own
-  enable toggle, title and description when it has any, else takes the
-  bundle's, adds the bundle's included pages to its own, takes the bundle's
-  breakdown columns for pages it has none for, and keeps the higher
-  suppression threshold, so an import never loosens it.
+  enable toggle, title and description when it has a settings file, even
+  one saved off with no title, else takes the bundle's, adds the bundle's
+  included pages to its own, takes the bundle's breakdown columns for pages
+  it has none for, and keeps the higher suppression threshold, so an import
+  never loosens it.
 - **Versions.** Export sets `bundle_version` (`BUNDLE_VERSION`). A bundle
   without it predates check tables and missing codes; it still applies, and
   the import dialog warns that those aren't included
@@ -897,6 +928,20 @@ gives way to the saved one.
 Prepare Data uses `?dataset=<alias>` (navigation key `prep_nav__{project_id}`)
 and Corrections uses `?page=<page_name_id>` (navigation key
 `corrections_nav__{project_id}`) in the same way. No other page uses query parameters.
+
+`app.py` reads one more parameter, `?project=<project_id>`, so that a host
+that embeds DataSure can link straight to a project: every page load starts
+a new session, which otherwise opens the home page with no project and
+answers a page URL with "Page not found". A registered ID is opened and
+its `last_used` stamped, as if opened from the home page, and an unknown ID
+is ignored. If the project can't be opened (the registry can't be read or
+its output views fail to sync), the error is logged and shown, and the page
+loads with no project. The parameter is applied once per session
+(`st_url_project_applied`), so choosing another project in the app is not
+undone by a URL that still names the first. It combines with a page path and
+the parameters above, for example `/prep_view?project=abc12345&dataset=main`.
+Streamlit's own `?embed=true` hides the toolbar but not the sidebar or the
+navigation menu.
 
 ## Credentials
 

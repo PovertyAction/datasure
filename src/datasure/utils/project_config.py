@@ -553,8 +553,9 @@ def _write_check_tables(
 def _apply_summary_report(project_id: str, bundled: dict) -> None:
     """Merge a bundle's Summary Report settings into the project's.
 
-    The project's own title, description and enable toggle are kept when
-    it has any; the bundle's included pages are added to its own (see
+    A project with saved settings keeps its own title, description and
+    enable toggle; one with none saved takes the bundle's. The bundle's
+    included pages are added to the project's own (see
     `merge_summary_report`). A bundle without them, or with settings that
     no longer fit the model, changes nothing.
     """
@@ -566,7 +567,8 @@ def _apply_summary_report(project_id: str, bundled: dict) -> None:
         logger.warning("Ignoring Summary Report settings that do not fit the model")
         return
     path = get_cache_path(project_id, "settings") / SUMMARY_REPORT_FILE
-    save_summary_report(path, merge_summary_report(load_summary_report(path), incoming))
+    local = load_summary_report(path) if path.exists() else None
+    save_summary_report(path, merge_summary_report(local, incoming))
 
 
 def _merge_missing_codes(project_id: str, rows: list[dict]) -> None:

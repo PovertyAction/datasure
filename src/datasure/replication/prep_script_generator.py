@@ -542,6 +542,38 @@ def prep_log_column_names(prep_log: pl.DataFrame) -> list[str]:
     return list(dict.fromkeys(names))
 
 
+def prep_log_source_names(prep_log: pl.DataFrame) -> dict[str, str | None]:
+    """The imported name behind each column name the prep steps changed.
+
+    Follows the steps in order, so ``a`` renamed to ``b`` then ``c`` maps
+    ``c`` to ``a``. A name a step removed or added maps to ``None``: a column
+    added under it later has no imported source, even when an earlier column
+    had that name. Steps that failed in DataSure changed nothing and are
+    skipped. Names no step changed are left out.
+    """
+    origin: dict[str, str | None] = {}
+    if prep_log.is_empty():
+        return origin
+    for row in prep_log.iter_rows(named=True):
+        if row.get("status") == "Failed":
+            continue
+        action = row.get("action")
+        args = _parse_prep_args(row.get("prep_args") or "{}")
+        if action == _ACT_RENAME:
+            old_names = _cols(args)
+            new_names = _names(args.get("column_names"))
+            if not old_names or len(old_names) != len(new_names):
+                continue
+            # A step renames its columns at once, so read every source first
+            sources = [origin.pop(old, old) for old in old_names]
+            origin.update(zip(new_names, sources, strict=True))
+        elif action == _ACT_REMOVE_COL:
+            origin.update(dict.fromkeys(_cols(args)))
+        elif action == _ACT_ADD_COL:
+            origin.update(dict.fromkeys(_names(args.get("column_names"))))
+    return {name: source for name, source in origin.items() if name != source}
+
+
 def _map_step_args(args: dict, name_map: Mapping[str, str]) -> dict:
     """``args`` with its column names replaced by their Stata names."""
     mapped = dict(args)
