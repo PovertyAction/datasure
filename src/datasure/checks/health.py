@@ -18,9 +18,9 @@ from collections import OrderedDict
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import astuple, dataclass, replace
 from datetime import date
-from enum import StrEnum
+from enum import Enum, StrEnum
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, TypeVar
 
 import polars as pl
 
@@ -599,12 +599,25 @@ def saved_comparison_period(
     """
     period_key, week_key = _period_keys(project_id)
     saved = ViewState(project_view_file, PERIOD_SCOPE).values()
-    period = saved.get(period_key)
-    week_start = saved.get(week_key)
     return (
-        ComparisonPeriod(period) if period in set(ComparisonPeriod) else DEFAULT_PERIOD,
-        Weekday(week_start) if week_start in set(Weekday) else DEFAULT_WEEK_START,
+        _enum_or_default(ComparisonPeriod, saved.get(period_key), DEFAULT_PERIOD),
+        _enum_or_default(Weekday, saved.get(week_key), DEFAULT_WEEK_START),
     )
+
+
+_E = TypeVar("_E", bound=Enum)
+
+
+def _enum_or_default(enum_cls: type[_E], value: object, default: _E) -> _E:
+    """Return `value` as an `enum_cls` member, or `default` if it is not one.
+
+    The view file is JSON a person can edit, so a saved value may be any
+    JSON type, a list included.
+    """
+    try:
+        return enum_cls(value)
+    except (TypeError, ValueError):
+        return default
 
 
 def render_comparison_period(

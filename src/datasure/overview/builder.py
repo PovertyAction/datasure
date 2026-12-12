@@ -556,7 +556,12 @@ def project_totals(pages: Sequence[PageSummary]) -> Totals:
     progress = [page.progress for page in pages if page.progress is not None]
     interviews = sum(p.achieved for p in progress)
     # A page without a date column has no change, so neither has the total.
-    interviews_change = _sum_or_none(p.change for p in progress) if progress else None
+    # Every page counts, so a page without progress makes the total partial.
+    interviews_change = (
+        _sum_or_none(page.progress.change if page.progress else None for page in pages)
+        if progress
+        else None
+    )
 
     target = percent = percent_change = None
     combinable = (
@@ -574,11 +579,17 @@ def project_totals(pages: Sequence[PageSummary]) -> Totals:
     counted = [page.issues for page in pages if page.issues is not None]
     issues = None
     if counted:
+        # Changes only when every page counts issues, so none is partial.
+        every_page = len(counted) == len(pages)
         issues = Issues(
             open=sum(i.open for i in counted),
             resolved=sum(i.resolved for i in counted),
-            open_change=_sum_or_none(i.open_change for i in counted),
-            resolved_change=_sum_or_none(i.resolved_change for i in counted),
+            open_change=(
+                _sum_or_none(i.open_change for i in counted) if every_page else None
+            ),
+            resolved_change=(
+                _sum_or_none(i.resolved_change for i in counted) if every_page else None
+            ),
         )
     return Totals(
         interviews=interviews,

@@ -89,6 +89,13 @@ class TestFile:
 
         assert load_summary_report(path) == SummaryReportSettings()
 
+    def test_a_file_that_is_not_utf8_gives_the_defaults(self, tmp_path):
+        path = tmp_path / "summary_report_settings.json"
+        # 0x81 is invalid in UTF-8 and in cp1252, the Windows default.
+        path.write_bytes(b'{"title": "\x81"}')
+
+        assert load_summary_report(path) == SummaryReportSettings()
+
 
 class TestMerge:
     def test_an_unconfigured_project_takes_the_bundles_settings(self):
@@ -96,9 +103,20 @@ class TestMerge:
             enabled=True, title="Endline", included_pages=["household"]
         )
 
-        merged = merge_summary_report(SummaryReportSettings(), incoming)
+        merged = merge_summary_report(None, incoming)
 
         assert merged == incoming
+
+    def test_a_project_saved_off_keeps_its_own_and_adds_the_bundles_pages(self):
+        local = SummaryReportSettings(included_pages=["individual"])
+        incoming = SummaryReportSettings(
+            enabled=True, title="Theirs", description="d", included_pages=["household"]
+        )
+
+        merged = merge_summary_report(local, incoming)
+
+        assert (merged.enabled, merged.title, merged.description) == (False, "", "")
+        assert merged.included_pages == ["individual", "household"]
 
     def test_a_configured_project_keeps_its_own_and_adds_the_bundles_pages(self):
         local = SummaryReportSettings(title="Ours", included_pages=["individual"])

@@ -78,7 +78,9 @@ def generate_codebook(df: pl.DataFrame) -> str:
         if non_null.is_empty():
             sample_values = ""
         else:
-            sample = non_null.unique().head(5).cast(pl.String).to_list()
+            sample = (
+                non_null.unique(maintain_order=True).head(5).cast(pl.String).to_list()
+            )
             sample_values = " | ".join(str(v) for v in sample)
 
         rows.append(

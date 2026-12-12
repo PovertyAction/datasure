@@ -111,7 +111,7 @@ Run this only if you had projects in the previous stable version.
 | # | Do this | You should see |
 | --- | --- | --- |
 | B1 | Open the Start page | Every project you had is listed |
-| B2 | Open a project and go to each page in the sidebar | Each page loads without an error |
+| B2 | Open a project and go to each page in the menu | Each page loads without an error |
 | B3 | Open each check page, then each check on it | Each check loads, or says why it is not set up |
 | B4 | Open the Correct Data page | Earlier corrections are listed with a **Successful** status, or with a reason |
 | B5 | On Import Data, click **Load data** | The data loads; the check pages show the refreshed data |
