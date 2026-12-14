@@ -36,10 +36,49 @@ from datasure.utils.project_registry import (
     update_registry,
 )
 from datasure.utils.ui_utils import confirm_dialog, queue_notice, show_queued_notices
+from datasure.utils.update_check import UPDATE_BANNER_DISMISSED_KEY, check_for_update
 
 logger = logging.getLogger(__name__)
 
 PROJECTS_FILE: str = "projects.json"
+UPGRADE_COMMAND: str = "uv tool upgrade datasure"
+
+# The update banner is a solid strip in IPA dark orange (#c8420a): white text
+# on it passes WCAG AA, which the brighter brand orange (#f26529) does not.
+_UPDATE_BANNER_KEY = "update_banner"
+_UPDATE_BANNER_CSS = f"""<style>
+.st-key-{_UPDATE_BANNER_KEY} {{
+    background: #c8420a;
+    border-radius: 0.6rem;
+    padding: 0.9rem 1.1rem;
+    box-shadow: 0 4px 14px rgba(200, 66, 10, 0.35);
+}}
+.st-key-{_UPDATE_BANNER_KEY} [data-testid="stMarkdownContainer"] p,
+.st-key-{_UPDATE_BANNER_KEY} [data-testid="stMarkdownContainer"] a,
+.st-key-{_UPDATE_BANNER_KEY} [data-testid="stIconMaterial"] {{
+    color: #fff !important;
+    font-size: 1.05rem;
+}}
+.st-key-{_UPDATE_BANNER_KEY} a {{
+    text-decoration: underline;
+    font-weight: 600;
+}}
+.st-key-{_UPDATE_BANNER_KEY} button {{
+    background: #fff !important;
+    border-color: #fff !important;
+}}
+.st-key-{_UPDATE_BANNER_KEY} button [data-testid="stMarkdownContainer"] p {{
+    color: #c8420a !important;
+    font-weight: 600;
+}}
+.st-key-dismiss_update_banner button {{
+    background: transparent !important;
+    border-color: rgba(255, 255, 255, 0.7) !important;
+}}
+.st-key-dismiss_update_banner button [data-testid="stMarkdownContainer"] p {{
+    color: #fff !important;
+}}
+</style>"""
 
 
 def _validate_project_id(project_id: str) -> bool:
@@ -609,6 +648,56 @@ def _render_project_selection_ui():
         _render_project_row(project_id, info, projects)
 
 
+def _dismiss_update_banner() -> None:
+    """Hide the update banner for the rest of this session."""
+    st.session_state[UPDATE_BANNER_DISMISSED_KEY] = True
+
+
+def _render_update_banner() -> None:
+    """Announce a newer DataSure release on PyPI, with upgrade steps.
+
+    Renders nothing when there is no update, the check is off or fails, or
+    the user dismissed the banner earlier in this session. The dismissal
+    lives in session state only, so the banner comes back on the next launch.
+    """
+    if st.session_state.get(UPDATE_BANNER_DISMISSED_KEY):
+        return
+    update = check_for_update()
+    if update is None:
+        return
+
+    st.html(_UPDATE_BANNER_CSS)
+    with st.container(key=_UPDATE_BANNER_KEY):
+        message_col, steps_col, dismiss_col = st.columns(
+            [0.66, 0.2, 0.14], vertical_alignment="center"
+        )
+        with message_col:
+            # Plain Markdown, not HTML: Streamlit only renders the
+            # :material/: icon code in Markdown.
+            st.markdown(
+                f":material/rocket_launch: **DataSure {update.latest} is out.** "
+                f"You have {update.installed}. "
+                f"[See what's new]({update.release_notes_url})"
+            )
+        with steps_col.popover(
+            "How to upgrade", key="update_banner_steps", width="stretch"
+        ):
+            st.markdown(
+                "1. Stop DataSure: press **Ctrl+C** in the terminal running it. "
+                "On Windows, `uv` can't replace DataSure while it is running.\n"
+                "2. Run this command:"
+            )
+            st.code(UPGRADE_COMMAND, language="bash")
+            st.markdown("3. Start `datasure` again.")
+        with dismiss_col:
+            st.button(
+                "Dismiss",
+                key="dismiss_update_banner",
+                width="stretch",
+                on_click=_dismiss_update_banner,
+            )
+
+
 def _render_page_header():
     """Render the page header with logo and description."""
     # Get the path to the assets directory relative to the package
@@ -730,6 +819,7 @@ def _render_learn_more_section():
 
 _, page_canvas, _ = st.columns([0.1, 0.8, 0.1])
 with page_canvas:
+    _render_update_banner()
     _render_page_header()
     _render_learn_more_section()
     st.divider()

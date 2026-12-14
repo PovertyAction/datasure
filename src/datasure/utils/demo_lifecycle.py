@@ -24,6 +24,7 @@ from datasure.utils.onboarding_utils import (
 from datasure.utils.reviewer import _REVIEWER_NAME_WIDGET_KEY
 from datasure.utils.session_defaults import init_app_session_state
 from datasure.utils.ui_utils import _QUEUED_NOTICES_KEY
+from datasure.utils.update_check import UPDATE_BANNER_DISMISSED_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -43,9 +44,10 @@ DEMO_RESET_FAILED_MESSAGE = (
 DEMO_NOTICE_SCOPE = "start_demo"
 
 # Session state that is not the demo's: the page handles app.py builds on
-# every run (callers still switch page with them), the reviewer name and
-# messages queued for the next run. Every other key is cleared, so state a
-# view adds later is cleared too without being listed here.
+# every run (callers still switch page with them), the reviewer name,
+# messages queued for the next run and the update banner's dismissal. Every
+# other key is cleared, so state a view adds later is cleared too without
+# being listed here.
 _APP_WIDE_KEYS = frozenset(
     {
         "st_start_page",
@@ -55,6 +57,7 @@ _APP_WIDE_KEYS = frozenset(
         "st_url_project_applied",
         _REVIEWER_NAME_WIDGET_KEY,
         _QUEUED_NOTICES_KEY,
+        UPDATE_BANNER_DISMISSED_KEY,
     }
 )
 

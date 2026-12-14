@@ -1,5 +1,6 @@
 import contextlib
 import json
+import os
 import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -12,6 +13,10 @@ import pytest
 # Save a reference to the real streamlit module before any conftest
 # (e.g. tests/views/conftest.py) can replace it in sys.modules with a mock.
 import streamlit as _real_streamlit_module
+
+# Never let a test (or a view imported at collection) ask PyPI for a newer
+# release. tests/utils/test_update_check.py unsets this where it needs to.
+os.environ["DATASURE_NO_UPDATE_CHECK"] = "1"
 
 # Get the project root directory
 project_root = Path(__file__).parent.parent
