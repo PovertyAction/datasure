@@ -171,8 +171,9 @@ def _breakdown_picker(project_id: str, page: PageRef, saved: list[str]) -> list[
 
     Offers the page's columns whose values may be shown as group labels:
     not identifier or GPS columns, nor ones that could be free text
-    (`breakdown_choices`). When the columns can't be read the saved ones are
-    kept.
+    (`breakdown_choices`). A saved column no longer offered stays chosen,
+    marked "(not shown now)". When the columns can't be read the saved ones
+    are kept.
     """
     try:
         choices = breakdown_choices(project_id, page)
@@ -192,10 +193,22 @@ def _breakdown_picker(project_id: str, page: PageRef, saved: list[str]) -> list[
         st.caption("Load this page's data to choose breakdown columns.")
         return saved
     names = [choice.name for choice in choices]
+    # Saved columns the page's data no longer allows, such as a categorical
+    # column that looks like free text with few submissions so far. They
+    # stay saved, and Project Overview shows them once the data allows.
+    withheld = [column for column in saved if column not in names]
+    if withheld:
+        st.caption(
+            f"Not shown on Project Overview now: {', '.join(withheld)}. The "
+            "page's current data makes them look like identifiers, GPS or "
+            "free text, or they are no longer in it. They stay chosen and "
+            "show again once the data allows; remove them to drop them."
+        )
     chosen = st.multiselect(
         f"Break {page.page_name} down by",
-        options=names,
-        default=[column for column in saved if column in names],
+        options=names + withheld,
+        default=saved,
+        format_func=lambda c: f"{c} (not shown now)" if c in withheld else c,
         max_selections=MAX_BREAKDOWNS,
         key=f"summary_report_breakdowns__{project_id}__{page.page_name_id}",
         help=f"Up to {MAX_BREAKDOWNS} columns, such as district or treatment "
