@@ -362,6 +362,57 @@ class TestEditDialog:
         assert at.get("radio")[0].value == "local storage"
 
 
+class TestEditAfterConfigSetup:
+    """Editing works on a project set up from a configuration file (#514).
+
+    Setup adds several datasets at once; the released page lost the chosen
+    dataset on each rerun, so its edit form vanished before it could be saved.
+    """
+
+    ALIASES = ("monitoring", "household", "backcheck")
+
+    @pytest.fixture
+    def config_project(self, tmp_path):
+        from datasure.models.schemas import ImportSourceEntry, ProjectConfigBundle
+        from datasure.utils.project_config import apply_project_config
+
+        paths = {}
+        for alias in self.ALIASES:
+            path = tmp_path / f"{alias}.csv"
+            path.write_text("id,age\n1,30\n")
+            paths[alias] = str(path)
+        bundle = ProjectConfigBundle(
+            exported_from_project="src",
+            exported_at="t",
+            datasets=[
+                ImportSourceEntry(alias=alias, source="local storage")
+                for alias in self.ALIASES
+            ],
+        )
+        result = apply_project_config(PROJECT, bundle, local_file_paths=paths)
+        assert sorted(result.datasets_imported) == sorted(self.ALIASES)
+        return paths
+
+    def test_edit_saves_a_change_and_keeps_the_other_datasets(
+        self, config_project, tmp_path
+    ):
+        at = _open(_edit_app, "household")
+        assert _text_input(at, "Alias").value == "household"
+
+        other = tmp_path / "household_v2.csv"
+        other.write_text("id,age\n2,40\n")
+        _text_input(at, "File path").input(str(other)).run()
+        _click(at, "Next: review")
+        _click(at, "Save changes")
+
+        filenames = {r["alias"]: r["filename"] for r in _log().to_dicts()}
+        assert filenames == {
+            "backcheck": config_project["backcheck"],
+            "household": str(other),
+            "monitoring": config_project["monitoring"],
+        }
+
+
 class TestRemoveDialog:
     def test_asks_first_and_says_what_is_deleted(self, csv_file):
         save_local_dataset(PROJECT, FileConfig(alias="survey", filename=csv_file))

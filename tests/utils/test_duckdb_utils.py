@@ -351,6 +351,44 @@ class TestDuckdbGetAliases:
         assert result == []
 
 
+class TestAliasOrder:
+    """Dataset names come back sorted, so lists built from them stay stable."""
+
+    @pytest.fixture
+    def project(self, tmp_path):
+        def fake_cache_path(*parts):
+            path = tmp_path.joinpath(*map(str, parts))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            return path
+
+        with patch("datasure.utils.duckdb_utils.get_cache_path", fake_cache_path):
+            yield "proj"
+
+    @pytest.mark.parametrize("to_load", [True, False])
+    def test_aliases_are_sorted_whatever_order_they_were_added(self, project, to_load):
+        # "household" twice: one dataset logged more than once is listed once.
+        aliases = [
+            "zeta",
+            "household",
+            "Back-check",
+            "alpha",
+            "monitoring",
+            "household",
+        ]
+        log = pl.DataFrame(
+            {"refresh": [True] * 6, "load": [True] * 6, "alias": aliases}
+        )
+        duckdb_save_table(project, log, "import_log", "logs")
+
+        assert duckdb_get_aliases(project, to_load=to_load) == [
+            "Back-check",
+            "alpha",
+            "household",
+            "monitoring",
+            "zeta",
+        ]
+
+
 class TestImportedDatasetsPreviewList:
     """Every imported dataset appears in the preview list, whatever its alias."""
 

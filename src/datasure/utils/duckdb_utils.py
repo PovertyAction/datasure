@@ -307,7 +307,8 @@ def duckdb_get_aliases(project_id: str, to_load: bool = True) -> list[str]:
 
     Returns
     -------
-    list[str] : list of aliases (table names)
+    list[str] : list of aliases (table names), sorted so the order is the
+        same on every call
     """
     db_path = database_path(project_id, "logs")
 
@@ -331,12 +332,16 @@ def duckdb_get_aliases(project_id: str, to_load: bool = True) -> list[str]:
             """
         )
 
+        # DISTINCT alone returns names in a different order on each connection,
+        # which reset unkeyed selectboxes built from this list (#514).
         if to_load:
             result = conn.execute(
-                "SELECT DISTINCT alias FROM import_log WHERE load = TRUE"
+                "SELECT DISTINCT alias FROM import_log WHERE load = TRUE ORDER BY alias"
             ).fetchall()
         else:
-            result = conn.execute("SELECT DISTINCT alias FROM import_log").fetchall()
+            result = conn.execute(
+                "SELECT DISTINCT alias FROM import_log ORDER BY alias"
+            ).fetchall()
         return [row[0] for row in result] if result else []
 
 
