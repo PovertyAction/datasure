@@ -851,19 +851,22 @@ def _render_form_fields(form: tuple, values: dict) -> bool:
     problem = private_key_problem(encrypted, key_path)
     if problem:
         st.error(problem)
-    st.text_input(
+    save_to = st.text_input(
         "Also save a copy to (optional)",
         value=values.get("save_to", ""),
         placeholder="C:/data/survey.csv",
         key=_key("scto_save_to"),
     )
+    save_problem = save_to_problem(save_to.strip())
+    if save_problem:
+        st.error(save_problem)
     st.toggle(
         "Download media",
         value=bool(values.get("attachments", False)),
         help="Download media files (images, audio) with the data.",
         key=_key("scto_media"),
     )
-    return problem is None
+    return problem is None and save_problem is None
 
 
 def _collect_surveycto(project_id: str) -> dict:
@@ -874,6 +877,10 @@ def _collect_surveycto(project_id: str) -> dict:
     problem = private_key_problem(encrypted, key_path)
     if problem:
         raise _StepError(problem)
+    save_to = (_widget("scto_save_to") or "").strip()
+    save_problem = save_to_problem(save_to)
+    if save_problem:
+        raise _StepError(save_problem)
     config = _validated(
         FormConfig,
         {
@@ -882,7 +889,7 @@ def _collect_surveycto(project_id: str) -> dict:
             "server": connection["server"],
             "username": connection.get("username") or None,
             "private_key": key_path or None,
-            "save_to": _widget("scto_save_to") or None,
+            "save_to": save_to or None,
             "attachments": bool(_widget("scto_media", False)),
         },
     )

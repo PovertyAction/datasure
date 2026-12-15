@@ -15,7 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still apply); it never carries a key or a path. Setup asks for a `.pem`
   file for every flagged dataset and blocks Import until each is valid,
   offers an optional key for an unflagged form the server lists as
-  encrypted, and takes an optional save-to path per dataset. Apply tests
+  encrypted, and takes an optional save-to path per dataset. The save-to
+  path is checked as in the Add and Edit dataset dialogs, which now check it
+  too (`import_ui.save_to_problem`: its folder must exist and it can't be a
+  folder). Apply tests
   every key on the form's recent submissions first
   (`connectors/scto_key_check.py`) and stops before writing anything when one
   doesn't decrypt. "Update from configuration" asks only about the datasets

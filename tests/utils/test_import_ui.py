@@ -248,6 +248,22 @@ class TestAddDialog:
         assert _text_input(at, "Alias").value == "backcheck"
         assert _text_input(at, "Also save a copy to (optional)").value == "C:/x.csv"
 
+    def test_surveycto_save_to_in_a_missing_folder_blocks_next(
+        self, connected, tmp_path
+    ):
+        at = _open(_add_app)
+        at.get("radio")[0].set_value("SurveyCTO").run()
+        _click(at, "Next")
+        _selectbox(at, "Form").set_value("hh_main").run()
+        save_to = _text_input(at, "Also save a copy to (optional)")
+
+        save_to.input(str(tmp_path / "missing" / "hh.csv")).run()
+        assert any("folder" in e.value for e in at.get("error"))
+        assert _button(at, "Next").disabled
+
+        save_to.input(str(tmp_path / "hh.csv")).run()
+        assert not _button(at, "Next").disabled
+
     def test_clashing_alias_is_refused_at_connection(self, csv_file):
         save_local_dataset(PROJECT, FileConfig(alias="survey", filename=csv_file))
         at = _open(_add_app)

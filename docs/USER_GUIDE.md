@@ -255,7 +255,8 @@ so you can add several datasets and load them together.
   DataSure suggests one from the form title
 - **Private key file** (encrypted forms only): the path to the form's `.pem`
   key. Without it, only published fields are downloaded
-- **Also save a copy to** (optional): a file path for a copy of the data
+- **Also save a copy to** (optional): a file path for a copy of the data. The
+  folder must already exist
 - **Download media** (optional): download images, audio and other files
 
 If no server is saved yet, the step asks you to add one under

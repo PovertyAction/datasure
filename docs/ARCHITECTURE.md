@@ -722,7 +722,8 @@ travel.
   for a flagged form, an optional one with a warning for an unflagged form
   the server lists as encrypted (`connectors/scto.list_saved_server_forms`,
   which calls the API client directly and so draws no banners), and an
-  optional save-to path (`import_ui.save_to_problem`). The sign-in form is
+  optional save-to path, checked by `import_ui.save_to_problem` as in the
+  Add and Edit dataset dialogs. The sign-in form is
   drawn per server with `render_login_form(expected_server=...)`, which
   keys its widgets by server. Apply passes the entries as `DatasetSetup`s
   and tests every key first with `connectors/scto_key_check.check_private_key`.
