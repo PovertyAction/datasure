@@ -18,10 +18,10 @@ To check which version you have, run `datasure --version`. Versions with `a`, `b
 
 ### KI-041: On the Import page, the dataset to edit resets when the project has more than one dataset
 
-- **Status:** 🟡 Planned for 1.3.0
+- **Status:** 🟡 Planned for 1.3.0. Fixed in the 1.3.0a7 pre-release
 - **Affected versions:** 1.3.0a6 and earlier
 - **Symptom:** On the **Import** page, the dataset you pick in **Select Data to Edit** doesn't stay picked: after you click or type in the edit form, the box changes or goes blank and the form disappears before you can save. It happens in any project with two or more datasets, so projects set up from a configuration file hit it straight away.
-- **Workaround:** Pick the dataset again in **Select Data to Edit** after each click, then make the next change.
+- **Workaround:** Install the 1.3.0a7 pre-release from [Test PyPI](https://test.pypi.org/project/datasure/). On earlier versions, pick the dataset again in **Select Data to Edit** after each click, then make the next change.
 - **Issue:** [#514](https://github.com/PovertyAction/datasure/issues/514)
 
 ### KI-040: On the Replication Package page, the chosen page resets when there is more than one page

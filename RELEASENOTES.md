@@ -20,9 +20,17 @@ This document tracks user-facing changes and improvements to help data managers,
 
 ## Unreleased
 
-Testers can try these changes in the 1.3.0a6 pre-release on [Test PyPI](https://test.pypi.org/project/datasure/).
+Testers can try these changes in the 1.3.0a7 pre-release on [Test PyPI](https://test.pypi.org/project/datasure/).
+
+### Improvements
+
+- **Encrypted forms when setting up from a configuration file**: A configuration file now marks each SurveyCTO form that was imported with a private key, but never includes the key itself. When you set up a project from that file, DataSure asks you for the `.pem` key file for each of those forms, and **Import** stays disabled until each key is valid. If the server lists another form as encrypted, you can add its key too. Before it imports anything, DataSure checks each key against the form's recent submissions and stops with a message if one doesn't work. You can also set a **save-to** path for each dataset. **Update from configuration** asks only about the datasets it adds
+- **Save-to path checked when you add or edit a dataset**: In the **Add dataset** and **Edit** dialogs, a save-to path whose folder doesn't exist, or that is itself a folder, is now reported and you can't go on until it's fixed. A blank save-to path is still fine
 
 ### Bug Fixes
+
+- **Fixed**: On the **Import** page, the dataset you picked in **Select Data to Edit** reset after each click when the project had more than one dataset, so the edit form disappeared before you could save. Projects set up from a configuration file hit this straight away. The redesigned Import page lets you edit any dataset from its row
+- **Fixed**: Setting up a project from a configuration file that uses more than one SurveyCTO server stopped with a duplicate-element error. Each server now has its own sign-in form, labelled with the server's name
 
 - **Fixed**: On the **Export Replication Package** page, choosing a page in **Page Name** no longer resets to blank when the project has more than one page, so you can build the package for any page
 - **Fixed**: Two datasets or two check pages with names that differ only in case, spaces, hyphens or punctuation, such as `baseline-1` and `Baseline 1`, or `HH HFC` and `hh-hfc`, no longer overwrite each other's data or settings. DataSure now rejects the second name and tells you which existing name it is too similar to. Aliases and page names must start with a letter and use only letters, digits, spaces, underscores (`_`) and hyphens (`-`), up to 20 characters, for both local files and SurveyCTO forms. Every imported dataset now appears in the Import page's preview list, and page names such as `HH/HFC` or `Round 1: HH` can no longer crash a check page. Existing datasets and pages keep working. If an existing page or alias uses other characters, such as `/`, `:` or `?`, rename it or create it again with an allowed name
