@@ -22,10 +22,39 @@ This document tracks user-facing changes and improvements to help data managers,
 
 Testers can try these changes in the 1.3.0a7 pre-release on [Test PyPI](https://test.pypi.org/project/datasure/).
 
+### New Features
+
+#### A redesigned Import page built around your datasets
+
+The Import page now shows one row per dataset instead of a grid. Each row shows where the data comes from (SurveyCTO or a local file), how many rows it has and when it was last loaded, with **Refresh**, **Load** and **Media** switches and an **Edit** / **Remove** menu. When you have more than eight datasets, an **All** / **SurveyCTO** / **Local** filter helps you find one.
+
+**Add dataset** opens a short guided form: choose the source, fill in the connection, then review before anything is saved. **Back** keeps what you entered. For local files, DataSure checks the path as you type and tells you if the file is missing or of a type it can't read. **Edit** opens the same form filled in. Your SurveyCTO servers are under **Connections**, which stays open until you add one. Removing a connection now asks you to confirm first.
+
+#### Data dictionaries for every dataset
+
+Each dataset can now have a data dictionary that gives every column a label, a question type, its answer choices, when it should be asked, and whether it holds personal information. Choose how it's built from the **Dictionary** item in the dataset's menu, or from the new **Dictionary** step when you add a dataset:
+
+- **Auto**: built from the SurveyCTO form, or from the variable and value labels of a Stata (`.dta`) file
+- **Auto + template**: the automatic dictionary, with your corrections from an Excel template on top
+- **Template**: only the Excel template you upload
+- **None**: no dictionary
+
+**Download pre-filled template** gives you a workbook already filled in from the form or file, so you only need to edit it. When you upload a template, DataSure lists every problem it finds, such as a duplicate variable or an answer list that isn't defined, with the sheet and row, and you can't save until the errors are fixed. Template answers about when a question is asked improve the missing-value counts, and template answers about personal information override DataSure's own guess. The preview's new **Dictionary** tab shows the result, and **Download dictionary (.xlsx)** saves it. The replication package includes the dictionary for every dataset that has one.
+
+#### Python scripts in the replication package
+
+Replication packages now include Python scripts and Parquet copies of the data, alongside the Stata do-files. They repeat each preparation step and correction just as DataSure applied them, write their results to new files instead of overwriting the copies in the package, and add a note for any step they can't repeat instead of failing. The package README is now a Markdown file (`README.md`). Tick **Include data-dict.yaml** to add a machine-readable description of each column, built from the dataset's dictionary. It holds no answers from the data, only the range of numeric and date columns that are not personal information.
+
+#### Know when a new version is out
+
+When a newer DataSure release is on PyPI, the home page shows a banner saying which version is out and which one you have, with a link to what's new. **How to upgrade** shows the steps and the command to run. **Dismiss** hides the banner until you next start DataSure. To turn the check off, set the `DATASURE_NO_UPDATE_CHECK` environment variable.
+
 ### Improvements
 
+- **Clearer progress while data loads**: **Load data** now shows which dataset and step it is on, for example "Loading 2 of 4: household_survey · downloading from SurveyCTO", with one line per dataset giving its rows, new SurveyCTO rows, time or error. If one dataset fails, the others still load, the failed dataset keeps its last good copy, and the result says so instead of "Data loaded successfully!". While data loads, DataSure stays on the Import page, so opening another page can no longer stop a load halfway
 - **Encrypted forms when setting up from a configuration file**: A configuration file now marks each SurveyCTO form that was imported with a private key, but never includes the key itself. When you set up a project from that file, DataSure asks you for the `.pem` key file for each of those forms, and **Import** stays disabled until each key is valid. If the server lists another form as encrypted, you can add its key too. Before it imports anything, DataSure checks each key against the form's recent submissions and stops with a message if one doesn't work. You can also set a **save-to** path for each dataset. **Update from configuration** asks only about the datasets it adds
 - **Save-to path checked when you add or edit a dataset**: In the **Add dataset** and **Edit** dialogs, a save-to path whose folder doesn't exist, or that is itself a folder, is now reported and you can't go on until it's fixed. A blank save-to path is still fine
+- **For teams that host DataSure for others**: a link can open a project directly, for example `/prep_view?project=abc12345`, and the `DATASURE_NAV_POSITION` setting set to `top` moves the page menu to a bar along the top, so DataSure fits beside the host's own side menu
 
 ### Bug Fixes
 
