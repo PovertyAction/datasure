@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Private keys and save-to paths when setting up from a configuration
+  file** (#513): the bundle marks each SurveyCTO dataset that was imported
+  with a key (`ImportSourceEntry.encrypted`, default false, so older bundles
+  still apply); it never carries a key or a path. Setup asks for a `.pem`
+  file for every flagged dataset and blocks Import until each is valid,
+  offers an optional key for an unflagged form the server lists as
+  encrypted, and takes an optional save-to path per dataset. The save-to
+  path is checked as in the Add and Edit dataset dialogs, which now check it
+  too (`import_ui.save_to_problem`: its folder must exist and it can't be a
+  folder). Apply tests
+  every key on the form's recent submissions first
+  (`connectors/scto_key_check.py`) and stops before writing anything when one
+  doesn't decrypt. "Update from configuration" asks only about the datasets
+  it adds. `scripts/probe_scto_wrong_key.py` is the probe that showed
+  SurveyCTO answers a wrong key with an empty 200 response.
 - **Python replication scripts**: replication packages include Polars
   scripts and Parquet copies of the datasets alongside the Stata do-files,
   and the package README is Markdown (`README.md`)
@@ -47,6 +62,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     never overwrites the bundled copies of DataSure's own data
   - Free text in generated comments (a correction's reason, a step's
     description) is put on one line, so a line break in it can't become code
+
+- **Update notice on the start page** (#504, `utils/update_check.py`,
+  `views/start_view.py`): `check_for_update` reads PyPI's JSON API
+  (`PYPI_URL`) and returns an `UpdateInfo` when a newer release is out;
+  `_render_update_banner` shows it as a solid IPA dark orange (#c8420a)
+  strip with the installed and latest versions, a link to the release's
+  GitHub page, a **How to upgrade** popover with `uv tool upgrade datasure`
+  (`UPGRADE_COMMAND`), and **Dismiss**, which hides it for the session
+  (`UPDATE_BANNER_DISMISSED_KEY`, kept by `demo_lifecycle` across demo
+  exit and restart)
+  - `select_update` (pure) picks the newest release that is newer than the
+    installed one and has a file that isn't yanked and whose
+    `requires_python` admits the running Python. Pre-releases are offered
+    only to people already running one
+  - The check never raises or blocks the page: the fetch runs on a daemon
+    thread and the page waits at most `REQUEST_TIMEOUT_SECONDS` (2 s); any
+    failure, odd metadata included, is logged at debug level and shows no
+    banner. One result, failures included, is cached per server process for
+    `CACHE_TTL_SECONDS` (6 h), under a lock so concurrent sessions share one
+    request
+  - No request is made for editable (developer) installs, or when
+    `DATASURE_NO_UPDATE_CHECK` is `1`, `true` or `yes`
+  - New direct dependency: `packaging>=24.0`, for version comparison
 
 - **Page menu on top for hosts**: with the `DATASURE_NAV_POSITION`
   environment variable set to `top` (`app.NAV_POSITION_ENV_VAR`), `app.py`
@@ -761,12 +799,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Configuration setup with several SurveyCTO servers** (#513): the setup
+  step drew `SurveyCTOUI.render_login_form` once per server, and its widgets
+  had no keys, so a second server raised Streamlit's duplicate-element error.
+  `render_login_form(expected_server=...)` now fills in and fixes the server
+  name and keys every widget by it. Setup also asks only for the servers of
+  the datasets it adds (`servers_to_sign_in`)
 - **Replication page selection resets with more than one page** (#502):
   the **Page Name** options in `views/replication_view.py` came from
   `pl.Series.unique()`, which doesn't keep order, and the selectbox had no
   key, so each rerun could reorder the options, give Streamlit a new widget
   and reset the choice to blank. The options now use
   `unique(maintain_order=True)` and the selectbox has a key
+- **Dataset lists change order on each rerun** (#514):
+  `duckdb_get_aliases` (`utils/duckdb_utils.py`) ran `SELECT DISTINCT alias`
+  with no `ORDER BY`, and DuckDB returned the names in a different order on
+  each new connection. On the released Import page the unkeyed **Select Data
+  to Edit** box then reset and the edit form vanished, which projects set up
+  from a configuration file hit at once. The redesigned Import page (#461)
+  doesn't depend on the order; the function now sorts the names (byte order,
+  so capitals come first) so other lists built from it stay stable too
 
 - **Import page crash on an empty dataset**: the preview's Missing Data
   metric divided null cells by `rows * columns`, so a dataset with no rows
