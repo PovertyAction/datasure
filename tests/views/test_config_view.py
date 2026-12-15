@@ -796,9 +796,45 @@ class TestSummaryReportSection:
         )
 
         picker = self.st.multiselect.call_args.kwargs
-        assert picker["options"] == ["district", "arm"]
-        assert picker["default"] == ["district"]
+        assert picker["options"] == ["district", "arm", "gone"]
+        assert picker["default"] == ["district", "gone"]
         assert picker["max_selections"] == 3
+
+    def test_a_saved_column_the_data_withholds_stays_chosen_and_is_explained(
+        self, report_file
+    ):
+        # With few submissions a real categorical column can look like free
+        # text; dropping it on the next save would lose the user's choice.
+        from datasure.overview.breakdowns import ColumnChoice
+        from datasure.overview.settings import (
+            SummaryReportSettings,
+            load_summary_report,
+            save_summary_report,
+        )
+
+        save_summary_report(
+            report_file,
+            SummaryReportSettings(
+                included_pages=["household_hfc"],
+                breakdowns={"household_hfc": ["district", "arm"]},
+            ),
+        )
+        self.monkeypatch.setattr(self.st, "caption", Mock())
+
+        self._fill(
+            ["Household HFC"],
+            [False, True],
+            clicked="Save",
+            choices=[ColumnChoice("arm", 2)],
+            picked=[["district", "arm"]],
+        )
+
+        picker = self.st.multiselect.call_args.kwargs
+        assert picker["format_func"]("district") == "district (not shown now)"
+        assert picker["format_func"]("arm") == "arm"
+        assert "district" in self.st.caption.call_args.args[0]
+        saved = load_summary_report(report_file)
+        assert saved.breakdowns == {"household_hfc": ["district", "arm"]}
 
     def test_a_page_left_out_has_no_picker(self, report_file):
         self._fill(["Household HFC"], [True, False])

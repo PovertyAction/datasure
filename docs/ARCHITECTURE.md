@@ -385,7 +385,9 @@ and its values as group labels, with small groups suppressed.
   filter is what keeps free text off the page. `allowed_columns`
   re-applies it at display time to the saved columns only (nothing when
   none are saved), so a column mapped as an identifier, or one whose values
-  came to look like free text, after it was chosen is never shown. Blanks
+  came to look like free text, after it was chosen is never shown. The
+  dialog keeps such a saved column chosen, marked "(not shown now)", so
+  a category column withheld on a small dataset is not lost. Blanks
   (null or empty strings) group as "(no value)". `group_table` keeps the 15
   largest groups (ties by label) and folds the rest into "Other" ("Other
   (all remaining)" when a shown group is called "Other"), then suppresses: a group below the threshold is

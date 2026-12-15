@@ -804,7 +804,11 @@ Overview** once it has been saved) to open the setup dialog, where you can:
   page's GPS columns, set up in GPS Checks or not, are never offered. Nor
   are columns that may be free text: those with more than 50 distinct
   values, and text columns where most answers were given by only one
-  submission, such as names or comments.
+  submission, such as names or comments. With few submissions, early in
+  fieldwork, a real category column such as district can look like free
+  text. A column you chose that the data withholds stays chosen, marked
+  "(not shown now)", and appears on Project Overview once there are enough
+  submissions.
 - Set the **Suppression threshold** (5 by default): breakdown groups with
   fewer submissions than this are hidden. Raise it if an ethics board or
   data agreement asks for a stricter rule.
