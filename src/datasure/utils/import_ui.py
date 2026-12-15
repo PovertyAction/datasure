@@ -811,6 +811,21 @@ def private_key_problem(encrypted: bool, path: str) -> str | None:
     return None
 
 
+def save_to_problem(path: str) -> str | None:
+    """Say what's wrong with a save-to path, or ``None`` when it's usable.
+
+    A blank path is fine: the copy is optional.
+    """
+    if not path:
+        return None
+    target = Path(path)
+    if target.is_dir():
+        return "This is a folder. Enter a file path, such as C:/data/survey.csv."
+    if not target.parent.is_dir():
+        return "The folder for this path doesn't exist."
+    return None
+
+
 def _scto_alias_name(form_id: str) -> str:
     # In add mode the suggested alias follows the chosen form.
     return "scto_alias" if _state()["edit"] else f"scto_alias_{form_id}"

@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Private keys and save-to paths when setting up from a configuration
+  file** (#513): the bundle marks each SurveyCTO dataset that was imported
+  with a key (`ImportSourceEntry.encrypted`, default false, so older bundles
+  still apply); it never carries a key or a path. Setup asks for a `.pem`
+  file for every flagged dataset and blocks Import until each is valid,
+  offers an optional key for an unflagged form the server lists as
+  encrypted, and takes an optional save-to path per dataset. Apply tests
+  every key on the form's recent submissions first
+  (`connectors/scto_key_check.py`) and stops before writing anything when one
+  doesn't decrypt. "Update from configuration" asks only about the datasets
+  it adds. `scripts/probe_scto_wrong_key.py` is the probe that showed
+  SurveyCTO answers a wrong key with an empty 200 response.
 - **Python replication scripts**: replication packages include Polars
   scripts and Parquet copies of the datasets alongside the Stata do-files,
   and the package README is Markdown (`README.md`)
@@ -761,6 +773,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Configuration setup with several SurveyCTO servers** (#513): the setup
+  step drew `SurveyCTOUI.render_login_form` once per server, and its widgets
+  had no keys, so a second server raised Streamlit's duplicate-element error.
+  `render_login_form(expected_server=...)` now fills in and fixes the server
+  name and keys every widget by it. Setup also asks only for the servers of
+  the datasets it adds (`servers_to_sign_in`)
 - **Replication page selection resets with more than one page** (#502):
   the **Page Name** options in `views/replication_view.py` came from
   `pl.Series.unique()`, which doesn't keep order, and the selectbox had no

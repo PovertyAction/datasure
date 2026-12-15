@@ -202,12 +202,36 @@ def download_saved_form_xml(
     SurveyCTOAPIError
         When the XML can't be downloaded, such as for a server dataset's ID.
     """
+    return saved_api_client(project_id, server, username).download_form_xml(form_id)
+
+
+def saved_api_client(project_id: str, server: str, username: str) -> SurveyCTOAPIClient:
+    """Return an API client signed in with the server's saved password."""
     stored = retrieve_scto_credentials(project_id, type="scto_login", server=server)
     password = (stored or {}).get("credentials", {}).get("password", "")
-    client = SurveyCTOAPIClient(
+    return SurveyCTOAPIClient(
         SurveyCTOAPIConfig(server_name=server, username=username, password=password)
     )
-    return client.download_form_xml(form_id)
+
+
+def list_saved_server_forms(
+    project_id: str, server: str, username: str
+) -> list[tuple[str, str, bool]]:
+    """Return ``(form_id, title, encrypted)`` for each form on a saved server.
+
+    Asks the API client directly, so unlike ``SurveyCTOClient.connect`` it
+    draws nothing on the page.
+
+    Raises
+    ------
+    SurveyCTOAPIError
+        When the server can't be reached with the saved password.
+    """
+    forms = saved_api_client(project_id, server, username).list_forms()
+    return [
+        (form.get("id", ""), form.get("title", ""), bool(form.get("encrypted")))
+        for form in forms
+    ]
 
 
 def scto_server_connect(servername: str, username: str, password: str) -> str:
@@ -861,15 +885,34 @@ class SurveyCTOUI:
             "forms_list": connection_info["forms_list"],
         }
 
-    def render_login_form(self) -> None:
-        """Render server login form."""
+    def render_login_form(self, expected_server: str | None = None) -> None:
+        """Render server login form.
+
+        With ``expected_server``, the form signs in to that server only: the
+        server name is filled in and fixed, and its widgets are keyed by the
+        server so one page can show a form per server.
+        """
+
+        def key(field: str) -> str | None:
+            return f"scto_login_{field}_{expected_server}" if expected_server else None
+
         with st.container(border=True):
             st.image(self._get_logo_path(), width=200)
             st.markdown("*Server Details:*")
 
-            server = st.text_input("Server name*", help="e.g., 'myserver'")
-            email = st.text_input("Email address*", help="Your SurveyCTO account email")
-            password = st.text_input("Password*", type="password")
+            server = st.text_input(
+                "Server name*",
+                value=expected_server or "",
+                disabled=expected_server is not None,
+                help="e.g., 'myserver'",
+                key=key("server"),
+            )
+            email = st.text_input(
+                "Email address*",
+                help="Your SurveyCTO account email",
+                key=key("email"),
+            )
+            password = st.text_input("Password*", type="password", key=key("password"))
 
             st.markdown("**required*")
 
@@ -877,6 +920,7 @@ class SurveyCTOUI:
                 ":material/key_vertical: Connect & Save Credentials",
                 type="primary",
                 width="stretch",
+                key=key("connect"),
             ):
                 try:
                     credentials = ServerCredentials(
