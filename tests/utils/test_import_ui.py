@@ -363,10 +363,13 @@ class TestEditDialog:
 
 
 class TestEditAfterConfigSetup:
-    """Editing works on a project set up from a configuration file (#514).
+    """The Edit dialog saves changes on a project set up from a configuration file.
 
-    Setup adds several datasets at once; the released page lost the chosen
-    dataset on each rerun, so its edit form vanished before it could be saved.
+    Setup adds several datasets at once, the case that broke editing on the
+    old Import page (#514). This guards the redesigned page's Edit flow for
+    such projects; it opens the dialog by alias, so it doesn't depend on the
+    order of duckdb_get_aliases, which TestAliasOrder in test_duckdb_utils.py
+    covers.
     """
 
     ALIASES = ("monitoring", "household", "backcheck")
