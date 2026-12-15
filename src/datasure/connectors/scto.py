@@ -202,7 +202,8 @@ def download_saved_form_xml(
     SurveyCTOAPIError
         When the XML can't be downloaded, such as for a server dataset's ID.
     """
-    return saved_api_client(project_id, server, username).download_form_xml(form_id)
+    with saved_api_client(project_id, server, username) as client:
+        return client.download_form_xml(form_id)
 
 
 def saved_api_client(project_id: str, server: str, username: str) -> SurveyCTOAPIClient:
@@ -227,7 +228,8 @@ def list_saved_server_forms(
     SurveyCTOAPIError
         When the server can't be reached with the saved password.
     """
-    forms = saved_api_client(project_id, server, username).list_forms()
+    with saved_api_client(project_id, server, username) as client:
+        forms = client.list_forms()
     return [
         (form.get("id", ""), form.get("title", ""), bool(form.get("encrypted")))
         for form in forms

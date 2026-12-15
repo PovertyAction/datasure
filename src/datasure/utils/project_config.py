@@ -762,18 +762,29 @@ def _check_keys(
     setups: dict[str, DatasetSetup],
     result: ConfigApplyResult,
 ) -> None:
-    """Test each entered private key on its form's recent submissions."""
+    """Test each entered private key on its form's recent submissions.
+
+    A dataset the bundle flags as encrypted must come with a key: without one
+    it would import only its published fields.
+    """
     for ds in datasets:
+        if ds.source != "SurveyCTO":
+            continue
         setup = setups.get(ds.alias)
-        if ds.source != "SurveyCTO" or not setup or not setup.private_key:
+        if not setup or not setup.private_key:
+            if ds.encrypted:
+                result.key_failures.append(
+                    ReapplyFailure(
+                        ds.alias, "This form is encrypted and needs its private key."
+                    )
+                )
             continue
         username = _username_for(project_id, ds) or ""
         try:
-            outcome = check_private_key(
-                saved_api_client(project_id, ds.server or "", username),
-                ds.form_id or "",
-                _read_private_key(setup.private_key),
-            )
+            with saved_api_client(project_id, ds.server or "", username) as client:
+                outcome = check_private_key(
+                    client, ds.form_id or "", _read_private_key(setup.private_key)
+                )
         except Exception as e:
             # UI boundary, deferred display: the failure stops apply like a
             # wrong key, and render_config_resolution_and_apply shows each
@@ -823,7 +834,8 @@ def apply_project_config(
     dataset_setups : dict[str, DatasetSetup], optional
         Alias -> the private key and save-to paths entered for a SurveyCTO
         dataset. Every entered key is tested first; if any doesn't decrypt
-        its form, nothing is applied and ``key_failures`` says why.
+        its form, or a dataset flagged as encrypted has no key, nothing is
+        applied and ``key_failures`` says why.
 
     Returns
     -------

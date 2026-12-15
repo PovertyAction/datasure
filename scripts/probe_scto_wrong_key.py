@@ -45,6 +45,7 @@ _MAX_ERROR = 300
 
 def _mask(text: str) -> str:
     """Mask anything in an error message that could carry data."""
+    text = re.sub(r"\S+@\S+", "<email>", text)
     text = re.sub(r"\"[^\"]*\"|'[^']*'", "<str>", text)
     text = re.sub(r"[A-Za-z0-9+/=_-]{24,}", "<token>", text)
     text = re.sub(r"\d+", "<n>", text)
@@ -203,7 +204,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("server", help="SurveyCTO server name, without .surveycto.com")
     parser.add_argument("form_id", help="ID of an encrypted form on that server")
-    parser.add_argument("--key", type=Path, required=True, help="The right key")
+    parser.add_argument(
+        "--key", type=Path, help="The right key (not needed with --skip-right-key)"
+    )
     parser.add_argument("--wrong-key", type=Path, required=True, help="Another key")
     parser.add_argument("--username", help="Asked for when left out")
     parser.add_argument(
@@ -224,7 +227,10 @@ def main() -> int:
     # The client logs the server's raw reply on errors; keep it off the screen.
     logging.disable(logging.CRITICAL)
 
-    for key_path in (args.key, args.wrong_key):
+    if not args.skip_right_key and args.key is None:
+        parser.error("--key is required unless --skip-right-key is given")
+    key_paths = [args.wrong_key] if args.skip_right_key else [args.key, args.wrong_key]
+    for key_path in key_paths:
         if not key_path.is_file():
             print(f"No key file at {key_path}", file=sys.stderr)
             return 2
@@ -255,19 +261,17 @@ def main() -> int:
             "non_publishable_fields_in_form: "
             f"{sum(n.is_leaf and not n.publishable for n in contract.nodes.values())}"
         )
-        tries = {
-            # Sent as the app sends it: the file's text, stripped.
-            "right_key": args.key.read_text().strip(),
-            "wrong_key": args.wrong_key.read_text().strip(),
-            "no_key": None,
-        }
+        # Sent as the app sends it: the file's text, stripped.
+        tries = (
+            {} if args.skip_right_key else {"right_key": args.key.read_text().strip()}
+        )
+        tries["wrong_key"] = args.wrong_key.read_text().strip()
+        tries["no_key"] = None
         days = args.since_days
         if days is None:
             days = _find_window(client, args.form_id)
         since = _since(days)
         print(f"since_days: {days}")
-        if args.skip_right_key:
-            del tries["right_key"]
         for name, key in tries.items():
             print(f"\n[{name}]")
             for field, value in _try(

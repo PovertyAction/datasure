@@ -198,6 +198,13 @@ class _FakeServer:
     def __init__(self, rows: list[dict]):
         self.rows = rows
         self.requests: list[tuple[int, bool]] = []
+        self.closed = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.closed += 1
 
     def download_form_xml(self, form_id):
         return _FORM_XML
@@ -285,6 +292,19 @@ class TestApply:
         (downloaded,) = server.downloaded
         assert downloaded.private_key == str(key)
         assert downloaded.save_to == str(tmp_path / "hh.csv")
+        assert server.closed == 1
+
+    def test_a_flagged_dataset_without_a_key_is_refused_by_apply_itself(
+        self, storage, server
+    ):
+        bundle = _bundle(_scto("household", "acme", encrypted=True))
+
+        result = project_config.apply_project_config("p1", bundle, {})
+
+        assert [f.step for f in result.key_failures] == ["household"]
+        assert "needs its private key" in result.key_failures[0].reason
+        assert storage == {}
+        assert server.downloaded == []
 
     def test_a_wrong_key_stops_before_anything_is_written_and_names_the_dataset(
         self, signed_in, storage, server, tmp_path
