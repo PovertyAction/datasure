@@ -789,13 +789,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and reset the choice to blank. The options now use
   `unique(maintain_order=True)` and the selectbox has a key
 - **Dataset lists change order on each rerun** (#514):
-  `duckdb_get_aliases` ran `SELECT DISTINCT alias` with no `ORDER BY`, and
-  DuckDB returned the names in a different order on each new connection. On
-  the released Import page the unkeyed **Select Data to Edit** box then reset
-  and the edit form vanished, which projects set up from a configuration file
-  hit at once. The redesigned Import page (#461) doesn't depend on the order;
-  the function now sorts the names so other lists built from it stay stable
-  too
+  `duckdb_get_aliases` (`utils/duckdb_utils.py`) ran `SELECT DISTINCT alias`
+  with no `ORDER BY`, and DuckDB returned the names in a different order on
+  each new connection. On the released Import page the unkeyed **Select Data
+  to Edit** box then reset and the edit form vanished, which projects set up
+  from a configuration file hit at once. The redesigned Import page (#461)
+  doesn't depend on the order; the function now sorts the names (byte order,
+  so capitals come first) so other lists built from it stay stable too
 
 - **Import page crash on an empty dataset**: the preview's Missing Data
   metric divided null cells by `rows * columns`, so a dataset with no rows

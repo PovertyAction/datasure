@@ -351,18 +351,21 @@ class TestDuckdbGetAliases:
         assert result == []
 
 
+@pytest.fixture
+def project(tmp_path):
+    """A project whose DuckDB databases live in a temporary folder."""
+
+    def fake_cache_path(*parts):
+        path = tmp_path.joinpath(*map(str, parts))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path
+
+    with patch("datasure.utils.duckdb_utils.get_cache_path", fake_cache_path):
+        yield "proj"
+
+
 class TestAliasOrder:
     """Dataset names come back sorted, so lists built from them stay stable."""
-
-    @pytest.fixture
-    def project(self, tmp_path):
-        def fake_cache_path(*parts):
-            path = tmp_path.joinpath(*map(str, parts))
-            path.parent.mkdir(parents=True, exist_ok=True)
-            return path
-
-        with patch("datasure.utils.duckdb_utils.get_cache_path", fake_cache_path):
-            yield "proj"
 
     @pytest.mark.parametrize("to_load", [True, False])
     def test_aliases_are_sorted_whatever_order_they_were_added(self, project, to_load):
@@ -391,16 +394,6 @@ class TestAliasOrder:
 
 class TestImportedDatasetsPreviewList:
     """Every imported dataset appears in the preview list, whatever its alias."""
-
-    @pytest.fixture
-    def project(self, tmp_path):
-        def fake_cache_path(*parts):
-            path = tmp_path.joinpath(*map(str, parts))
-            path.parent.mkdir(parents=True, exist_ok=True)
-            return path
-
-        with patch("datasure.utils.duckdb_utils.get_cache_path", fake_cache_path):
-            yield "proj"
 
     def test_aliases_whose_table_names_are_cleaned_appear(self, project):
         aliases = ["baseline-1", "Household Survey", "select", "2024 HH"]

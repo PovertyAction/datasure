@@ -372,7 +372,7 @@ class TestEditAfterConfigSetup:
     ALIASES = ("monitoring", "household", "backcheck")
 
     @pytest.fixture
-    def config_project(self, tmp_path):
+    def config_dataset_paths(self, tmp_path):
         from datasure.models.schemas import ImportSourceEntry, ProjectConfigBundle
         from datasure.utils.project_config import apply_project_config
 
@@ -394,7 +394,7 @@ class TestEditAfterConfigSetup:
         return paths
 
     def test_edit_saves_a_change_and_keeps_the_other_datasets(
-        self, config_project, tmp_path
+        self, config_dataset_paths, tmp_path
     ):
         at = _open(_edit_app, "household")
         assert _text_input(at, "Alias").value == "household"
@@ -407,9 +407,9 @@ class TestEditAfterConfigSetup:
 
         filenames = {r["alias"]: r["filename"] for r in _log().to_dicts()}
         assert filenames == {
-            "backcheck": config_project["backcheck"],
+            "backcheck": config_dataset_paths["backcheck"],
             "household": str(other),
-            "monitoring": config_project["monitoring"],
+            "monitoring": config_dataset_paths["monitoring"],
         }
 
 
