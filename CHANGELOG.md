@@ -63,6 +63,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Free text in generated comments (a correction's reason, a step's
     description) is put on one line, so a line break in it can't become code
 
+- **Update notice on the start page** (#504, `utils/update_check.py`,
+  `views/start_view.py`): `check_for_update` reads PyPI's JSON API
+  (`PYPI_URL`) and returns an `UpdateInfo` when a newer release is out;
+  `_render_update_banner` shows it as a solid IPA dark orange (#c8420a)
+  strip with the installed and latest versions, a link to the release's
+  GitHub page, a **How to upgrade** popover with `uv tool upgrade datasure`
+  (`UPGRADE_COMMAND`), and **Dismiss**, which hides it for the session
+  (`UPDATE_BANNER_DISMISSED_KEY`, kept by `demo_lifecycle` across demo
+  exit and restart)
+  - `select_update` (pure) picks the newest release that is newer than the
+    installed one and has a file that isn't yanked and whose
+    `requires_python` admits the running Python. Pre-releases are offered
+    only to people already running one
+  - The check never raises or blocks the page: the fetch runs on a daemon
+    thread and the page waits at most `REQUEST_TIMEOUT_SECONDS` (2 s); any
+    failure, odd metadata included, is logged at debug level and shows no
+    banner. One result, failures included, is cached per server process for
+    `CACHE_TTL_SECONDS` (6 h), under a lock so concurrent sessions share one
+    request
+  - No request is made for editable (developer) installs, or when
+    `DATASURE_NO_UPDATE_CHECK` is `1`, `true` or `yes`
+  - New direct dependency: `packaging>=24.0`, for version comparison
+
 - **Page menu on top for hosts**: with the `DATASURE_NAV_POSITION`
   environment variable set to `top` (`app.NAV_POSITION_ENV_VAR`), `app.py`
   passes `position="top"` to `st.navigation`, so a host that shows DataSure
