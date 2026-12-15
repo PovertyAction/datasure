@@ -8,6 +8,7 @@ another visit, and how many tries a completion takes).
 """
 
 import math
+import re
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any, Literal
@@ -2548,6 +2549,17 @@ def _matching_level(
     return next((level for level in reference.levels[1:] if level[1] == column), None)
 
 
+def _parent_text(name: str) -> str:
+    """A tracking parent's text as survey parent values are matched to it.
+
+    Trimmed, with a whole-number float's text ("1.0", as a float column
+    reads) as its integer ("1"), the way `normalize_keys` reads survey
+    values.
+    """
+    text = name.strip()
+    return re.sub(r"^(-?\d+)\.0+$", r"\1", text)
+
+
 def resolve_group_targets(
     ctx: CheckContext, column: str
 ) -> GroupTargets | NoGroupTargets:
@@ -2579,15 +2591,19 @@ def resolve_group_targets(
     units = reference.units.filter(pl.col("target") > 0)
     targets = units.group_by(key).agg(pl.col("target").sum())
     values = ctx.data.page_data[column]
-    # Matched as By unit matches them: units normalized, parents as text.
-    names = (
-        normalize_keys(values, loaded.settings.strip_leading_zeros)
-        if key == "unit"
-        else values.cast(pl.String)
-    )
+    target_by_name = dict(targets.iter_rows())
+    # Units matched as By unit matches them. Parents, which By unit places
+    # through the unit, are matched on trimmed text with whole floats as
+    # integers on both sides, so a survey 1.0 or " R1" finds parent 1 or R1.
+    if key == "unit":
+        names = normalize_keys(values, loaded.settings.strip_leading_zeros)
+    else:
+        parent_by_text = {_parent_text(name): name for name in target_by_name}
+        names = normalize_keys(values, False).replace_strict(
+            parent_by_text, default=None, return_dtype=pl.String
+        )
     labels = values.cast(pl.String)
     pairs = pl.DataFrame({"label": labels, "name": names}).drop_nulls().unique()
-    target_by_name = dict(targets.iter_rows())
     counted = tagged.filter(pl.col("tracked") & pl.col("qualifies"))
     if key != "unit":
         counted = counted.join(units.select("unit", key), on="unit", how="left")

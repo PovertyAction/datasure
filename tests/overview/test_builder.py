@@ -1102,6 +1102,24 @@ class TestBreakdownTargets:
         assert groups["R1"].target == 12 == _unit_targets("region")["R1"]
         assert groups["R1"].percent == pytest.approx(5 / 12 * 100)
 
+    def test_parent_values_match_as_whole_numbers_and_trimmed_text(
+        self, districts, cache_dir
+    ):
+        # The tracking file's regions are integers; the survey's are floats,
+        # as a spreadsheet import can make them, or padded text.
+        tracking = DISTRICT_TARGETS.with_columns(pl.Series("region", [1, 1, 2, 2]))
+        _track(cache_dir, tracking, TRACKING_FILE_SETTINGS)
+        floats = DISTRICTS.with_columns(pl.Series("region", [1.0] * 7 + [None, 2.0]))
+        padded = DISTRICTS.with_columns(pl.Series("region", [" 1"] * 7 + [None, "2 "]))
+
+        for survey, label in ((floats, "1.0"), (padded, " 1")):
+            duckdb_save_table(PROJECT_ID, survey, "household", "raw")
+            breakdown = page_breakdown(PROJECT_ID, HOUSEHOLD_REF, "region", threshold=1)
+
+            groups = {group.label: group for group in breakdown.groups}
+            # Region 1 is A and B: 12, as in By unit.
+            assert groups[label].target == 12 == _unit_targets("region")["1"]
+
     def test_a_master_lists_unit_column_counts_its_respondents(
         self, districts, cache_dir
     ):
