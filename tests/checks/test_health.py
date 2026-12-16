@@ -22,6 +22,7 @@ from datasure.checks.health import (
     health_rows,
     render_comparison_period,
     render_health_rows,
+    saved_comparison_period,
     status_only_headline,
 )
 from datasure.checks.health_period import ComparisonPeriod, DeltaWindow
@@ -362,6 +363,76 @@ class TestComparisonPeriodBox:
         assert chosen == (ComparisonPeriod.WEEK, "Monday")
         saved = json.loads(view_file.read_text())
         assert "view_state" in saved
+
+
+class TestSavedComparisonPeriod:
+    """Project Overview reads Summary's choice without drawing the box."""
+
+    def test_reads_the_period_summary_saved(self, tmp_path, monkeypatch):
+        view_file = tmp_path / "project_view.json"
+        st = _widget_st(monkeypatch)
+        render_comparison_period(view_file, PROJECT_ID)
+        for call_, value in (
+            (st.radio.call_args, "30 days"),
+            (st.selectbox.call_args, "Friday"),
+        ):
+            st.session_state[call_.kwargs["key"]] = value
+            call_.kwargs["on_change"]()
+
+        assert saved_comparison_period(view_file, PROJECT_ID) == (
+            ComparisonPeriod.THIRTY_DAYS,
+            "Friday",
+        )
+
+    def test_defaults_without_a_saved_choice(self, tmp_path):
+        assert saved_comparison_period(tmp_path / "none.json", PROJECT_ID) == (
+            ComparisonPeriod.DAY,
+            "Sunday",
+        )
+
+    def test_an_unknown_saved_value_gives_the_default(self, tmp_path):
+        view_file = tmp_path / "project_view.json"
+        view_file.write_text(
+            json.dumps(
+                {
+                    "view_state": {
+                        "scopes": {
+                            "check_health": {
+                                f"health_period__{PROJECT_ID}": "Fortnight",
+                                f"health_week_start__{PROJECT_ID}": "Monday",
+                            }
+                        }
+                    }
+                }
+            )
+        )
+
+        assert saved_comparison_period(view_file, PROJECT_ID) == (
+            ComparisonPeriod.DAY,
+            "Monday",
+        )
+
+    def test_a_saved_value_of_another_json_type_gives_the_default(self, tmp_path):
+        view_file = tmp_path / "project_view.json"
+        view_file.write_text(
+            json.dumps(
+                {
+                    "view_state": {
+                        "scopes": {
+                            "check_health": {
+                                f"health_period__{PROJECT_ID}": ["7 days"],
+                                f"health_week_start__{PROJECT_ID}": {"day": 1},
+                            }
+                        }
+                    }
+                }
+            )
+        )
+
+        assert saved_comparison_period(view_file, PROJECT_ID) == (
+            ComparisonPeriod.DAY,
+            "Sunday",
+        )
 
 
 class TestHeadlineCache:

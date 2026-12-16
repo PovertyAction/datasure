@@ -872,7 +872,8 @@ def backchecks_headline(
     Outstanding: the mismatches with no error source attributed. Resolved:
     the mismatches attributed to the enumerator, backchecker or respondent.
     Both count the mismatches behind the check's "Error Rate (Total)", which
-    the detail shows. Takes the parameters of `overall_error_rate_percent`.
+    the detail shows and `rate` holds. Takes the parameters of
+    `overall_error_rate_percent`.
 
     The error rate is above 0 on nearly every project, so the outstanding
     number is the unattributed mismatches rather than the rate.
@@ -906,6 +907,7 @@ def backchecks_headline(
         f"{total.error_rate:.2f}% error rate",
         outstanding=unattributed,
         resolved=sum(sources.values()) - unattributed,
+        rate=total.error_rate,
     )
 
 

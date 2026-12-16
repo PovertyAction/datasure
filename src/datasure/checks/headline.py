@@ -44,6 +44,10 @@ class CheckHeadline:
         The number an informational value shows, such as the submissions or
         the active enumerators, which its change over the comparison period
         compares. None when the value has no such number.
+    rate : float | None
+        A percentage the check reports beside its count, such as the
+        backcheck error rate (4.25 for 4.25%), for pages that show it as a
+        number, such as Project Overview. None when the check has none.
     basis : DuplicatesBasis | GPSOutlierSummary | OutliersBasis | None
         What the check computed the numbers from, such as its flags, so its
         delta can reuse them instead of computing them again: Duplicates'
@@ -60,6 +64,7 @@ class CheckHeadline:
     resolved: int | None = None
     informational: bool = False
     count: float | None = None
+    rate: float | None = None
     basis: "DuplicatesBasis | GPSOutlierSummary | OutliersBasis | None" = field(
         default=None, compare=False, repr=False
     )
