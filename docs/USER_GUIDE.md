@@ -920,7 +920,9 @@ the top of the section; only that page's details are computed. It shows:
   no completion condition is set), as on the Progress page. A group the
   tracking dataset has no target for shows "—". Values that name the same
   unit, such as "01" and "1" when leading zeros are ignored, share one row
-  (labelled "01 / 1"), so its target is shown once. For any other column, or a
+  (labelled "01 / 1"), so its target is shown once. If the column also has a
+  value that is literally "01 / 1", the shared row is labelled "01 / 1 (same
+  unit)" so both rows are shown. For any other column, or a
   page without a tracking dataset, the table shows submissions and share
   only, with a caption saying why. Group targets are never entered on
   Project Overview: change them in the tracking dataset or the Progress

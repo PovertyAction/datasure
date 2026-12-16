@@ -24,7 +24,7 @@ Suppression runs after folding, so "Other" can be suppressed too:
   hidden too, shown as "hidden", so the first can't be worked out from the
   page total. When the suppressed group has a target, the next-smallest
   group with a target is hidden, so its completed IDs can't be worked out
-  from the page's either.
+  from the page's completed IDs either.
 
 A suppressed group's numbers are dropped here, so they never reach the view.
 Page totals are never suppressed.
@@ -53,6 +53,8 @@ from datasure.overview.builder import PageRef, load_context
 OTHER = "Other"
 # The folded row's label when a shown group is itself labelled "Other".
 OTHER_REMAINING = "Other (all remaining)"
+# Added to a shared row's label when a value of the column already has it.
+SAME_UNIT = " (same unit)"
 HIDDEN = "hidden"
 NO_NUMBER = "—"
 # The group of records with no value in the column.
@@ -161,7 +163,9 @@ def _rows(
 
     Values naming one unit or parent, such as "01" and "1" with leading
     zeros stripped, share a row labelled "01 / 1", so its target is shown
-    once. Every other value is its own row.
+    once. Every other value is its own row. A shared row never takes the
+    place of a value with the same label: it is then labelled "01 / 1 (same
+    unit)".
     """
     if targets is None:
         return {label: [label] for label in counts}
@@ -173,7 +177,11 @@ def _rows(
             rows[label] = [label]
         else:
             by_name.setdefault(name, []).append(label)
-    rows.update({" / ".join(labels): labels for labels in by_name.values()})
+    for labels in by_name.values():
+        shared = " / ".join(labels)
+        while shared in rows:
+            shared += SAME_UNIT
+        rows[shared] = labels
     return rows
 
 

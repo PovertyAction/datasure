@@ -251,6 +251,21 @@ class TestTargets:
         ]
         assert groups[0].percent == pytest.approx(50)
 
+    def test_a_shared_row_never_takes_the_place_of_a_value_with_its_label(self):
+        # The column also holds the literal value "01 / 1", which has no target.
+        targets = _targets(**{"1": (40, 20), "2": (30, 9)})
+        targets.keys["01"] = "1"
+        counts = {"01": 2, "1": 30, "01 / 1": 7, "2": 20}
+
+        groups = group_table(counts, {"01 / 1": 3}, 5, targets)
+
+        assert [(g.label, g.count, g.issues, g.target) for g in groups] == [
+            ("01 / 1 (same unit)", 32, 0, 40),
+            ("2", 20, 0, 30),
+            ("01 / 1", 7, 3, None),
+        ]
+        assert sum(g.count for g in groups) == sum(counts.values())
+
     def test_without_targets_values_keep_their_own_rows(self):
         groups = group_table({"01": 6, "1": 30}, {}, 5)
 

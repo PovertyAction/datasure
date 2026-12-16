@@ -77,10 +77,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from its `TrackingReference`: summed per unit or parent for a tracking
   file, rows counted for a master list; "Other" counts each unit once, and
   values naming one unit (such as "01" and "1" with leading zeros ignored)
-  share a row. Hidden rows hide their targets too, and when the one
-  suppressed group has a target, the group hidden with it has one too, so
-  its completed IDs can't be worked out from the page's; the page total is
-  never suppressed.
+  share a row, labelled "01 / 1 (same unit)" when a value of the column is
+  already called "01 / 1", so no group's row is replaced. Hidden rows hide
+  their targets too, and when the one suppressed group has a target, the
+  group hidden with it has one too, so its completed IDs can't be worked out
+  from the page's completed IDs; the page total is never suppressed.
   Other columns, pages without a tracking dataset and unusable tracking
   datasets show count and share only, with a caption saying why.
 - **Summary Report settings** (#432): a Summary Report section on Configure
