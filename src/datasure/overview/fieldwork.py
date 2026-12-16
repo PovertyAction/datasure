@@ -113,17 +113,23 @@ class FieldworkGrid:
 
     @property
     def month_labels(self) -> tuple[tuple[int, str], ...]:
-        """Month names over the columns their first day in the grid falls in."""
-        labels, seen = [], set()
+        """Month names over the columns their first day in the grid falls in.
+
+        The first column names the first submission's month, joined with
+        any month that starts later in that week, such as "Jan/Feb".
+        """
+        labels = []
         for column, week in enumerate(self.weeks):
-            for offset in range(7):
-                day = week + timedelta(days=offset)
-                month = (day.year, day.month)
-                if (column == 0 and day >= self.first) or day.day == 1:
-                    if month not in seen:
-                        seen.add(month)
-                        labels.append((column, f"{day:%b}"))
-                    break
+            days = (week + timedelta(days=offset) for offset in range(7))
+            names = [
+                f"{day:%b}"
+                for day in days
+                if day.day == 1 and (column or day > self.first)
+            ]
+            if column == 0:
+                names.insert(0, f"{self.first:%b}")
+            if names:
+                labels.append((column, "/".join(names)))
         return tuple(labels)
 
     def day_at(self, row: int, column: int) -> date:

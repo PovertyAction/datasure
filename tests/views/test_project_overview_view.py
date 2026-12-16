@@ -198,6 +198,14 @@ class TestFieldworkHeatmap:
         assert interviews.z[0][0] is None
         assert interviews.text[2][0] == "Wed 04 Nov 2026<br>3 interviews"
 
+    def test_the_colour_scale_ignores_counts_outside_the_weeks(self):
+        grid = _grid(corrections={FIRST: 2, date(2026, 12, 30): 50})
+
+        fig = view._fieldwork_figure(grid)
+
+        corrections = next(t for t in fig.data if t.name == "Corrections")
+        assert corrections.zmax == 2
+
     def test_cell_states_shade_grey_and_near_white(self):
         fig = view._fieldwork_figure(_grid())
 
@@ -293,6 +301,17 @@ class TestProgressChart:
 
         assert "1.0 a day over the last 14 days" in caption
 
+    def test_past_the_end_date_the_total_is_dated_by_the_last_submission(self):
+        cumulative = _daily([2] * 11)  # 1 to 11 November
+
+        caption = view._projection_caption(
+            projection(cumulative, 100, date(2026, 11, 5))
+        )
+
+        assert "22 (22% of the target) by 11 Nov 2026" in caption
+        assert "after the field end date of 05 Nov 2026" in caption
+        assert caption.startswith("78 behind schedule")
+
     def test_zero_pace_says_there_is_no_finish(self):
         cumulative = _daily([5] + [0] * 14)
 
@@ -315,3 +334,12 @@ class TestResolutionChart:
         # The first check, with the most still open, at the top.
         assert list(resolved.y) == ["Outliers", "GPS"]
         assert fig.layout.yaxis.autorange == "reversed"
+
+    def test_the_hover_shows_counts_not_shares(self):
+        rows = [CheckResolution("Outliers", 1, 9)]
+
+        resolved, still_open = view._resolution_figure(rows).data
+
+        assert list(resolved.customdata) == [1]
+        assert list(still_open.customdata) == [9]
+        assert "%{customdata:,}" in still_open.hovertemplate

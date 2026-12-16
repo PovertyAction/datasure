@@ -428,7 +428,9 @@ def _fieldwork_figure(grid: FieldworkGrid) -> go.Figure:
                 z=shade,
                 colorscale=scale,
                 zmin=0,
-                zmax=max(counts.values(), default=1),
+                # From the cells drawn: a count outside these weeks would
+                # wash out the shading of every day shown.
+                zmax=max((n for row in shade for n in row if n), default=1),
                 name=noun.capitalize(),
                 **common,
             ),
@@ -861,11 +863,7 @@ def _projection_caption(projected: Projection) -> str:
     if not projected.target:
         return f"Pace: {pace}. Set a target on the Progress check to see a projection."
     if projected.end is not None:
-        caption = (
-            f"At {pace}, about {projected.projected:,.0f} "
-            f"({projected.projected_percent:.0f}% of the target) by "
-            f"{projected.end:%d %b %Y}."
-        )
+        caption = _end_caption(projected, pace)
         if not projected.has_schedule:
             return caption
         ahead = projected.ahead
@@ -885,6 +883,26 @@ def _projection_caption(projected: Projection) -> str:
         f"No field end date is set. At {pace}, the target is reached around "
         f"{projected.finish:%d %b %Y}. Set a field end date on the Progress "
         "check to see a schedule."
+    )
+
+
+def _end_caption(projected: Projection, pace: str) -> str:
+    """Where the pace leads by the field end date, or, past it, the total.
+
+    Past the end date the total includes completions after it, so it is
+    dated by the last submission rather than presented as the end date's.
+    """
+    if projected.end < projected.last:
+        share = projected.completed / projected.target * 100
+        return (
+            f"{projected.completed:,} ({share:.0f}% of the target) by "
+            f"{projected.last:%d %b %Y}, after the field end date of "
+            f"{projected.end:%d %b %Y}. Pace: {pace}."
+        )
+    return (
+        f"At {pace}, about {projected.projected:,.0f} "
+        f"({projected.projected_percent:.0f}% of the target) by "
+        f"{projected.end:%d %b %Y}."
     )
 
 
@@ -924,7 +942,9 @@ def _resolution_figure(rows: Sequence[CheckResolution]) -> go.Figure:
                 text=[f"{count:,}" if count else "" for count in counts],
                 textposition="inside",
                 insidetextanchor="middle",
-                hovertemplate=f"%{{y}}<br>{name}: %{{x:,}}<extra></extra>",
+                # barnorm="percent" turns %{x} into a share; show the count.
+                customdata=counts,
+                hovertemplate=f"%{{y}}<br>{name}: %{{customdata:,}}<extra></extra>",
             )
         )
     fig.update_layout(
