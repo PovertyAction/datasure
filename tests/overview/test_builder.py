@@ -22,7 +22,7 @@ from datasure.checks.context import CheckContext
 from datasure.checks.enumerator.attention import IssueCounts
 from datasure.checks.health import clear_headline_cache
 from datasure.checks.health_deltas import comparison_window
-from datasure.checks.health_period import ComparisonPeriod
+from datasure.checks.health_period import ComparisonPeriod, Weekday
 from datasure.checks.page_loading import load_check_data, load_page_config
 from datasure.checks.progress import resolve_progress
 from datasure.checks.progress_tracking import UnitRow
@@ -541,21 +541,17 @@ class TestEffort:
 
         assert activity.unavailable == ("Household", "Individual")
         assert (activity.effort.corrections, activity.effort.reviewers) == (0, 0)
-        assert activity.weekly_corrections == ()
+        assert activity.fieldwork is None
 
 
-# Monday 23 and Monday 30 November 2026.
-WEEK_1, WEEK_2 = date(2026, 11, 23), date(2026, 11, 30)
-
-
-class TestWeeklyActivity:
+class TestDailyActivity:
     @pytest.fixture
     def dated_pages(self, logged):
         _save_pages(
             _page("Household", "household", survey_target=10, survey_date="when"),
             _page("Individual", "individual", survey_target=5, survey_date="when"),
         )
-        # h2 is resubmitted in week 2 but was first completed in week 1.
+        # h2 is resubmitted today but was first completed last week.
         household = _survey(
             ["h1", "h2", "h2", "h3"], [LAST_WEEK, LAST_WEEK, TODAY, TODAY]
         )
@@ -563,34 +559,52 @@ class TestWeeklyActivity:
         duckdb_save_table(PROJECT_ID, household, "household", "raw")
         duckdb_save_table(PROJECT_ID, individual, "individual", "raw")
 
-    def test_interviews_per_week_by_survey_date_stacked_by_page(self, dated_pages):
-        activity = build_overview(
+    def test_interviews_per_day_by_survey_date_across_pages(self, dated_pages):
+        fieldwork = build_overview(
             PROJECT_ID, _include("household", "individual"), COMPARISON
-        ).activity
+        ).activity.fieldwork
 
-        assert {(c.week, c.page, c.count) for c in activity.weekly_interviews} == {
-            (WEEK_1, "Household", 2),
-            (WEEK_2, "Household", 1),
-            (WEEK_2, "Individual", 1),
-        }
+        assert fieldwork.interviews == {LAST_WEEK: 2, TODAY: 2}
+        assert (fieldwork.first, fieldwork.last) == (LAST_WEEK, TODAY)
 
-    def test_corrections_per_week_by_log_date_stacked_by_page(self, dated_pages):
-        activity = build_overview(
+    def test_corrections_per_day_by_log_date(self, dated_pages):
+        fieldwork = build_overview(
             PROJECT_ID, _include("household", "individual"), COMPARISON
-        ).activity
+        ).activity.fieldwork
 
-        assert {(c.week, c.page, c.count) for c in activity.weekly_corrections} == {
-            (WEEK_1, "Household", 1),
-            (WEEK_2, "Household", 2),
-            (WEEK_2, "Individual", 1),
-        }
+        assert sum(fieldwork.corrections.values()) == 4
+        assert fieldwork.corrections[LAST_WEEK] == 1
 
-    def test_no_interview_series_without_a_survey_date(self, logged):
-        activity = build_overview(
+    def test_weeks_follow_the_saved_week_start(self, dated_pages):
+        comparison = Comparison(today=TODAY, week_start=Weekday.MONDAY)
+
+        fieldwork = build_overview(
+            PROJECT_ID, _include("household"), comparison
+        ).activity.fieldwork
+
+        # Monday 23 and Monday 30 November 2026.
+        assert fieldwork.weeks == (LAST_WEEK, TODAY)
+
+    def test_field_end_dates_by_page(self, dated_pages, tmp_path):
+        end = TODAY + timedelta(days=10)
+        _save_page_settings(
+            tmp_path, "household", {"progress": {"field_end_date": end.isoformat()}}
+        )
+
+        fieldwork = build_overview(
+            PROJECT_ID, _include("household", "individual"), COMPARISON
+        ).activity.fieldwork
+
+        assert [(line.day, line.pages) for line in fieldwork.end_lines] == [
+            (end, ("Household",))
+        ]
+
+    def test_no_interviews_without_a_survey_date(self, logged):
+        fieldwork = build_overview(
             PROJECT_ID, _include("household"), COMPARISON
-        ).activity
+        ).activity.fieldwork
 
-        assert activity.weekly_interviews == ()
+        assert fieldwork.interviews == {}
 
 
 # --- One page's details ------------------------------------------------------ #
@@ -669,18 +683,23 @@ class TestPageDetails:
             assert details.page == ref
             assert details.progress.achieved == resolve_progress(ctx).achieved
 
-    def test_cumulative_progress_against_the_target(self, two_pages):
+    def test_cumulative_progress_against_the_target(self, two_pages, tmp_path):
         _save_pages(
             _page("Household", "household", survey_target=10, survey_date="when")
         )
         survey = _survey(["h1", "h2", "h3"], [LAST_WEEK, LAST_WEEK, TODAY])
         duckdb_save_table(PROJECT_ID, survey, "household", "raw")
+        end = TODAY + timedelta(days=7)
+        _save_page_settings(
+            tmp_path, "household", {"progress": {"field_end_date": end.isoformat()}}
+        )
 
         details = page_details(PROJECT_ID, HOUSEHOLD_REF, COMPARISON)
 
         assert details.cumulative[0] == (LAST_WEEK, 2)
         assert details.cumulative[-1] == (TODAY, 3)
-        assert details.target_path[-1][1] == 10
+        assert details.projection.target == 10
+        assert details.projection.end == end
 
     def test_no_cumulative_chart_without_a_survey_date(self, two_pages):
         details = page_details(PROJECT_ID, HOUSEHOLD_REF, COMPARISON)
@@ -762,7 +781,7 @@ class TestPageDetails:
         ).activity
 
         assert activity.effort.corrections == 3
-        assert sum(c.count for c in activity.weekly_corrections) == 3
+        assert sum(activity.fieldwork.corrections.values()) == 3
 
     def test_a_log_that_cannot_be_read_leaves_the_rest_of_the_details(self, two_pages):
         with patch(

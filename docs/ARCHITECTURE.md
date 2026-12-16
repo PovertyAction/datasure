@@ -72,8 +72,11 @@ src/datasure/
 ├── overview/               # Project Overview (no Streamlit): settings.py holds
 │                           # the Summary Report settings, builder.py the
 │                           # cross-page summary, activity.py the review effort
-│                           # and weekly series, details.py one page's details,
-│                           # breakdowns.py its suppressed breakdowns
+│                           # and daily counts, fieldwork.py the daily heatmap
+│                           # grid, details.py one page's details,
+│                           # projection.py its schedule and pace, layout.py
+│                           # the card rows, breakdowns.py its suppressed
+│                           # breakdowns
 ├── models/
 │   ├── schemas.py          # Pydantic models
 │   └── enums.py            # Prep action/method enums
@@ -342,26 +345,34 @@ and its values as group labels, with small groups suppressed.
   included page has data, a target and the same progress basis. A page whose
   loading raises becomes a summary holding `PAGE_ERROR`
   (`safe_page_summary`); the reason is only logged.
-- **Effort and weekly activity.** `overview/activity.py` reads each included
+- **Effort and fieldwork activity.** `overview/activity.py` reads each included
   page's correction log (`corr_log_{alias}`, read once per survey when pages
   share one) and backcheck attribution log. `Effort` counts correction-log
   entries of any action, attribution-log entries, distinct reviewers (the
   `user` of either log; null users are not counted) and distinct
   correction-log days, each with its change since `Comparison.start`
   (entries logged after it; for reviewers and days, the count now less the
-  count then). Reviewer names never leave the overview package. `weekly_counts`
-  buckets dates into Monday-start weeks: corrections by log date
-  (`weekly_corrections`) and interviews by the date each ID was first
-  completed, from `progress.resolve_progress_series` (the Progress check's
-  date column; `PageSummary.weekly_interviews`). `builder.project_activity`
-  gathers both into `ProjectOverview.activity`; a page whose logs can't be
-  read is named in `Activity.unavailable`.
+  count then). Reviewer names never leave the overview package.
+  `daily_counts` counts dates per day: corrections by log date
+  (`daily_corrections`, once per survey) and interviews by the date each ID
+  was first completed, from `progress.resolve_progress_series` (the
+  Progress check's date column), which also gives the page's first and last
+  submission and field end date (`PageSummary.fieldwork`, a
+  `fieldwork.PageFieldwork`). `builder.project_activity` lays them out with
+  `fieldwork.fieldwork_grid` into `Activity.fieldwork`: weeks from
+  `Comparison.week_start`, from the week of the first submission to the
+  week of the last or of a later field end date, a `CellState` per cell,
+  one `EndLine` per distinct end date, and the side figures. A page whose
+  logs can't be read is named in `Activity.unavailable`. The view draws
+  the cards in rows from `layout.card_rows`.
 - **Survey details.** `overview/details.py`: `page_details(project_id, page,
   comparison)` computes one page, the one picked on the view. It reuses
   `builder.load_page` (the page's context, window and Summary rows) and
   returns progress with its basis (`counts_submissions` when no completion
-  condition is set), the cumulative series and target line
-  (`resolve_progress_series`), the checks table (ready checks whose headline
+  condition is set), the cumulative series and field end date
+  (`resolve_progress_series`, with `PageDetails.projection` from
+  `overview/projection.py`: the schedule, the pace over `PACE_DAYS` and the
+  projection or estimated finish), the checks table (ready checks whose headline
   counts issues, or whose row errors; values as Summary shows them, with
   the change only when it computed, and no reasons), backcheck figures when
   Backchecks is ready (the row's `rate` and attributions, with

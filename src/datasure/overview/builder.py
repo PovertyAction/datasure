@@ -2,8 +2,9 @@
 
 `build_overview` is the entry point: it takes the project, its Summary Report
 settings and the comparison, and returns a `ProjectOverview`: the cards, the
-totals, and the review effort and weekly activity (`project_activity`, from
-the logs in `overview.activity`). The view draws each page's card as it is
+totals, and the review effort and the daily fieldwork heatmap
+(`project_activity`, from the logs in `overview.activity` and the grid in
+`overview.fieldwork`). The view draws each page's card as it is
 computed, so it calls the steps itself: `overview_pages`, `page_summary`,
 `project_totals` and `project_activity`. One page's details, for the Survey
 details section, are built on their own by `overview.details`.
@@ -49,12 +50,12 @@ from datasure.checks.progress import (
 from datasure.overview.activity import (
     Effort,
     PageLogs,
-    WeeklyCount,
+    daily_corrections,
+    daily_counts,
     effort,
     page_logs,
-    weekly_corrections,
-    weekly_counts,
 )
+from datasure.overview.fieldwork import FieldworkGrid, PageFieldwork, fieldwork_grid
 from datasure.overview.settings import SummaryReportSettings
 from datasure.utils.config_utils import ConfigurationService
 from datasure.utils.dataframe_utils import TableState, get_df_columns, get_table_state
@@ -225,9 +226,10 @@ class PageSummary:
         Whether the page has a date column, so its figures have changes.
     error : str
         Why the page's figures could not be computed; empty when they could.
-    weekly_interviews : tuple[WeeklyCount, ...]
-        Interviews first completed per week, by the Progress check's survey
-        date; empty without one.
+    fieldwork : PageFieldwork | None
+        Interviews first completed per day, by the Progress check's survey
+        date, with the submission range and field end date; None without
+        data or when progress did not compute.
     """
 
     page: PageRef
@@ -239,7 +241,7 @@ class PageSummary:
     unavailable: tuple[str, ...] = ()
     has_dates: bool = False
     error: str = ""
-    weekly_interviews: tuple[WeeklyCount, ...] = ()
+    fieldwork: PageFieldwork | None = None
 
 
 @dataclass(frozen=True)
@@ -274,24 +276,22 @@ class Totals:
 
 @dataclass(frozen=True)
 class Activity:
-    """The review effort across the included pages and their weekly series.
+    """The review effort across the included pages and their daily fieldwork.
 
     Attributes
     ----------
     effort : Effort
         Corrections, attributions, reviewers and review days, with their
         changes over the comparison period.
-    weekly_corrections : tuple[WeeklyCount, ...]
-        Correction-log entries per week by the date logged, by page.
-    weekly_interviews : tuple[WeeklyCount, ...]
-        Interviews first completed per week by survey date, by page.
+    fieldwork : FieldworkGrid | None
+        Interviews by survey date and correction-log entries by the date
+        logged, per day, laid out by week; None with neither.
     unavailable : tuple[str, ...]
         The pages whose logs could not be read, which are left out.
     """
 
     effort: Effort = field(default_factory=Effort)
-    weekly_corrections: tuple[WeeklyCount, ...] = ()
-    weekly_interviews: tuple[WeeklyCount, ...] = ()
+    fieldwork: FieldworkGrid | None = None
     unavailable: tuple[str, ...] = ()
 
 
@@ -313,7 +313,7 @@ class ProjectOverview:
     totals : Totals
         The project totals.
     activity : Activity
-        The review effort and the weekly series.
+        The review effort and the daily fieldwork.
     """
 
     title: str
@@ -427,14 +427,20 @@ def safe_progress_series(ctx: CheckContext, today: date) -> ProgressSeries:
         return ProgressSeries()
 
 
-def _weekly_interviews(
+def _fieldwork(
     ctx: CheckContext, page: PageRef, progress: Progress | None, today: date
-) -> tuple[WeeklyCount, ...]:
-    """Interviews first completed per week; empty when progress did not compute."""
+) -> PageFieldwork | None:
+    """Interviews first completed per day; None when progress did not compute."""
     if progress is None:
-        return ()
-    completions = safe_progress_series(ctx, today).completions
-    return weekly_counts(page.page_name, pl.Series("date", completions, pl.Date))
+        return None
+    series = safe_progress_series(ctx, today)
+    return PageFieldwork(
+        page=page.page_name,
+        interviews=daily_counts(pl.Series("date", series.completions, pl.Date)),
+        first=series.first_submission,
+        last=series.last_submission,
+        end=series.field_end_date,
+    )
 
 
 @dataclass(frozen=True)
@@ -532,7 +538,7 @@ def page_summary(project_id: str, page: PageRef, comparison: Comparison) -> Page
         backcheck=_backcheck(by_slug.get(BACKCHECKS)),
         unavailable=tuple(unavailable),
         has_dates=window.has_dates,
-        weekly_interviews=_weekly_interviews(ctx, page, progress, comparison.today),
+        fieldwork=_fieldwork(ctx, page, progress, comparison.today),
     )
 
 
@@ -632,7 +638,7 @@ def project_activity(
     comparison: Comparison,
     summaries: Sequence[PageSummary],
 ) -> Activity:
-    """Return the review effort and weekly series across the included pages.
+    """Return the review effort and daily fieldwork across the included pages.
 
     Parameters
     ----------
@@ -641,17 +647,19 @@ def project_activity(
     pages : Sequence[PageRef]
         The included pages, from `overview_pages`.
     comparison : Comparison
-        The comparison period the effort's changes are measured over.
+        The comparison period the effort's changes are measured over; its
+        week start sets the heatmap's weeks.
     summaries : Sequence[PageSummary]
-        The pages' summaries, whose weekly interviews are stacked.
+        The pages' summaries, whose daily interviews are added up.
     """
     read = [(page, _safe_page_logs(project_id, page)) for page in pages]
     logs = [page_log for _, page_log in read if page_log is not None]
     return Activity(
         effort=effort(logs, comparison.start),
-        weekly_corrections=weekly_corrections(logs),
-        weekly_interviews=tuple(
-            count for summary in summaries for count in summary.weekly_interviews
+        fieldwork=fieldwork_grid(
+            [s.fieldwork for s in summaries if s.fieldwork is not None],
+            daily_corrections(logs),
+            comparison.week_start,
         ),
         unavailable=tuple(page.page_name for page, logs in read if logs is None),
     )

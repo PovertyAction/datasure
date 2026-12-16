@@ -1,4 +1,4 @@
-"""Review effort and weekly activity across the Project Overview's pages.
+"""Review effort and daily activity across the Project Overview's pages.
 
 Read from the logs reviewers write as they work: each page's correction log
 (``corr_log_{alias}``) and backcheck attribution log. Corrections are counted
@@ -22,9 +22,6 @@ from datasure.processing.correction_log import Action, ensure_log_columns
 from datasure.utils.duckdb_utils import duckdb_get_table
 
 logger = logging.getLogger(__name__)
-
-# Weeks start on Monday, as on the Progress check's weekly chart.
-_WEEK = "1w"
 
 
 @dataclass(frozen=True)
@@ -70,25 +67,6 @@ class Effort:
     attributions_change: int = 0
     reviewers_change: int = 0
     review_days_change: int = 0
-
-
-@dataclass(frozen=True)
-class WeeklyCount:
-    """A page's count in one week, for a weekly chart stacked by page.
-
-    Attributes
-    ----------
-    week : date
-        The Monday the week starts on.
-    page : str
-        The page's name.
-    count : int
-        What was counted in the week.
-    """
-
-    week: date
-    page: str
-    count: int
 
 
 @dataclass(frozen=True)
@@ -187,34 +165,22 @@ def effort(logs: Sequence[PageLogs], as_of: date) -> Effort:
     )
 
 
-def weekly_counts(page: str, dates: pl.Series) -> tuple[WeeklyCount, ...]:
-    """Count `dates` per week, from Monday, for one page's chart series.
+def daily_counts(dates: pl.Series) -> dict[date, int]:
+    """Count `dates` per day. Dates may be dates or datetimes; nulls are not counted."""
+    days = dates.cast(pl.Date).drop_nulls()
+    if days.is_empty():
+        return {}
+    return dict(days.value_counts(name="count").iter_rows())
 
-    Dates may be dates or datetimes; nulls are not counted.
+
+def daily_corrections(logs: Sequence[PageLogs]) -> dict[date, int]:
+    """Correction-log entries per day by the date they were logged.
+
+    A survey shared by pages is counted once, so the days add up to
+    `Effort.corrections`.
     """
-    if dates.is_empty():
-        return ()
-    weeks = (
-        dates.cast(pl.Date)
-        .drop_nulls()
-        .dt.truncate(_WEEK)
-        .value_counts(name="count")
-        .sort(dates.name)
-    )
-    return tuple(WeeklyCount(week, page, count) for week, count in weeks.iter_rows())
-
-
-def weekly_corrections(logs: Sequence[PageLogs]) -> tuple[WeeklyCount, ...]:
-    """Correction-log entries per week by the date they were logged, by page.
-
-    A survey shared by pages is counted once, under the first of them, so
-    the weeks add up to `Effort.corrections`.
-    """
-    return tuple(
-        count
-        for page in _once_per_survey(logs)
-        for count in weekly_counts(page.page_name, _entries(page.corrections)["date"])
-    )
+    entries = _stack([page.corrections for page in _once_per_survey(logs)])
+    return daily_counts(entries["date"])
 
 
 def action_counts(logs: PageLogs) -> ActionCounts:
