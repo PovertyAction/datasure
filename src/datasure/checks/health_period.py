@@ -49,8 +49,14 @@ _ROLLING_DAYS = {
 }
 
 
-def _week_began(today: date, week_start: Weekday) -> date:
-    """Return the first day of the week holding `today`."""
+def week_began(today: date, week_start: Weekday) -> date:
+    """Return the first day of the week holding `today`.
+
+    Raises
+    ------
+    ValueError
+        If `week_start` is not a `Weekday`.
+    """
     try:
         # date.weekday() counts from Monday as 0.
         first = (list(Weekday).index(Weekday(week_start)) - 1) % 7
@@ -92,7 +98,7 @@ def period_start(
     if period in _ROLLING_DAYS:
         return today - timedelta(days=_ROLLING_DAYS[period])
     if period is ComparisonPeriod.WEEK:
-        return _week_began(today, week_start) - timedelta(days=1)
+        return week_began(today, week_start) - timedelta(days=1)
     return today.replace(day=1) - timedelta(days=1)
 
 

@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from enum import StrEnum
 
-from datasure.checks.health_period import Weekday
+from datasure.checks.health_period import Weekday, week_began
 
 # Weekdays as `date.weekday()` counts them, from Monday.
 _DAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -180,13 +180,6 @@ class FieldworkGrid:
         return day, self.interviews[day]
 
 
-def _week_of(day: date, week_start: Weekday) -> date:
-    """The first day of the week holding `day`."""
-    # Weekday is listed from Sunday; date.weekday() counts from Monday.
-    start = (list(Weekday).index(Weekday(week_start)) - 1) % 7
-    return day - timedelta(days=(day.weekday() - start) % 7)
-
-
 def _range(
     pages: Sequence[PageFieldwork], corrections: Mapping[date, int]
 ) -> tuple[date, date] | None:
@@ -231,7 +224,7 @@ def fieldwork_grid(
         if page.end is not None:
             ends.setdefault(page.end, []).append(page.page)
     stop = max([last, *ends])
-    week, weeks = _week_of(first, week_start), []
+    week, weeks = week_began(first, week_start), []
     while week <= stop:
         weeks.append(week)
         week += timedelta(days=7)

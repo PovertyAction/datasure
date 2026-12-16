@@ -178,9 +178,8 @@ class PageDetails:
     progress : Progress | None
         Its progress; None without data or when it could not be computed.
     cumulative : tuple[tuple[date, int], ...]
-        Completions to date by day, from the first completion to the last
-        submission, for the progress chart; empty without a Progress date
-        column.
+        Completions to date by day, from the first submission to the last,
+        for the progress chart; empty without a Progress date column.
     field_end_date : date | None
         The day fieldwork should finish, from the Progress settings.
     checks : tuple[CheckRow, ...]
@@ -266,12 +265,18 @@ def _lists(row: HealthRow) -> bool:
 def _cumulative(
     loaded: LoadedPage, today: date
 ) -> tuple[tuple[tuple[date, int], ...], date | None]:
-    """The cumulative completions by day and the field end date."""
+    """The cumulative completions by day and the field end date.
+
+    The series starts at the first completion; a submission before it,
+    one that did not complete, starts the line at 0 there, so the schedule
+    runs from the first submission.
+    """
     progress = safe_progress_series(loaded.ctx, today)
-    return (
-        tuple((point.start, point.cumulative) for point in progress.series),
-        progress.field_end_date,
-    )
+    points = [(point.start, point.cumulative) for point in progress.series]
+    first = progress.first_submission
+    if points and first is not None and first < points[0][0]:
+        points.insert(0, (first, 0))
+    return tuple(points), progress.field_end_date
 
 
 def _backcheck(loaded: LoadedPage) -> BackcheckDetails | None:

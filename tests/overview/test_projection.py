@@ -29,6 +29,10 @@ class TestPace:
         result = projection(_daily([3, 0, 3, 0]), target=100)
 
         assert result.pace == pytest.approx(1.5)
+        assert result.pace_days == 4
+
+    def test_a_long_fieldwork_is_paced_over_14_days(self):
+        assert projection(_daily([1] * 30), target=100).pace_days == PACE_DAYS
 
     def test_no_series_is_no_projection(self):
         assert projection([], target=100) is None
