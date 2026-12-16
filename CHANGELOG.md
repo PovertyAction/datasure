@@ -698,6 +698,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `anchor` argument so the link survives the badge changing the title.
   Without a survey ID column the follow-up fields stay empty, because each
   row would count as its own ID — #409
+- **Project Overview fieldwork heatmap, projection and resolution charts**
+  (#520, `overview/fieldwork.py`, `overview/projection.py`,
+  `overview/layout.py`): page cards wrap into balanced rows of at most three
+  (`card_rows`), all the same width. "Weekly activity" becomes "Fieldwork
+  activity", one Plotly figure of daily counts, weeks across and weekdays
+  down, following Summary's saved week start (`Comparison.week_start`): an
+  Interviews band (first completions, orange) and a Corrections band (log
+  dates, once per survey, green). `fieldwork_grid` runs from the week of the
+  first submission to the week of the last, or of a later field end date,
+  and shades cells by count, light grey for none, near-white after the last
+  submission and blank before the first; corrections outside the weeks are
+  counted in the caption. Each distinct field end date is a dashed line on
+  its week's right edge naming its pages, with its cell outlined. A side
+  column shows fieldwork days, interviews per fieldwork day and the busiest
+  day. No small-cell suppression: daily counts carry no IDs. Survey
+  details' cumulative chart becomes a projection (`projection`): Completed,
+  a dotted Target line, and with a field end date a dashed Schedule from 0
+  to the target, the gap shaded orange behind and green ahead, and an "at
+  current pace" line to the end date; without one, the pace line runs to
+  the estimated finish. The pace is completions per calendar day over the
+  14 days up to the last submission. An "Issues resolved by check" 100% bar
+  chart (`details.resolution_by_check`, from `CheckRow.open_count` and
+  `resolved_count`) sits above the checks table, the most still open first.
+  `ProgressSeries` gains `first_submission`, `last_submission` and
+  `field_end_date`; `PageSummary.fieldwork` and `Activity.fieldwork`
+  replace the weekly series, and `WeeklyCount`, `weekly_counts`,
+  `weekly_corrections` and `PageDetails.target_path` are gone.
 
 ### Changed
 

@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from datasure.overview.activity import WeeklyCount
+from datasure.checks.health_period import Weekday
 from datasure.overview.builder import (
     PAGE_ERROR,
     Backcheck,
@@ -15,6 +15,9 @@ from datasure.overview.builder import (
     Progress,
     Totals,
 )
+from datasure.overview.details import CheckResolution
+from datasure.overview.fieldwork import PageFieldwork, fieldwork_grid
+from datasure.overview.projection import projection
 from datasure.views import project_overview_view as view
 
 PAGE = PageRef(1, "Household", "household")
@@ -150,33 +153,141 @@ class TestPeriodCaption:
         assert view._change(-2, "yesterday") == "-2 since yesterday"
 
 
-class TestWeeklyChart:
-    MONDAY = date(2026, 11, 23)
-    NEXT_MONDAY = date(2026, 11, 30)
+# Wednesday 4 to Tuesday 17 November 2026.
+FIRST, LAST = date(2026, 11, 4), date(2026, 11, 17)
 
-    def test_one_page_is_orange_without_a_legend(self):
-        fig = view._weekly_figure([WeeklyCount(self.MONDAY, "Household", 4)])
 
-        (bar,) = fig.data
-        assert bar.marker.color == view.ORANGE
-        assert fig.layout.showlegend is False
+def _grid(end=None, corrections=None):
+    page = PageFieldwork("Household", {FIRST: 3, LAST: 1}, FIRST, LAST, end)
+    return fieldwork_grid([page], corrections or {FIRST: 2}, Weekday.MONDAY)
 
-    def test_pages_stack_with_the_first_in_orange(self):
-        fig = view._weekly_figure(
-            [
-                WeeklyCount(self.MONDAY, "Household", 4),
-                WeeklyCount(self.MONDAY, "Individual", 2),
-                WeeklyCount(self.NEXT_MONDAY, "Household", 1),
-            ]
+
+class TestFieldworkHeatmap:
+    def test_two_bands_in_orange_and_green(self):
+        fig = view._fieldwork_figure(_grid())
+
+        shaded = [
+            trace for trace in fig.data if trace.name in {"Interviews", "Corrections"}
+        ]
+        assert [trace.name for trace in shaded] == ["Interviews", "Corrections"]
+        assert shaded[0].colorscale[-1][1] == view.ORANGE
+        assert shaded[1].colorscale[-1][1] == view.GREEN
+
+    def test_cells_are_counts_with_weekdays_down_and_weeks_across(self):
+        fig = view._fieldwork_figure(_grid())
+
+        interviews = next(t for t in fig.data if t.name == "Interviews")
+        # Wednesday is the third row; the first week the first column.
+        assert interviews.z[2][0] == 3
+        assert interviews.z[0][0] is None
+        assert interviews.text[2][0] == "Wed 04 Nov 2026<br>3 interviews"
+
+    def test_cell_states_shade_grey_and_near_white(self):
+        fig = view._fieldwork_figure(_grid())
+
+        states = fig.data[0]
+        # Thursday 5 November: in range with none; Wednesday 18: after.
+        assert states.z[3][0] == 0
+        assert states.z[2][2] == 1
+        # Monday 2 November: before the first submission, blank.
+        assert states.z[0][0] is None
+        assert states.text[0][0] == ""
+
+    def test_an_end_date_draws_a_dashed_line_naming_its_pages(self):
+        fig = view._fieldwork_figure(_grid(end=date(2026, 11, 20)))
+
+        lines = [shape for shape in fig.layout.shapes if shape.type == "line"]
+        assert len(lines) == 1
+        assert lines[0].line.dash == "dash"
+        # The right edge of the third week's column.
+        assert lines[0].x0 == 2.5
+        assert "Household" in fig.layout.annotations[-1].text
+
+    def test_the_side_figures(self):
+        figures = {
+            label: (value, note)
+            for label, value, note in view._fieldwork_figures(_grid())
+        }
+
+        assert figures["Fieldwork days"] == ("2", "of 14 days in range")
+        assert figures["Interviews per fieldwork day"][0] == "2.0"
+        assert figures["Busiest day"] == ("Wed 04 Nov", "3 interviews")
+
+    def test_the_caption_counts_corrections_outside_the_weeks(self):
+        caption = view._fieldwork_caption(_grid(corrections={date(2026, 12, 30): 2}))
+
+        assert "2 corrections logged outside these weeks" in caption
+
+
+def _daily(per_day, start=date(2026, 11, 1)):
+    total, points = 0, []
+    for offset, count in enumerate(per_day):
+        total += count
+        points.append((date.fromordinal(start.toordinal() + offset), total))
+    return points
+
+
+class TestProgressChart:
+    END = date(2026, 11, 30)
+
+    def test_completed_schedule_and_pace_with_an_end_date(self):
+        cumulative = _daily([2] * 11)
+        fig = view._progress_figure(cumulative, projection(cumulative, 100, self.END))
+
+        named = {trace.name: trace for trace in fig.data if trace.name}
+        assert named["Completed"].mode == "lines"
+        assert named["Completed"].line.color == view.ORANGE
+        assert named["Schedule"].line.dash == "dash"
+        assert named["At current pace"].line.dash == "dot"
+        assert list(named["At current pace"].y) == [22, 60]
+        assert any("<b>60</b> by 30 Nov" in a.text for a in fig.layout.annotations)
+        assert any(a.text == "Target 100" for a in fig.layout.annotations)
+
+    def test_the_gap_is_shaded_orange_behind_and_green_ahead(self):
+        cumulative = _daily([2] * 11)
+        fig = view._progress_figure(cumulative, projection(cumulative, 100, self.END))
+
+        fills = [trace.fillcolor for trace in fig.data if trace.fill == "tonexty"]
+        assert fills == [view._fill(view.ORANGE), view._fill(view.GREEN)]
+
+    def test_without_an_end_date_the_pace_runs_to_the_target(self):
+        cumulative = _daily([2] * 11)
+        projected = projection(cumulative, 100)
+        fig = view._progress_figure(cumulative, projected)
+
+        assert "Schedule" not in {trace.name for trace in fig.data}
+        assert any(
+            "At this pace: 20 Dec 2026" in a.text for a in fig.layout.annotations
         )
+        assert "No field end date" in view._projection_caption(projected)
 
-        assert [bar.name for bar in fig.data] == ["Household", "Individual"]
-        assert fig.data[0].marker.color == view.ORANGE
-        assert fig.data[1].marker.color != view.ORANGE
-        assert list(fig.data[0].y) == [4, 1]
-        assert fig.layout.barmode == "stack"
+    def test_the_caption_says_how_far_behind(self):
+        cumulative = _daily([2] * 11)
 
-    def test_the_count_axis_never_goes_below_zero(self):
-        fig = view._weekly_figure([WeeklyCount(self.MONDAY, "Household", 1)])
+        caption = view._projection_caption(projection(cumulative, 100, self.END))
 
-        assert fig.layout.yaxis.rangemode == "nonnegative"
+        assert caption.startswith("12 behind schedule")
+        assert "60% of the target" in caption
+
+    def test_zero_pace_says_there_is_no_finish(self):
+        cumulative = _daily([5] + [0] * 14)
+
+        caption = view._projection_caption(projection(cumulative, 100))
+
+        assert "no finish date" in caption
+
+
+class TestResolutionChart:
+    def test_resolved_and_still_open_as_100_percent_bars(self):
+        rows = [CheckResolution("Outliers", 1, 9), CheckResolution("GPS", 5, 5)]
+
+        fig = view._resolution_figure(rows)
+
+        resolved, still_open = fig.data
+        assert (resolved.name, resolved.marker.color) == ("Resolved", view.GREEN)
+        assert (still_open.name, still_open.marker.color) == ("Still open", view.ORANGE)
+        assert fig.layout.barnorm == "percent"
+        assert list(still_open.text) == ["9", "5"]
+        # The first check, with the most still open, at the top.
+        assert list(resolved.y) == ["Outliers", "GPS"]
+        assert fig.layout.yaxis.autorange == "reversed"
