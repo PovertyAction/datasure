@@ -56,7 +56,12 @@ from datasure.utils.cache_utils import get_cache_path
 from datasure.utils.config_utils import ConfigurationService
 from datasure.utils.names import name_id
 from datasure.utils.nav_ui import PROJECT_VIEW_FILE
-from datasure.utils.ui_utils import metric_row, page_header, section_header
+from datasure.utils.ui_utils import (
+    metric_row,
+    page_header,
+    section_header,
+    stat_list,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -118,14 +123,35 @@ def _render_progress(summary: PageSummary, since: str | None) -> None:
 def _backcheck_value(summary: PageSummary) -> str:
     backcheck = summary.backcheck
     if not backcheck.configured:
-        return "Not configured"
+        return "Not set up"
     if backcheck.error_rate is None:
         return NO_NUMBER
-    return f"{backcheck.error_rate:.2f}%"
+    return f"{backcheck.error_rate:.1f}%"
 
 
-def _render_card(summary: PageSummary, since: str | None) -> None:
-    """Draw one page's card from its summary."""
+def _short_date(day: date | None, today: date) -> str:
+    """A date without its year when it is this year, such as "14 Dec"."""
+    if day is None:
+        return NO_NUMBER
+    return f"{day:%d %b}" if day.year == today.year else f"{day:%d %b %Y}"
+
+
+def _note(value: int | None, since: str | None) -> str:
+    """A change as a card's short grey note, such as "+2"; empty without one.
+
+    The period it is measured over is named in the caption above the cards.
+    """
+    if value is None or since is None or value == 0:
+        return ""
+    return f"{value:+,}"
+
+
+def _render_card(summary: PageSummary, since: str | None, today: date) -> None:
+    """Draw one page's card from its summary, as label-value lines.
+
+    A card can be a third of the page wide, or narrower on a small screen,
+    so it uses `stat_list`, whose lines wrap, not `metric_row` tiles.
+    """
     st.markdown(f"**{summary.page.page_name}**")
     if summary.error:
         st.error(summary.error, icon=":material/error:")
@@ -135,25 +161,24 @@ def _render_card(summary: PageSummary, since: str | None) -> None:
         return
     _render_progress(summary, since)
     issues = summary.issues or Issues()
-    latest = summary.latest_submission
-    metric_row(
+    stat_list(
         [
             (
                 "Latest submission",
-                NO_NUMBER if latest is None else f"{latest:%d %b %Y}",
+                _short_date(summary.latest_submission, today),
             ),
             (
                 "Issues still open",
                 _count(summary.issues and issues.open),
                 "Duplicates, outliers, constraint violations, GPS outliers and "
                 "backcheck mismatches not yet resolved.",
-                _change(issues.open_change, since),
+                _note(issues.open_change, since),
             ),
             (
                 "Issues resolved",
                 _count(summary.issues and issues.resolved),
                 "Corrected, accepted or attributed.",
-                _change(issues.resolved_change, since),
+                _note(issues.resolved_change, since),
             ),
             ("Backcheck error rate", _backcheck_value(summary)),
         ]
@@ -170,7 +195,11 @@ def _page_card(project_id: str, page: PageRef, comparison: Comparison) -> PageSu
     """Compute and draw one page's card, so each card shows once it is ready."""
     summary = safe_page_summary(project_id, page, comparison)
     with st.container(border=True):
-        _render_card(summary, comparison.since if summary.has_dates else None)
+        _render_card(
+            summary,
+            comparison.since if summary.has_dates else None,
+            comparison.today,
+        )
     return summary
 
 
@@ -467,7 +496,9 @@ def _fieldwork_figure(grid: FieldworkGrid) -> go.Figure:
     return fig
 
 
-def _fieldwork_figures(grid: FieldworkGrid) -> list[tuple[str, str, str | None]]:
+def _fieldwork_figures(
+    grid: FieldworkGrid,
+) -> list[tuple[str, str, str | None, str | None]]:
     """The side figures: fieldwork days, interviews per fieldwork day, busiest day."""
     per_day = grid.per_fieldwork_day
     busiest = grid.busiest
@@ -475,16 +506,19 @@ def _fieldwork_figures(grid: FieldworkGrid) -> list[tuple[str, str, str | None]]
         (
             "Fieldwork days",
             f"{grid.fieldwork_days:,}",
+            "Days with interviews, of the days from the first submission to the last.",
             f"of {grid.days_in_range:,} days in range",
         ),
         (
             "Interviews per fieldwork day",
             NO_NUMBER if per_day is None else f"{per_day:,.1f}",
             None,
+            None,
         ),
         (
             "Busiest day",
             NO_NUMBER if busiest is None else f"{busiest[0]:%a %d %b}",
+            None,
             None if busiest is None else f"{busiest[1]:,} interviews",
         ),
     ]
@@ -521,8 +555,7 @@ def _render_fieldwork(grid: FieldworkGrid | None) -> None:
     with chart:
         st.plotly_chart(_fieldwork_figure(grid), width="stretch")
     with side:
-        for label, value, note in _fieldwork_figures(grid):
-            metric_row([(label, value, None, note)])
+        stat_list(_fieldwork_figures(grid))
     st.caption(_fieldwork_caption(grid))
 
 

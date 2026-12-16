@@ -46,57 +46,73 @@ def _values(metric_row) -> dict[str, str]:
     return {metric[0]: metric[1] for metric in metric_row.call_args[0][0]}
 
 
+TODAY = date(2026, 11, 30)
+
+
+@pytest.fixture
+def stat_list():
+    with patch.object(view, "stat_list") as mocked:
+        yield mocked
+
+
 class TestCard:
-    def test_a_page_with_no_data_says_so_instead_of_zeros(self, st, metric_row):
-        view._render_card(PageSummary(PAGE), None)
+    def test_a_page_with_no_data_says_so_instead_of_zeros(self, st, stat_list):
+        view._render_card(PageSummary(PAGE), None, TODAY)
 
         st.info.assert_called_once()
         assert st.info.call_args[0][0] == "No data loaded yet"
-        metric_row.assert_not_called()
+        stat_list.assert_not_called()
 
-    def test_a_page_that_failed_shows_the_error(self, st, metric_row):
-        view._render_card(PageSummary(PAGE, error=PAGE_ERROR), None)
+    def test_a_page_that_failed_shows_the_error(self, st, stat_list):
+        view._render_card(PageSummary(PAGE, error=PAGE_ERROR), None, TODAY)
 
         assert st.error.call_args[0][0] == PAGE_ERROR
-        metric_row.assert_not_called()
+        stat_list.assert_not_called()
 
-    def test_the_figures_and_their_changes(self, st, metric_row):
+    def test_the_figures_as_short_lines_with_their_changes(self, st, stat_list):
         summary = PageSummary(
             PAGE,
             has_data=True,
             progress=Progress(30, 100, "completed interviews", change=4),
             latest_submission=date(2026, 11, 29),
-            issues=Issues(open=3, resolved=7, open_change=1, resolved_change=2),
-            backcheck=Backcheck(configured=True, error_rate=4.256),
+            issues=Issues(open=3, resolved=7, open_change=1, resolved_change=0),
+            backcheck=Backcheck(configured=True, error_rate=68.826),
             has_dates=True,
         )
 
-        view._render_card(summary, "yesterday")
+        view._render_card(summary, "yesterday", TODAY)
 
         assert st.progress.call_args[0][0] == pytest.approx(0.3)
         assert "30 of 100" in st.progress.call_args.kwargs["text"]
         assert "completed interviews" in st.progress.call_args.kwargs["text"]
-        assert _values(metric_row) == {
-            "Latest submission": "29 Nov 2026",
+        assert _values(stat_list) == {
+            "Latest submission": "29 Nov",
             "Issues still open": "3",
             "Issues resolved": "7",
-            "Backcheck error rate": "4.26%",
+            "Backcheck error rate": "68.8%",
         }
-        notes = {m[0]: m[3] for m in metric_row.call_args[0][0] if len(m) > 3}
-        assert notes == {
-            "Issues still open": "+1 since yesterday",
-            "Issues resolved": "+2 since yesterday",
-        }
+        notes = {m[0]: m[3] for m in stat_list.call_args[0][0] if len(m) > 3}
+        # No change shows no note; the period is in the caption above.
+        assert notes == {"Issues still open": "+1", "Issues resolved": ""}
 
-    def test_backchecks_not_configured(self, st, metric_row):
+    def test_a_date_from_another_year_keeps_its_year(self, st, stat_list):
+        summary = PageSummary(PAGE, has_data=True, latest_submission=date(2025, 12, 30))
+
+        view._render_card(summary, None, TODAY)
+
+        assert _values(stat_list)["Latest submission"] == "30 Dec 2025"
+
+    def test_backchecks_not_set_up(self, st, stat_list):
         summary = PageSummary(PAGE, has_data=True, progress=Progress(3, None, "x"))
 
-        view._render_card(summary, None)
+        view._render_card(summary, None, TODAY)
 
-        assert _values(metric_row)["Backcheck error rate"] == "Not configured"
-        assert _values(metric_row)["Issues still open"] == "—"
+        assert _values(stat_list)["Backcheck error rate"] == "Not set up"
+        assert _values(stat_list)["Issues still open"] == "—"
+        notes = {m[0]: m[3] for m in stat_list.call_args[0][0] if len(m) > 3}
+        assert set(notes.values()) == {""}
 
-    def test_checks_left_out_are_named_without_their_reason(self, st, metric_row):
+    def test_checks_left_out_are_named_without_their_reason(self, st, stat_list):
         summary = PageSummary(
             PAGE,
             has_data=True,
@@ -104,7 +120,7 @@ class TestCard:
             unavailable=("GPS Checks",),
         )
 
-        view._render_card(summary, None)
+        view._render_card(summary, None, TODAY)
 
         captions = " ".join(c[0][0] for c in st.caption.call_args_list)
         assert "GPS Checks" in captions
@@ -206,7 +222,7 @@ class TestFieldworkHeatmap:
     def test_the_side_figures(self):
         figures = {
             label: (value, note)
-            for label, value, note in view._fieldwork_figures(_grid())
+            for label, value, _, note in view._fieldwork_figures(_grid())
         }
 
         assert figures["Fieldwork days"] == ("2", "of 14 days in range")
