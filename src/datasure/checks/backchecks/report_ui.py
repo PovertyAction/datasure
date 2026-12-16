@@ -1072,6 +1072,75 @@ def backchecks_delta(
     )
 
 
+def backchecks_rate_change(
+    project_id: str,
+    page_name_id: str,
+    survey_data: pl.DataFrame,
+    backcheck_data: pl.DataFrame,
+    setting_file: str,
+    config: dict,
+    window: DeltaWindow,
+) -> float | None:
+    """Return the change in the total error rate over the comparison period.
+
+    The rate now less the rate on the backchecks dated on or before the
+    period start, in percentage points. Takes the parameters of
+    `backchecks_delta`.
+
+    Returns
+    -------
+    float | None
+        None when the backcheck date column is not set or not in the
+        backcheck data, or no values were compared then or now.
+
+    Raises
+    ------
+    ValueError
+        If the saved settings no longer fit the data.
+    """
+    date_col = window.backcheck_date
+    if not date_col or date_col not in backcheck_data.columns:
+        return None
+    now = _total_errors(
+        project_id, page_name_id, survey_data, backcheck_data, setting_file, config
+    )
+    earlier = on_or_before(backcheck_data, date_col, window.as_of)
+    if now is None or earlier.is_empty():
+        return None
+    then = _total_errors(
+        project_id, page_name_id, survey_data, earlier, setting_file, config
+    )
+    return None if then is None else now.error_rate - then.error_rate
+
+
+def backchecks_coverage(
+    survey_data: pl.DataFrame,
+    backcheck_data: pl.DataFrame,
+    setting_file: str,
+    config: dict,
+) -> BackcheckCoverage | None:
+    """Return the backcheck coverage the Backchecks Summary shows, without its UI.
+
+    On the records the saved Records to Include filters keep, with the saved
+    settings. None if either dataset lacks the survey ID column.
+
+    Raises
+    ------
+    ValueError
+        If the saved settings no longer fit the data.
+    """
+    try:
+        settings = load_saved_backchecks_settings(
+            setting_file, settings_from_page_config(config)
+        )
+        scope = comparison_scope(survey_data, backcheck_data, setting_file)
+        return compute_backcheck_coverage(
+            scope.survey.data, scope.backcheck.data, settings
+        )
+    except (pl.exceptions.PolarsError, ValidationError, ValueError) as exc:
+        raise settings_no_longer_fit("Backchecks", exc) from exc
+
+
 def _attributed_since(
     comparisons: pl.DataFrame, log: pl.DataFrame, survey_key: str, as_of: date
 ) -> int:

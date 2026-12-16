@@ -6,20 +6,33 @@ The figures come from `overview.builder`; this page only draws them.
 """
 
 import sys
+from collections.abc import Sequence
 from datetime import date
 
+import plotly.graph_objects as go
+import polars as pl
 import streamlit as st
 
 from datasure.checks.health import saved_comparison_period
+from datasure.checks.progress import LINE_COLOR, TARGET_COLOR
+from datasure.overview.activity import ActionCounts, Effort, WeeklyCount
 from datasure.overview.builder import (
+    Activity,
     Comparison,
     Issues,
     PageRef,
     PageSummary,
     Totals,
     overview_pages,
+    project_activity,
     project_totals,
     safe_page_summary,
+)
+from datasure.overview.details import (
+    BackcheckDetails,
+    CheckRow,
+    PageDetails,
+    safe_page_details,
 )
 from datasure.overview.settings import load_summary_report, summary_report_path
 from datasure.utils.cache_utils import get_cache_path
@@ -29,6 +42,7 @@ from datasure.utils.nav_ui import PROJECT_VIEW_FILE
 from datasure.utils.ui_utils import metric_row, page_header, section_header
 
 TITLE = "Project Overview"
+DETAILS_KEY = "project_overview_details_page"
 NO_DATA = "No data loaded yet"
 NO_NUMBER = "—"
 
@@ -209,6 +223,304 @@ def main() -> None:
     with totals_slot:
         _render_totals(project_totals(summaries), len(summaries), since)
     caption_slot.caption(_period_caption(since, summaries))
+
+    activity = project_activity(project_id, pages, comparison, summaries)
+    section_header("Review effort", icon=":material/fact_check:")
+    _render_effort(activity.effort, comparison.since)
+    if activity.unavailable:
+        st.caption(
+            f":material/error: Left out: {', '.join(activity.unavailable)} "
+            "(their logs could not be read)."
+        )
+
+    section_header("Weekly activity", icon=":material/bar_chart:")
+    _render_weekly(activity)
+
+    section_header("Survey details", icon=":material/insights:")
+    _survey_details(project_id, pages, comparison)
+
+
+def _render_effort(effort: Effort, since: str) -> None:
+    """Draw the review effort row, each figure with its change."""
+    metric_row(
+        [
+            (
+                "Corrections logged",
+                f"{effort.corrections:,}",
+                "Entries in the correction logs: values corrected or removed, "
+                "rows removed and flags accepted.",
+                _change(effort.corrections_change, since),
+            ),
+            (
+                "Backcheck attributions",
+                f"{effort.attributions:,}",
+                "Backcheck mismatches attributed to an error source.",
+                _change(effort.attributions_change, since),
+            ),
+            (
+                "Reviewers",
+                f"{effort.reviewers:,}",
+                "People who logged a correction or an attribution.",
+                _change(effort.reviewers_change, since),
+            ),
+            (
+                "Days with review activity",
+                f"{effort.review_days:,}",
+                "Days with at least one correction logged.",
+                _change(effort.review_days_change, since),
+            ),
+        ]
+    )
+
+
+def _weekly_frame(counts: Sequence[WeeklyCount]) -> pl.DataFrame:
+    """The counts as a frame for a bar chart stacked by page."""
+    return pl.DataFrame(
+        {
+            "Week": [c.week for c in counts],
+            "Page": [c.page for c in counts],
+            "Count": [c.count for c in counts],
+        },
+        schema={"Week": pl.Date, "Page": pl.String, "Count": pl.Int64},
+    )
+
+
+def _render_weekly_chart(title: str, counts: Sequence[WeeklyCount], empty: str) -> None:
+    st.markdown(f"**{title}**")
+    if not counts:
+        st.caption(empty)
+        return
+    st.bar_chart(
+        _weekly_frame(counts),
+        x="Week",
+        y="Count",
+        color="Page",
+        stack=True,
+        x_label="Week starting",
+        y_label="",
+    )
+
+
+def _render_weekly(activity: Activity) -> None:
+    """Draw the weekly interviews and corrections, stacked by page."""
+    left, right = st.columns(2)
+    with left:
+        _render_weekly_chart(
+            "Interviews per week",
+            activity.weekly_interviews,
+            "Set a survey date on the Progress check to see interviews per week.",
+        )
+    with right:
+        _render_weekly_chart(
+            "Corrections per week",
+            activity.weekly_corrections,
+            "No corrections logged yet.",
+        )
+    st.caption(
+        "Interviews by the week of their first completion (survey date); "
+        "corrections by the week they were logged. Weeks start on Monday."
+    )
+
+
+@st.fragment
+def _survey_details(
+    project_id: str, pages: Sequence[PageRef], comparison: Comparison
+) -> None:
+    """Pick one included page and draw its details; only that page is computed."""
+    by_name = {page.page_name: page for page in pages}
+    chosen = st.segmented_control(
+        "Survey",
+        options=list(by_name),
+        default=next(iter(by_name)),
+        key=DETAILS_KEY,
+        label_visibility="collapsed",
+    )
+    if chosen is None:
+        st.caption("Pick a survey to see its details.")
+        return
+    with st.spinner("Computing the survey's details..."):
+        details = safe_page_details(project_id, by_name[chosen], comparison)
+    _render_details(details)
+
+
+def _render_details(details: PageDetails) -> None:
+    """Draw one page's details."""
+    if details.error:
+        st.error(details.error, icon=":material/error:")
+        return
+    if not details.has_data:
+        st.info(NO_DATA, icon=":material/hourglass_empty:")
+        return
+    _render_detail_progress(details)
+    _render_checks_table(details.checks, details.since)
+    if details.backcheck is not None:
+        _render_backcheck(details.backcheck, details.since)
+    if details.logs_unavailable:
+        st.error(
+            "Could not read this page's correction or attribution log, so its "
+            "review effort is not shown.",
+            icon=":material/error:",
+        )
+        return
+    _render_corrections_by_check(details.corrections_by_check)
+    _render_actions(details.actions)
+
+
+def _render_detail_progress(details: PageDetails) -> None:
+    st.markdown("**Progress**")
+    progress = details.progress
+    if progress is None:
+        st.caption("Progress could not be computed.")
+        return
+    metric_row(
+        [
+            (f"Achieved ({progress.basis})", f"{progress.achieved:,}"),
+            ("Target", _count(progress.target)),
+            (
+                "% of target",
+                NO_NUMBER if progress.percent is None else f"{progress.percent:.1f}%",
+            ),
+        ]
+    )
+    if details.counts_submissions:
+        st.info(
+            "Progress counts unique IDs submitted, since no completion "
+            "condition is set. Set one on the Progress check to count "
+            "completed interviews.",
+            icon=":material/info:",
+        )
+    if details.cumulative:
+        st.plotly_chart(_cumulative_figure(details), width="stretch")
+    else:
+        st.caption("Set a survey date on the Progress check to see progress over time.")
+
+
+def _cumulative_figure(details: PageDetails) -> go.Figure:
+    """Cumulative completions against the target line."""
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(
+            x=[day for day, _ in details.cumulative],
+            y=[count for _, count in details.cumulative],
+            mode="lines+markers",
+            name="Completed",
+            line={"color": LINE_COLOR, "width": 2},
+        )
+    )
+    if details.target_path:
+        fig.add_trace(
+            go.Scatter(
+                x=[day for day, _ in details.target_path],
+                y=[value for _, value in details.target_path],
+                mode="lines",
+                name="Target",
+                line={"color": TARGET_COLOR, "dash": "dash"},
+            )
+        )
+    fig.update_layout(
+        height=300,
+        margin={"l": 0, "r": 0, "t": 10, "b": 0},
+        legend={"orientation": "h", "y": -0.2},
+        yaxis_title="Cumulative",
+    )
+    return fig
+
+
+def _checks_frame(checks: Sequence[CheckRow], since: str | None) -> pl.DataFrame:
+    """The checks table: still open, resolved, flagged and the change."""
+    frame = {
+        "Check": [c.label for c in checks],
+        "Still open": [
+            "Could not compute" if c.failed else c.still_open for c in checks
+        ],
+        "Resolved": [c.resolved for c in checks],
+        "Flagged": [c.flagged for c in checks],
+    }
+    if since is not None:
+        frame["Change"] = [
+            "; ".join(part for part in (c.change, c.resolved_change) if part)
+            for c in checks
+        ]
+    return pl.DataFrame(frame)
+
+
+def _render_checks_table(checks: Sequence[CheckRow], since: str | None) -> None:
+    st.markdown("**Checks**")
+    if not checks:
+        st.caption("No checks that count issues are set up on this page.")
+        return
+    st.dataframe(_checks_frame(checks, since), hide_index=True, width="stretch")
+
+
+def _percent(value: float | None, digits: int = 2) -> str:
+    return NO_NUMBER if value is None else f"{value:.{digits}f}%"
+
+
+def _render_backcheck(backcheck: BackcheckDetails, since: str | None) -> None:
+    st.markdown("**Backchecks**")
+    if backcheck.failed:
+        st.caption("The backcheck figures could not be computed.")
+        return
+    target = backcheck.target_percent
+    expected = backcheck.expected
+    metric_row(
+        [
+            (
+                "Error rate",
+                _percent(backcheck.error_rate),
+                "The total error rate, as on the Backchecks check.",
+                _change(backcheck.error_rate_change, since, unit="pp"),
+            ),
+            (
+                "Coverage",
+                _percent(backcheck.coverage_percent, 1),
+                "Eligible surveys backchecked.",
+                None if target is None else f"Target {target:g}%",
+            ),
+            (
+                "Backchecks done",
+                f"{backcheck.backchecked:,}",
+                None,
+                None if expected is None else f"of {expected:,} expected",
+            ),
+            (
+                "Mismatches attributed",
+                f"{backcheck.attributed:,}",
+                None,
+                f"of {backcheck.mismatches:,} mismatches",
+            ),
+        ]
+    )
+
+
+def _render_corrections_by_check(counts: Sequence[tuple[str, int]]) -> None:
+    st.markdown("**Corrections logged by check**")
+    if not counts:
+        st.caption("No corrections logged yet.")
+        return
+    st.bar_chart(
+        pl.DataFrame(
+            {"Check": [c for c, _ in counts], "Corrections": [n for _, n in counts]}
+        ),
+        x="Check",
+        y="Corrections",
+        horizontal=True,
+        x_label="",
+        y_label="",
+    )
+
+
+def _render_actions(actions: ActionCounts) -> None:
+    st.markdown("**Effort by action**")
+    metric_row(
+        [
+            ("Values corrected", f"{actions.values_corrected:,}"),
+            ("Flags accepted", f"{actions.flags_accepted:,}"),
+            ("Values removed", f"{actions.values_removed:,}"),
+            ("Rows removed", f"{actions.rows_removed:,}"),
+            ("Backcheck attributions", f"{actions.backcheck_attributions:,}"),
+        ]
+    )
 
 
 def _period_caption(since: str | None, summaries: list[PageSummary]) -> str:
