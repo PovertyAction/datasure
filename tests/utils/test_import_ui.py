@@ -248,6 +248,23 @@ class TestAddDialog:
         assert _text_input(at, "Alias").value == "backcheck"
         assert _text_input(at, "Also save a copy to (optional)").value == "C:/x.csv"
 
+    def test_surveycto_back_from_review_with_no_save_to_keeps_it_empty(self, connected):
+        # Moving on stores an empty save-to path and private key as None.
+        at = _open(_add_app)
+        at.get("radio")[0].set_value("SurveyCTO").run()
+        _click(at, "Next")
+        _selectbox(at, "Form").set_value("hh_main").run()
+        _click(at, "Next")
+        _click(at, "Next: review")
+
+        _click(at, "Back")
+        _click(at, "Back")
+
+        assert _step(at) == "connection"
+        assert _text_input(at, "Also save a copy to (optional)").value == ""
+        assert _text_input(at, "Private key file").value == ""
+        assert not _button(at, "Next").disabled
+
     def test_surveycto_save_to_in_a_missing_folder_blocks_next(
         self, connected, tmp_path
     ):

@@ -837,7 +837,7 @@ def _render_form_fields(form: tuple, values: dict) -> bool:
     _alias_input(values.get("alias") or suggest_name(title), _scto_alias_name(form_id))
     key_path = st.text_input(
         "Private key file",
-        value=values.get("private_key", ""),
+        value=values.get("private_key") or "",
         disabled=not encrypted,
         placeholder="C:/keys/form_PRIVATEKEY.pem",
         help="Needed to decrypt an encrypted form's fields.",
@@ -853,7 +853,7 @@ def _render_form_fields(form: tuple, values: dict) -> bool:
         st.error(problem)
     save_to = st.text_input(
         "Also save a copy to (optional)",
-        value=values.get("save_to", ""),
+        value=values.get("save_to") or "",
         placeholder="C:/data/survey.csv",
         key=_key("scto_save_to"),
     )
