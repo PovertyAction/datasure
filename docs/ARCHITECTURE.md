@@ -766,6 +766,28 @@ travel.
   uses, because the demo's raw tables carry generated fields the packaged
   CSVs don't. The apply result shows as an error, not a success, when no
   dataset was imported and no page created.
+- **Encrypted forms.** `ImportSourceEntry.encrypted` is set on export when
+  the dataset's import row has a private-key path; the key and the path
+  never travel. Setup (`_render_surveycto_inputs`) shows, for each dataset
+  `datasets_to_add` returns whose server is signed in, a required key input
+  for a flagged form, an optional one with a warning for an unflagged form
+  the server lists as encrypted (`connectors/scto.list_saved_server_forms`,
+  which calls the API client directly and so draws no banners), and an
+  optional save-to path, checked by `import_ui.save_to_problem` as in the
+  Add and Edit dataset dialogs. The sign-in form is
+  drawn per server with `render_login_form(expected_server=...)`, which
+  keys its widgets by server. Apply passes the entries as `DatasetSetup`s
+  and tests every key first with `connectors/scto_key_check.check_private_key`.
+  SurveyCTO answers a wrong key with 200 and no rows, so the check widens a
+  window (7, 30, 90, 365 days, then all from `SurveyCTOConfig.default_date`)
+  until it can decide: keyed rows with a non-publishable value pass, and no
+  keyed rows while the unkeyed download has some fail. Keyed rows with every
+  encrypted field blank prove nothing, so the window widens. A key no window
+  decides is `UNTESTED`, reported in `key_notes`. Setup asks only for the
+  servers of the datasets it adds (`servers_to_sign_in`). Any failure
+  fills `key_failures` and apply returns before writing anything; the dialog
+  shows the reasons above the inputs. Otherwise the key and save-to paths go
+  on the import row and into the `FormConfig` that downloads the form.
 - **Pages.** Apply creates a page only when no page has its name and its
   survey dataset was imported. Only then are its settings file and check
   tables written, so an existing page keeps its own.

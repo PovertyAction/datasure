@@ -98,6 +98,22 @@ class TestBundleRoundTrip:
         assert bundle.pages == []
         assert bundle.corrections == {}
 
+    def test_parse_reads_a_dataset_without_the_encrypted_flag_as_unflagged(self):
+        """Bundles exported before the flag existed still parse."""
+        bundle = parse_project_config(
+            json.dumps(
+                {
+                    "bundle_version": 2,
+                    "exported_from_project": "Older Project",
+                    "exported_at": "2026-08-28T10:15:00",
+                    "datasets": [
+                        {"alias": "household", "source": "SurveyCTO", "server": "acme"}
+                    ],
+                }
+            )
+        )
+        assert bundle.datasets[0].encrypted is False
+
 
 # === EXPORT === #
 
@@ -255,6 +271,46 @@ class TestExportProjectConfig:
         exported = bundle.model_dump_json()
         assert "health_period" not in exported
         assert "Monday" not in exported
+
+    @patch("datasure.utils.project_config.get_cache_path")
+    @patch("datasure.utils.project_config.ConfigurationService")
+    @patch("datasure.utils.project_config.duckdb_get_table")
+    def test_export_flags_datasets_imported_with_a_key_and_drops_the_paths(
+        self, mock_get_table, mock_config_service_cls, mock_get_cache_path, tmp_path
+    ):
+        """A key path marks the dataset encrypted; no key or path travels."""
+
+        def fake_get_table(project_id, alias, db_name):
+            if alias == "import_log":
+                return pl.DataFrame(
+                    {
+                        "alias": ["household", "roster"],
+                        "source": ["SurveyCTO", "SurveyCTO"],
+                        "server": ["acme", "acme"],
+                        "form_id": ["hh_v3", "roster_v1"],
+                        "username": ["k@example.com", "k@example.com"],
+                        "private_key": ["C:/keys/hh_PRIVATEKEY.pem", ""],
+                        "save_to": ["C:/data/hh.csv", ""],
+                        "attachments": [False, False],
+                    }
+                )
+            return pl.DataFrame()
+
+        mock_get_table.side_effect = fake_get_table
+        mock_config_service_cls.return_value.get_all_configurations.return_value = (
+            pl.DataFrame()
+        )
+        mock_get_cache_path.return_value = tmp_path
+
+        bundle = export_project_config(PROJECT_ID, "ACME Endline 2026")
+
+        assert {d.alias: d.encrypted for d in bundle.datasets} == {
+            "household": True,
+            "roster": False,
+        }
+        exported = bundle.model_dump_json()
+        assert "PRIVATEKEY" not in exported
+        assert "hh.csv" not in exported
 
 
 # === RESOLUTION HELPERS === #
