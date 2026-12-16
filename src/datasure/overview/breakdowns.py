@@ -177,7 +177,15 @@ def _rows(
             rows[label] = [label]
         else:
             by_name.setdefault(name, []).append(label)
+    # Every value alone in its row keeps its own label, so the shared rows,
+    # named next, never take one.
+    shared_rows = []
     for labels in by_name.values():
+        if len(labels) == 1:
+            rows[labels[0]] = labels
+        else:
+            shared_rows.append(labels)
+    for labels in shared_rows:
         shared = " / ".join(labels)
         while shared in rows:
             shared += SAME_UNIT
