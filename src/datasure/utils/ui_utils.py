@@ -115,6 +115,39 @@ def metric_row(metrics: Sequence[tuple]):
             )
 
 
+def stat_list(stats: Sequence[tuple]):
+    """Render figures as label-value lines, for cards and narrow columns.
+
+    Each line has the label on the left, in grey, and the value on the
+    right. A line wraps rather than cutting a long value off, so use it
+    where a `metric_row` tile would be too narrow, such as a card at three
+    to a row or a side column.
+
+    Parameters
+    ----------
+    stats : sequence of tuple
+        The same tuples as `metric_row`: ``(label, value)``,
+        ``(label, value, help_text)`` or ``(label, value, help_text, note)``.
+        Help shows on the label; a note, such as a change, shows in grey
+        after the value. Keep the value short: one number or date.
+    """
+    import streamlit as st
+
+    for stat in stats:
+        label, value = stat[0], stat[1]
+        help_text = stat[2] if len(stat) > 2 else None
+        note = stat[3] if len(stat) > 3 else None
+        with st.container(
+            horizontal=True,
+            horizontal_alignment="distribute",
+            vertical_alignment="center",
+            gap="small",
+        ):
+            st.markdown(f":gray[{label}]", help=help_text, width="content")
+            shown = f"**{value}**" + (f" :gray[{note}]" if note else "")
+            st.markdown(shown, width="content")
+
+
 def confirm_dialog(
     title: str,
     body: str,

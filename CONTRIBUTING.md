@@ -159,6 +159,11 @@ Every Streamlit view must render its chrome through the shared helpers in
   align across pages; do not hand-build `st.columns` + `st.metric`. Keep each
   value to one number; put a comparison value in `note`, which shows under it
   as grey text.
+- `stat_list([(label, value[, help[, note]]), ...])`, with the same tuples,
+  where a tile would be too narrow: a card several to a row or a side
+  column. Each figure is a label–value line that wraps instead of cutting a
+  long value off; the note shows in grey after the value. Use `metric_row`
+  for full-width rows.
 - `confirm_dialog(title, body, on_confirm=...)` for every destructive action
   (delete/remove/restart) — do not invent per-view confirm flows with
   session-state flags, expanders, or inline warnings.

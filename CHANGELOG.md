@@ -700,8 +700,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   row would count as its own ID — #409
 - **Project Overview fieldwork heatmap, projection and resolution charts**
   (#520, `overview/fieldwork.py`, `overview/projection.py`,
-  `overview/layout.py`): page cards wrap into balanced rows of at most three
-  (`card_rows`), all the same width. "Weekly activity" becomes "Fieldwork
+  `overview/layout.py`, `utils/ui_utils.py`): page cards wrap into balanced
+  rows of at most three (`card_rows`), all the same width, and show their
+  figures with the new `ui_utils.stat_list` (label–value lines that wrap)
+  instead of `metric_row` tiles, which cut off long values in a narrow card;
+  the date drops the year when it is this year, changes are grey notes such
+  as "+2", the error rate has one decimal and a page without backchecks
+  says "Not set up". "Weekly activity" becomes "Fieldwork
   activity", one Plotly figure of daily counts, weeks across and weekdays
   down, following Summary's saved week start (`Comparison.week_start`): an
   Interviews band (first completions, orange) and a Corrections band (log

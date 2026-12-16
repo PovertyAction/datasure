@@ -845,15 +845,16 @@ points, free text, column names or reviewer names.
 At the top, **Across all surveys** shows the project totals: interviews, the
 percentage of the combined target, and the issues found, resolved and still
 open. Below the totals, each included page has a card, at most three to a
-row. Each card has:
+row. Each card has a progress bar against the page's target, saying what it
+counts: completed interviews, or unique IDs when no completion condition is
+set on the Progress check. Below it, one line each shows:
 
-- A progress bar against the page's target, saying what it counts:
-  completed interviews, or unique IDs when no completion condition is set on
-  the Progress check
-- The latest submission date
-- Issues still open and issues resolved
-- The backcheck error rate, or "Not configured" when the page has no
-  backchecks
+- The latest submission date, without the year when it is this year
+- Issues still open and issues resolved, each with its change over the
+  comparison period in grey, such as "+2"
+- The backcheck error rate, or "Not set up" when the page has no backchecks
+
+The lines wrap on narrow screens rather than cutting values off.
 
 The figures are the ones each page's Summary shows. Issues are the
 duplicates, outliers and constraint violations, GPS outliers and backcheck

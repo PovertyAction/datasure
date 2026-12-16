@@ -364,7 +364,8 @@ and its values as group labels, with small groups suppressed.
   week of the last or of a later field end date, a `CellState` per cell,
   one `EndLine` per distinct end date, and the side figures. A page whose
   logs can't be read is named in `Activity.unavailable`. The view draws
-  the cards in rows from `layout.card_rows`.
+  the cards in rows from `layout.card_rows`, their figures with
+  `ui_utils.stat_list`.
 - **Survey details.** `overview/details.py`: `page_details(project_id, page,
   comparison)` computes one page, the one picked on the view. It reuses
   `builder.load_page` (the page's context, window and Summary rows) and
