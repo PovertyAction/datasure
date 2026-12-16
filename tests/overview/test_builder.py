@@ -701,6 +701,28 @@ class TestPageDetails:
         assert details.projection.target == 10
         assert details.projection.end == end
 
+    def test_progress_starts_at_the_first_submission(self, two_pages, tmp_path):
+        _save_pages(
+            _page("Household", "household", survey_target=10, survey_date="when")
+        )
+        survey = _survey(["h1", "h2", "h3"], [LAST_WEEK, YESTERDAY, TODAY])
+        survey = survey.with_columns(
+            outcome=pl.Series(["refused", "complete", "complete"])
+        )
+        duckdb_save_table(PROJECT_ID, survey, "household", "raw")
+        _save_page_settings(
+            tmp_path,
+            "household",
+            {"progress": {"outcome": "outcome", "outcome_vals": ["complete"]}},
+        )
+
+        details = page_details(PROJECT_ID, HOUSEHOLD_REF, COMPARISON)
+
+        # h1, last week's submission, did not complete.
+        assert details.cumulative[0] == (LAST_WEEK, 0)
+        assert details.cumulative[-1] == (TODAY, 2)
+        assert details.projection.first == LAST_WEEK
+
     def test_no_cumulative_chart_without_a_survey_date(self, two_pages):
         details = page_details(PROJECT_ID, HOUSEHOLD_REF, COMPARISON)
 

@@ -750,12 +750,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its week's right edge naming its pages, with its cell outlined. A side
   column shows fieldwork days, interviews per fieldwork day and the busiest
   day. No small-cell suppression: daily counts carry no IDs. Survey
-  details' cumulative chart becomes a projection (`projection`): Completed,
-  a dotted Target line, and with a field end date a dashed Schedule from 0
-  to the target, the gap shaded orange behind and green ahead, and an "at
+  details' cumulative chart becomes a projection (`projection`): Completed
+  from the first submission, a dotted Target line, and with a field end
+  date a dashed Schedule from 0 to the target, the gap shaded orange behind and green ahead, and an "at
   current pace" line to the end date; without one, the pace line runs to
   the estimated finish. The pace is completions per calendar day over the
-  14 days up to the last submission. An "Issues resolved by check" 100% bar
+  14 days up to the last submission (fewer when fieldwork is younger), and
+  the caption names the window. `health_period.week_began` is now public, so
+  the heatmap's weeks use the same maths as the comparison period. An "Issues resolved by check" 100% bar
   chart (`details.resolution_by_check`, from `CheckRow.open_count` and
   `resolved_count`) sits above the checks table, the most still open first.
   `ProgressSeries` gains `first_submission`, `last_submission` and

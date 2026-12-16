@@ -821,34 +821,32 @@ def _progress_figure(
 
 def _projection_caption(projected: Projection) -> str:
     """Say how far behind or ahead, the pace and where it leads."""
-    pace = f"{projected.pace:,.1f} a day over the last two weeks"
+    days = projected.pace_days
+    pace = f"{projected.pace:,.1f} a day over the last {days} day{'s' * (days != 1)}"
     if projected.reached:
         return f"The target of {projected.target:,} is reached. Pace: {pace}."
-    if projected.has_schedule:
+    if not projected.target:
+        return f"Pace: {pace}. Set a target on the Progress check to see a projection."
+    if projected.end is not None:
+        caption = (
+            f"At {pace}, about {projected.projected:,.0f} "
+            f"({projected.projected_percent:.0f}% of the target) by "
+            f"{projected.end:%d %b %Y}."
+        )
+        if not projected.has_schedule:
+            return caption
         ahead = projected.ahead
         position = (
             "On schedule"
             if round(ahead) == 0
             else f"{abs(ahead):,.0f} {'ahead of' if ahead > 0 else 'behind'} schedule"
         )
-        return (
-            f"{position}. At {pace}, about {projected.projected:,.0f} "
-            f"({projected.projected_percent:.0f}% of the target) by "
-            f"{projected.end:%d %b %Y}."
-        )
-    if projected.end is not None and projected.target:
-        return (
-            f"At {pace}, about {projected.projected:,.0f} "
-            f"({projected.projected_percent:.0f}% of the target) by "
-            f"{projected.end:%d %b %Y}."
-        )
-    if not projected.target:
-        return f"Pace: {pace}. Set a target on the Progress check to see a projection."
+        return f"{position}. {caption}"
     if projected.finish is None:
         return (
-            "No completions in the last two weeks, so there is no finish date "
-            "to project. Set a field end date on the Progress check to see a "
-            "schedule."
+            f"No completions over the last {days} days, so there is no finish "
+            "date to project. Set a field end date on the Progress check to "
+            "see a schedule."
         )
     return (
         f"No field end date is set. At {pace}, the target is reached around "

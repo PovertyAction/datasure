@@ -33,8 +33,10 @@ class Projection:
     end : date | None
         The field end date; None without one.
     pace : float
-        Completions per calendar day over the `PACE_DAYS` days up to `last`,
-        or over the days since `first` when fewer.
+        Completions per calendar day over the `pace_days` days up to `last`.
+    pace_days : int
+        The days the pace is measured over: `PACE_DAYS`, or the days since
+        `first` when fewer.
     """
 
     first: date
@@ -43,6 +45,7 @@ class Projection:
     target: int | None
     end: date | None
     pace: float
+    pace_days: int = PACE_DAYS
 
     @property
     def has_schedule(self) -> bool:
@@ -156,4 +159,5 @@ def projection(
         target=target or None,
         end=end,
         pace=(completed - before) / window,
+        pace_days=window,
     )

@@ -268,6 +268,14 @@ class TestProgressChart:
 
         assert caption.startswith("12 behind schedule")
         assert "60% of the target" in caption
+        assert "over the last 11 days" in caption
+
+    def test_the_caption_names_the_pace_window(self):
+        cumulative = _daily([1] * 30)
+
+        caption = view._projection_caption(projection(cumulative, 100))
+
+        assert "1.0 a day over the last 14 days" in caption
 
     def test_zero_pace_says_there_is_no_finish(self):
         cumulative = _daily([5] + [0] * 14)
