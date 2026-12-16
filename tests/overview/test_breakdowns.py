@@ -266,6 +266,17 @@ class TestTargets:
         ]
         assert sum(g.count for g in groups) == sum(counts.values())
 
+    def test_a_value_with_its_own_target_keeps_its_label_too(self):
+        # The literal value "01 / 1" names a unit of its own, with a target.
+        targets = _targets(**{"1": (40, 20), "01 / 1": (10, 5)})
+        targets.keys["01"] = "1"
+
+        groups = _by_label(group_table({"01": 2, "1": 30, "01 / 1": 7}, {}, 5, targets))
+
+        assert (groups["01 / 1"].count, groups["01 / 1"].target) == (7, 10)
+        shared = groups["01 / 1 (same unit)"]
+        assert (shared.count, shared.target) == (32, 40)
+
     def test_without_targets_values_keep_their_own_rows(self):
         groups = group_table({"01": 6, "1": 30}, {}, 5)
 
