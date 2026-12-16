@@ -413,7 +413,8 @@ and its values as group labels, with small groups suppressed.
   or `tracking_unit`, a master list's unit column) or a parent column, and
   otherwise a `NoGroupTargets` reason, kept on `Breakdown.no_targets`.
   `group_table` first merges values naming one unit or parent into one row
-  ("01 / 1"), folds targets into "Other" counting each unit once, and
+  ("01 / 1", or "01 / 1 (same unit)" when a value already has that label,
+  so no value's row is replaced), folds targets into "Other" counting each unit once, and
   drops them with the rest of a hidden row. When the one primary group has
   a target, the secondary is the smallest shown group with a target (any
   shown group if none has one), since the page's achieved count is shown on
