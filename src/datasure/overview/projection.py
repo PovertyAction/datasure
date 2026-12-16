@@ -23,7 +23,7 @@ class Projection:
     Attributes
     ----------
     first : date
-        The first day of the series: the first completion.
+        The first day of the series: the first submission.
     last : date
         The last day of the series: the last submission.
     completed : int
@@ -134,8 +134,8 @@ def projection(
     Parameters
     ----------
     cumulative : Sequence[tuple[date, int]]
-        Completions to date by day, in date order, from the first completion
-        to the last submission.
+        Completions to date by day, in date order, from the first submission
+        to the last.
     target : int | None
         The page's target.
     end : date | None

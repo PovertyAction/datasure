@@ -720,8 +720,29 @@ class TestPageDetails:
 
         # h1, last week's submission, did not complete.
         assert details.cumulative[0] == (LAST_WEEK, 0)
+        # The line stays at 0 until the day before the first completion.
+        assert details.cumulative[1] == (YESTERDAY - timedelta(days=1), 0)
+        assert details.cumulative[2] == (YESTERDAY, 1)
         assert details.cumulative[-1] == (TODAY, 2)
         assert details.projection.first == LAST_WEEK
+
+    def test_progress_runs_flat_before_any_completion(self, two_pages, tmp_path):
+        _save_pages(
+            _page("Household", "household", survey_target=10, survey_date="when")
+        )
+        survey = _survey(["h1", "h2"], [LAST_WEEK, TODAY])
+        survey = survey.with_columns(outcome=pl.Series(["refused", "refused"]))
+        duckdb_save_table(PROJECT_ID, survey, "household", "raw")
+        _save_page_settings(
+            tmp_path,
+            "household",
+            {"progress": {"outcome": "outcome", "outcome_vals": ["complete"]}},
+        )
+
+        details = page_details(PROJECT_ID, HOUSEHOLD_REF, COMPARISON)
+
+        assert details.cumulative == ((LAST_WEEK, 0), (TODAY, 0))
+        assert details.projection.completed == 0
 
     def test_no_cumulative_chart_without_a_survey_date(self, two_pages):
         details = page_details(PROJECT_ID, HOUSEHOLD_REF, COMPARISON)

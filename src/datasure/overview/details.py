@@ -16,7 +16,7 @@ columns. No Streamlit.
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 
 from datasure.checks.backchecks.report_ui import (
     backchecks_coverage,
@@ -273,10 +273,30 @@ def _cumulative(
     """
     progress = safe_progress_series(loaded.ctx, today)
     points = [(point.start, point.cumulative) for point in progress.series]
-    first = progress.first_submission
-    if points and first is not None and first < points[0][0]:
-        points.insert(0, (first, 0))
-    return tuple(points), progress.field_end_date
+    lead = _lead_in(points, progress.first_submission, progress.last_submission)
+    return (*lead, *points), progress.field_end_date
+
+
+def _lead_in(
+    points: Sequence[tuple[date, int]], first: date | None, last: date | None
+) -> tuple[tuple[date, int], ...]:
+    """The zero points before the first completion, from the first submission.
+
+    The line stays at 0 until the day before the first completion, so it
+    does not climb across days nothing completed. Without any completion it
+    runs flat at 0 from the first submission to the last.
+    """
+    if first is None:
+        return ()
+    if not points:
+        if last is not None and last > first:
+            return ((first, 0), (last, 0))
+        return ((first, 0),)
+    start = points[0][0]
+    if first >= start:
+        return ()
+    eve = start - timedelta(days=1)
+    return ((first, 0), (eve, 0)) if eve > first else ((first, 0),)
 
 
 def _backcheck(loaded: LoadedPage) -> BackcheckDetails | None:

@@ -55,6 +55,15 @@ class TestWeeks:
 
         assert grid.month_labels == ((0, "Nov"), (4, "Dec"))
 
+    def test_a_month_starting_in_the_first_week_shares_its_label(self):
+        # Monday 30 November; 1 December is the Tuesday of the same week.
+        start = date(2026, 11, 30)
+        page = _page(interviews={start: 1}, first=start, last=date(2026, 12, 9))
+
+        grid = fieldwork_grid([page], {}, Weekday.MONDAY)
+
+        assert grid.month_labels == ((0, "Nov/Dec"),)
+
     def test_nothing_to_draw_without_dates(self):
         undated = _page(interviews={}, first=None, last=None)
 
