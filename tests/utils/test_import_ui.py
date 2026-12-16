@@ -248,6 +248,22 @@ class TestAddDialog:
         assert _text_input(at, "Alias").value == "backcheck"
         assert _text_input(at, "Also save a copy to (optional)").value == "C:/x.csv"
 
+    def test_surveycto_save_to_in_a_missing_folder_blocks_next(
+        self, connected, tmp_path
+    ):
+        at = _open(_add_app)
+        at.get("radio")[0].set_value("SurveyCTO").run()
+        _click(at, "Next")
+        _selectbox(at, "Form").set_value("hh_main").run()
+        save_to = _text_input(at, "Also save a copy to (optional)")
+
+        save_to.input(str(tmp_path / "missing" / "hh.csv")).run()
+        assert any("folder" in e.value for e in at.get("error"))
+        assert _button(at, "Next").disabled
+
+        save_to.input(str(tmp_path / "hh.csv")).run()
+        assert not _button(at, "Next").disabled
+
     def test_clashing_alias_is_refused_at_connection(self, csv_file):
         save_local_dataset(PROJECT, FileConfig(alias="survey", filename=csv_file))
         at = _open(_add_app)
@@ -344,6 +360,60 @@ class TestEditDialog:
         assert _step(at) == "source"
         assert at.get("radio")[0].disabled
         assert at.get("radio")[0].value == "local storage"
+
+
+class TestEditAfterConfigSetup:
+    """The Edit dialog saves changes on a project set up from a configuration file.
+
+    Setup adds several datasets at once, the case that broke editing on the
+    old Import page (#514). This guards the redesigned page's Edit flow for
+    such projects; it opens the dialog by alias, so it doesn't depend on the
+    order of duckdb_get_aliases, which TestAliasOrder in test_duckdb_utils.py
+    covers.
+    """
+
+    ALIASES = ("monitoring", "household", "backcheck")
+
+    @pytest.fixture
+    def config_dataset_paths(self, tmp_path):
+        from datasure.models.schemas import ImportSourceEntry, ProjectConfigBundle
+        from datasure.utils.project_config import apply_project_config
+
+        paths = {}
+        for alias in self.ALIASES:
+            path = tmp_path / f"{alias}.csv"
+            path.write_text("id,age\n1,30\n")
+            paths[alias] = str(path)
+        bundle = ProjectConfigBundle(
+            exported_from_project="src",
+            exported_at="t",
+            datasets=[
+                ImportSourceEntry(alias=alias, source="local storage")
+                for alias in self.ALIASES
+            ],
+        )
+        result = apply_project_config(PROJECT, bundle, local_file_paths=paths)
+        assert sorted(result.datasets_imported) == sorted(self.ALIASES)
+        return paths
+
+    def test_edit_saves_a_change_and_keeps_the_other_datasets(
+        self, config_dataset_paths, tmp_path
+    ):
+        at = _open(_edit_app, "household")
+        assert _text_input(at, "Alias").value == "household"
+
+        other = tmp_path / "household_v2.csv"
+        other.write_text("id,age\n2,40\n")
+        _text_input(at, "File path").input(str(other)).run()
+        _click(at, "Next: review")
+        _click(at, "Save changes")
+
+        filenames = {r["alias"]: r["filename"] for r in _log().to_dicts()}
+        assert filenames == {
+            "backcheck": config_dataset_paths["backcheck"],
+            "household": str(other),
+            "monitoring": config_dataset_paths["monitoring"],
+        }
 
 
 class TestRemoveDialog:

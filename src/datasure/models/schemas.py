@@ -371,6 +371,10 @@ class ImportSourceEntry(BaseModel):
 
     The source is validated, so a bundle naming a source DataSure can't
     import is rejected when it is read, not skipped when it is applied.
+
+    ``encrypted`` says the exporting project downloaded this SurveyCTO form
+    with a private key, so setting the project up again asks for one. The key
+    itself never travels. Bundles from before the flag read it as False.
     """
 
     alias: str = Field(..., min_length=1)
@@ -381,6 +385,7 @@ class ImportSourceEntry(BaseModel):
     filename: str | None = None
     sheet_name: str | None = None
     attachments: bool = False
+    encrypted: bool = False
 
 
 class ProjectPageBundle(BaseModel):

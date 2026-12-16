@@ -121,8 +121,10 @@ so it needs no file or sign-in.
 
 The configuration file includes:
 
-- Your import sources, without passwords or file paths. You sign in to
-  SurveyCTO again and pick the local files on the computer doing the import.
+- Your import sources, without passwords, private keys or file paths. You
+  sign in to SurveyCTO again and pick the local files on the computer doing
+  the import. A SurveyCTO form that was downloaded with a private key is
+  marked as encrypted, so the import asks for its key.
 - Prep steps.
 - Check pages, with their settings and check tables: duplicate, outlier, GPS
   and back check columns, Descriptive Stats column selections, and back check
@@ -142,6 +144,23 @@ has no corrections or attributions, and it imports the same way.
 
 When you import a configuration file:
 
+- Each SurveyCTO server has its own sign-in form. Once you sign in to a
+  server, each of its forms shows:
+  - **Private key file**, for a form marked as encrypted. **Import** stays
+    off until every one has a `.pem` file that exists, and the forms still
+    missing a key are named next to the button.
+  - **Private key file (optional)**, for a form the file doesn't mark but
+    the server says is encrypted. Without the key, only published fields are
+    downloaded.
+  - **Also save a copy to** (optional). Leave it blank, or enter a file path
+    in a folder that exists.
+- Before anything else is set up, each private key you entered is tested on
+  the form's most recent submissions. If a key doesn't decrypt its form,
+  nothing is imported: the form is named and you can fix the key and try
+  again. If a form has no submissions yet, its key is kept with a note that
+  it couldn't be tested.
+- **Update from configuration** only asks about the datasets it adds. A
+  dataset whose alias the project already uses is skipped.
 - A check page is only created when the project has no page with that name
   and the page's dataset was imported. A skipped page is listed after the
   import, and an existing page keeps its own settings and check tables.
@@ -242,7 +261,8 @@ so you can add several datasets and load them together.
   DataSure suggests one from the form title
 - **Private key file** (encrypted forms only): the path to the form's `.pem`
   key. Without it, only published fields are downloaded
-- **Also save a copy to** (optional): a file path for a copy of the data
+- **Also save a copy to** (optional): a file path for a copy of the data. The
+  folder must already exist
 - **Download media** (optional): download images, audio and other files
 
 If no server is saved yet, the step asks you to add one under
