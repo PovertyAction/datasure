@@ -864,15 +864,17 @@ points, free text, column names or reviewer names.
 
 At the top, **Across all surveys** shows the project totals: interviews, the
 percentage of the combined target, and the issues found, resolved and still
-open. Below the totals, each included page has a card with:
+open. Below the totals, each included page has a card, at most three to a
+row. Each card has a progress bar against the page's target, saying what it
+counts: completed interviews, or unique IDs when no completion condition is
+set on the Progress check. Below it, one line each shows:
 
-- A progress bar against the page's target, saying what it counts:
-  completed interviews, or unique IDs when no completion condition is set on
-  the Progress check
-- The latest submission date
-- Issues still open and issues resolved
-- The backcheck error rate, or "Not configured" when the page has no
-  backchecks
+- The latest submission date, without the year when it is this year
+- Issues still open and issues resolved, each with its change over the
+  comparison period in grey, such as "+2"
+- The backcheck error rate, or "Not set up" when the page has no backchecks
+
+The lines wrap on narrow screens rather than cutting values off.
 
 The figures are the ones each page's Summary shows. Issues are the
 duplicates, outliers and constraint violations, GPS outliers and backcheck
@@ -898,10 +900,24 @@ included pages, each figure with its change over the comparison period:
 - **Days with review activity**: days on which at least one correction was
   logged
 
-**Weekly activity** shows two charts, stacked by page: interviews per week,
-by the week each ID was first completed (it needs a survey date on the
-Progress check), and corrections per week, by the week they were logged.
-Weeks start on Monday.
+**Fieldwork activity** is a calendar of the included pages' fieldwork, one
+square per day, with weeks across and days down. Weeks start on the day
+chosen for the comparison period on Summary. It has two bands:
+
+- **Interviews**: completed interviews by the day each ID was first
+  completed, added up across pages (it needs a survey date on the Progress
+  check). The squares add up to the Interviews total.
+- **Corrections**: correction-log entries by the day they were logged.
+
+Darker squares have more. A grey square had none, a near-white square is
+after the last submission, and squares before the first submission are
+blank. Hover over a square to see its date and count. The calendar runs from
+the week of the first submission to the week of the last, or to a later
+field end date. Each field end date set on the Progress check is a dashed
+line, labelled with the date and the pages that end then, with that day
+outlined. Beside the calendar are the fieldwork days (days with interviews,
+of the days from the first submission to the last), interviews per
+fieldwork day and the busiest day.
 
 **Survey details** shows one page at a time. Pick a page with the buttons at
 the top of the section; only that page's details are computed. It shows:
@@ -909,11 +925,23 @@ the top of the section; only that page's details are computed. It shows:
 - Progress: achieved, target and percentage, saying what progress counts. A
   note explains when it counts unique IDs because no completion condition is
   set.
-- A cumulative progress chart against the target, when the Progress check
-  has a survey date
-- **Checks**: each check set up on the page that counts issues, with issues
-  still open, resolved and flagged (open plus resolved), and the change over
-  the comparison period. The figures are the ones the page's Summary shows.
+- A progress chart, when the Progress check has a survey date: completed
+  interviews to date (orange) against a dotted target line. With a field end
+  date, a dashed green **Schedule** line rises from 0 at the first
+  submission to the target on the end date; the gap is shaded orange when
+  behind and green when ahead, and a dotted **At current pace** line shows
+  where the pace leads by the end date. Without a field end date, the pace
+  line runs on to the day the target would be reached. The pace is the
+  interviews per calendar day over the two weeks up to the last submission,
+  and a caption says how far behind or ahead the page is and where the pace
+  leads.
+- **Issues resolved by check**: one bar per check that counts issues, split
+  into resolved (green) and still open (orange), the check with the most
+  still open at the top. Below it, a table lists each check set up on the
+  page that counts issues, with issues still open, resolved and flagged
+  (open plus resolved), and the change over the comparison period. The
+  figures are the ones the page's Summary shows; a check whose numbers
+  could not be computed is only in the table.
 - **Backchecks**, when backchecks are set up: the error rate and its change,
   coverage against the backcheck target, backchecks done against the number
   expected, and mismatches attributed

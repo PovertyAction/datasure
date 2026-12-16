@@ -2660,6 +2660,15 @@ class ProgressSeries(BaseModel):
         default_factory=list,
         description="The cumulative target line; empty without a target",
     )
+    first_submission: date | None = Field(
+        None, description="The first submission date up to today; None without dates"
+    )
+    last_submission: date | None = Field(
+        None, description="The last submission date up to today; None without dates"
+    )
+    field_end_date: date | None = Field(
+        None, description="The day fieldwork should finish; None without one"
+    )
 
 
 def resolve_progress_series(
@@ -2681,18 +2690,21 @@ def resolve_progress_series(
         The period of the series.
     """
     loaded = _load_progress(ctx)
+    end = loaded.settings.field_end_date
     if not loaded.settings.survey_date:
-        return ProgressSeries()
+        return ProgressSeries(field_end_date=end)
     firsts = _first_completions(
         _counted_rows(loaded.rows, loaded.counts.target, loaded.tagged)
     ).filter(pl.col("date") <= as_of)
     series = _series(loaded.rows, firsts, as_of, period)
+    submitted = loaded.rows["date"].filter(loaded.rows["date"] <= as_of)
     return ProgressSeries(
         completions=firsts["date"].sort().to_list(),
         series=series,
-        target_path=_target_path(
-            series, loaded.counts.target, loaded.settings.field_end_date
-        ),
+        target_path=_target_path(series, loaded.counts.target, end),
+        first_submission=submitted.min(),
+        last_submission=submitted.max(),
+        field_end_date=end,
     )
 
 

@@ -5,7 +5,8 @@ computed. Like the page cards, it reads the page the way its check page
 does and takes its numbers from Summary's check health rows, the Progress
 check (`resolve_progress`, `resolve_progress_series`) and the Backchecks
 check, so they match those pages. Review effort comes from the page's
-correction and attribution logs (`overview.activity`).
+correction and attribution logs (`overview.activity`). The progress chart's
+schedule and projection come from `overview.projection`.
 
 Only aggregates leave this module: no rows, identifiers, free text or
 reviewer names, and no column names but the page's chosen breakdown
@@ -15,7 +16,7 @@ columns. No Streamlit.
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 
 from datasure.checks.backchecks.report_ui import (
     backchecks_coverage,
@@ -41,6 +42,7 @@ from datasure.overview.builder import (
     page_progress,
     safe_progress_series,
 )
+from datasure.overview.projection import Projection, projection
 from datasure.utils.navigation import CheckStatus
 
 logger = logging.getLogger(__name__)
@@ -72,6 +74,9 @@ class CheckRow:
     failed : bool
         Whether the numbers could not be computed. The reason, which can
         name columns, is not kept.
+    open_count, resolved_count : int | None
+        Issues still open and resolved as numbers, for the resolution chart;
+        None when the check does not count both.
     """
 
     label: str
@@ -81,6 +86,40 @@ class CheckRow:
     change: str = ""
     resolved_change: str = ""
     failed: bool = False
+    open_count: int | None = None
+    resolved_count: int | None = None
+
+
+@dataclass(frozen=True)
+class CheckResolution:
+    """One check's issues, resolved and still open, for the resolution chart."""
+
+    label: str
+    resolved: int
+    still_open: int
+
+    @property
+    def resolved_percent(self) -> float:
+        """Resolved as a percentage of every issue flagged."""
+        return self.resolved / (self.resolved + self.still_open) * 100
+
+
+def resolution_by_check(checks: Sequence[CheckRow]) -> tuple[CheckResolution, ...]:
+    """Each check's resolved and still-open issues, the most still open first.
+
+    Checks that failed, that do not count both numbers, or that flagged
+    nothing are left out; the checks table still lists them. Ties keep
+    Summary's order.
+    """
+    counted = [
+        CheckResolution(check.label, check.resolved_count, check.open_count)
+        for check in checks
+        if not check.failed
+        and check.open_count is not None
+        and check.resolved_count is not None
+        and check.open_count + check.resolved_count > 0
+    ]
+    return tuple(sorted(counted, key=lambda row: -row.still_open))
 
 
 @dataclass(frozen=True)
@@ -139,10 +178,10 @@ class PageDetails:
     progress : Progress | None
         Its progress; None without data or when it could not be computed.
     cumulative : tuple[tuple[date, int], ...]
-        Completions to date at the start of each day with data, for the
-        cumulative chart; empty without a Progress date column.
-    target_path : tuple[tuple[date, float], ...]
-        The cumulative target line; empty without a target.
+        Completions to date by day, from the first submission to the last,
+        for the progress chart; empty without a Progress date column.
+    field_end_date : date | None
+        The day fieldwork should finish, from the Progress settings.
     checks : tuple[CheckRow, ...]
         The configured checks that count issues, in Summary's order.
     backcheck : BackcheckDetails | None
@@ -165,7 +204,7 @@ class PageDetails:
     has_data: bool = False
     progress: Progress | None = None
     cumulative: tuple[tuple[date, int], ...] = ()
-    target_path: tuple[tuple[date, float], ...] = ()
+    field_end_date: date | None = None
     checks: tuple[CheckRow, ...] = ()
     backcheck: BackcheckDetails | None = None
     actions: ActionCounts = field(default_factory=ActionCounts)
@@ -179,14 +218,27 @@ class PageDetails:
         """Whether progress counts submitted IDs, having no completion condition."""
         return self.progress is not None and self.progress.basis == UNIQUE_IDS
 
+    @property
+    def projection(self) -> Projection | None:
+        """The schedule, pace and projection; None without a cumulative series."""
+        target = None if self.progress is None else self.progress.target
+        return projection(self.cumulative, target, self.field_end_date)
+
+    @property
+    def resolution(self) -> tuple[CheckResolution, ...]:
+        """The checks' resolved and still-open issues, the most still open first."""
+        return resolution_by_check(self.checks)
+
 
 def _check_row(row: HealthRow, since: str | None) -> CheckRow:
     if row.state is RowState.ERROR:
         return CheckRow(row.item.label, NO_NUMBER, failed=True)
     headline = row.headline
     flagged = NO_NUMBER
+    open_count = resolved_count = None
     if headline.outstanding is not None and headline.resolved is not None:
-        flagged = f"{int(headline.outstanding) + headline.resolved:,}"
+        open_count, resolved_count = int(headline.outstanding), headline.resolved
+        flagged = f"{open_count + resolved_count:,}"
     # A change that failed shows nothing rather than its reason.
     show_change = since is not None and not row.delta_error
     return CheckRow(
@@ -196,6 +248,8 @@ def _check_row(row: HealthRow, since: str | None) -> CheckRow:
         flagged=flagged,
         change=row.change(since) if show_change else "",
         resolved_change=row.resolved_change(since) if show_change else "",
+        open_count=open_count,
+        resolved_count=resolved_count,
     )
 
 
@@ -210,13 +264,39 @@ def _lists(row: HealthRow) -> bool:
 
 def _cumulative(
     loaded: LoadedPage, today: date
-) -> tuple[tuple[tuple[date, int], ...], tuple[tuple[date, float], ...]]:
-    """The cumulative completions by day and the target line."""
+) -> tuple[tuple[tuple[date, int], ...], date | None]:
+    """The cumulative completions by day and the field end date.
+
+    The series starts at the first completion; a submission before it,
+    one that did not complete, starts the line at 0 there, so the schedule
+    runs from the first submission.
+    """
     progress = safe_progress_series(loaded.ctx, today)
-    return (
-        tuple((point.start, point.cumulative) for point in progress.series),
-        tuple(progress.target_path),
-    )
+    points = [(point.start, point.cumulative) for point in progress.series]
+    lead = _lead_in(points, progress.first_submission, progress.last_submission)
+    return (*lead, *points), progress.field_end_date
+
+
+def _lead_in(
+    points: Sequence[tuple[date, int]], first: date | None, last: date | None
+) -> tuple[tuple[date, int], ...]:
+    """The zero points before the first completion, from the first submission.
+
+    The line stays at 0 until the day before the first completion, so it
+    does not climb across days nothing completed. Without any completion it
+    runs flat at 0 from the first submission to the last.
+    """
+    if first is None:
+        return ()
+    if not points:
+        if last is not None and last > first:
+            return ((first, 0), (last, 0))
+        return ((first, 0),)
+    start = points[0][0]
+    if first >= start:
+        return ()
+    eve = start - timedelta(days=1)
+    return ((first, 0), (eve, 0)) if eve > first else ((first, 0),)
 
 
 def _backcheck(loaded: LoadedPage) -> BackcheckDetails | None:
@@ -305,13 +385,13 @@ def page_details(
             logs_unavailable=logs is None,
         )
     since = comparison.since if loaded.window.has_dates else None
-    cumulative, target_path = _cumulative(loaded, comparison.today)
+    cumulative, field_end_date = _cumulative(loaded, comparison.today)
     return PageDetails(
         page,
         has_data=True,
         progress=page_progress(loaded),
         cumulative=cumulative,
-        target_path=target_path,
+        field_end_date=field_end_date,
         checks=tuple(
             _check_row(row, since) for row in loaded.rows.values() if _lists(row)
         ),

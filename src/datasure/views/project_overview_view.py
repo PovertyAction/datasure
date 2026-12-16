@@ -16,9 +16,10 @@ from datetime import date
 import plotly.graph_objects as go
 import polars as pl
 import streamlit as st
+from plotly.subplots import make_subplots
 
 from datasure.checks.health import saved_comparison_period
-from datasure.overview.activity import ActionCounts, Effort, WeeklyCount
+from datasure.overview.activity import ActionCounts, Effort
 from datasure.overview.breakdowns import (
     NO_NUMBER,
     Breakdown,
@@ -26,7 +27,6 @@ from datasure.overview.breakdowns import (
 )
 from datasure.overview.builder import (
     PAGE_ERROR,
-    Activity,
     Comparison,
     Issues,
     PageRef,
@@ -39,10 +39,14 @@ from datasure.overview.builder import (
 )
 from datasure.overview.details import (
     BackcheckDetails,
+    CheckResolution,
     CheckRow,
     PageDetails,
     safe_page_details,
 )
+from datasure.overview.fieldwork import CellState, FieldworkGrid
+from datasure.overview.layout import card_rows
+from datasure.overview.projection import Projection
 from datasure.overview.settings import (
     SummaryReportSettings,
     load_summary_report,
@@ -52,15 +56,28 @@ from datasure.utils.cache_utils import get_cache_path
 from datasure.utils.config_utils import ConfigurationService
 from datasure.utils.names import name_id
 from datasure.utils.nav_ui import PROJECT_VIEW_FILE
-from datasure.utils.ui_utils import metric_row, page_header, section_header
+from datasure.utils.ui_utils import (
+    metric_row,
+    page_header,
+    section_header,
+    stat_list,
+)
 
 logger = logging.getLogger(__name__)
 
-# IPA orange leads every chart; the rest tell stacked pages apart.
+# IPA orange for interviews and what is still open; IPA green for
+# corrections, the schedule and what is resolved.
 ORANGE = "#f26529"
-SERIES_COLORS = (ORANGE, "#155240", "#f5cb57", "#4d5e90", "#c9c9c8", "#8c3b1a")
-# The target line, dashed, apart from the orange progress line.
-TARGET_LINE_COLOR = "#155240"
+GREEN = "#155240"
+GREY = "#8c8c8c"
+# Heatmap cells: in range with none, and after the last submission.
+ZERO_CELL = "#e4e4e4"
+AFTER_CELL = "#f7f7f7"
+# Sequential scales, light to the brand color, for the heatmap's two bands.
+INTERVIEW_SCALE = [[0.0, "#fde3d6"], [1.0, ORANGE]]
+CORRECTION_SCALE = [[0.0, "#d4e5de"], [1.0, GREEN]]
+# Heatmap cell size in pixels, for the figure height.
+CELL_PX = 18
 
 TITLE = "Project Overview"
 DETAILS_KEY = "project_overview_details_page"
@@ -106,14 +123,35 @@ def _render_progress(summary: PageSummary, since: str | None) -> None:
 def _backcheck_value(summary: PageSummary) -> str:
     backcheck = summary.backcheck
     if not backcheck.configured:
-        return "Not configured"
+        return "Not set up"
     if backcheck.error_rate is None:
         return NO_NUMBER
-    return f"{backcheck.error_rate:.2f}%"
+    return f"{backcheck.error_rate:.1f}%"
 
 
-def _render_card(summary: PageSummary, since: str | None) -> None:
-    """Draw one page's card from its summary."""
+def _short_date(day: date | None, today: date) -> str:
+    """A date without its year when it is this year, such as "14 Dec"."""
+    if day is None:
+        return NO_NUMBER
+    return f"{day:%d %b}" if day.year == today.year else f"{day:%d %b %Y}"
+
+
+def _note(value: int | None, since: str | None) -> str:
+    """A change as a card's short grey note, such as "+2"; empty without one.
+
+    The period it is measured over is named in the caption above the cards.
+    """
+    if value is None or since is None or value == 0:
+        return ""
+    return f"{value:+,}"
+
+
+def _render_card(summary: PageSummary, since: str | None, today: date) -> None:
+    """Draw one page's card from its summary, as label-value lines.
+
+    A card can be a third of the page wide, or narrower on a small screen,
+    so it uses `stat_list`, whose lines wrap, not `metric_row` tiles.
+    """
     st.markdown(f"**{summary.page.page_name}**")
     if summary.error:
         st.error(summary.error, icon=":material/error:")
@@ -123,25 +161,24 @@ def _render_card(summary: PageSummary, since: str | None) -> None:
         return
     _render_progress(summary, since)
     issues = summary.issues or Issues()
-    latest = summary.latest_submission
-    metric_row(
+    stat_list(
         [
             (
                 "Latest submission",
-                NO_NUMBER if latest is None else f"{latest:%d %b %Y}",
+                _short_date(summary.latest_submission, today),
             ),
             (
                 "Issues still open",
                 _count(summary.issues and issues.open),
                 "Duplicates, outliers, constraint violations, GPS outliers and "
                 "backcheck mismatches not yet resolved.",
-                _change(issues.open_change, since),
+                _note(issues.open_change, since),
             ),
             (
                 "Issues resolved",
                 _count(summary.issues and issues.resolved),
                 "Corrected, accepted or attributed.",
-                _change(issues.resolved_change, since),
+                _note(issues.resolved_change, since),
             ),
             ("Backcheck error rate", _backcheck_value(summary)),
         ]
@@ -158,8 +195,27 @@ def _page_card(project_id: str, page: PageRef, comparison: Comparison) -> PageSu
     """Compute and draw one page's card, so each card shows once it is ready."""
     summary = safe_page_summary(project_id, page, comparison)
     with st.container(border=True):
-        _render_card(summary, comparison.since if summary.has_dates else None)
+        _render_card(
+            summary,
+            comparison.since if summary.has_dates else None,
+            comparison.today,
+        )
     return summary
+
+
+def _page_cards(
+    project_id: str, pages: Sequence[PageRef], comparison: Comparison
+) -> list[PageSummary]:
+    """Draw the cards in balanced rows of at most three, all the same width."""
+    rows = card_rows(len(pages))
+    remaining = iter(pages)
+    summaries = []
+    for count in rows:
+        columns = st.columns(rows[0])
+        for column, page in zip(columns[:count], remaining, strict=False):
+            with column:
+                summaries.append(_page_card(project_id, page, comparison))
+    return summaries
 
 
 def _render_totals(totals: Totals, pages: int, since: str | None) -> None:
@@ -239,7 +295,7 @@ def main() -> None:
     section_header("Across all surveys", icon=":material/public:")
     totals_slot = st.container()
     caption_slot = st.empty()
-    summaries = [_page_card(project_id, page, comparison) for page in pages]
+    summaries = _page_cards(project_id, pages, comparison)
     since = comparison.since if any(s.has_dates for s in summaries) else None
     with totals_slot:
         _render_totals(project_totals(summaries), len(summaries), since)
@@ -254,8 +310,8 @@ def main() -> None:
             "(their logs could not be read)."
         )
 
-    section_header("Weekly activity", icon=":material/bar_chart:")
-    _render_weekly(activity)
+    section_header("Fieldwork activity", icon=":material/calendar_month:")
+    _render_fieldwork(activity.fieldwork)
 
     section_header("Survey details", icon=":material/insights:")
     _survey_details(project_id, pages, comparison, settings)
@@ -294,67 +350,215 @@ def _render_effort(effort: Effort, since: str) -> None:
     )
 
 
-def _weekly_figure(counts: Sequence[WeeklyCount]) -> go.Figure:
-    """Weekly counts as bars stacked by page, the first page in orange.
+# The state band's value for a grey and a near-white cell.
+_STATE_Z = {CellState.ZERO: 0, CellState.AFTER: 1}
 
-    The count axis starts at 0: counts are never negative.
+
+def _band(
+    grid: FieldworkGrid, counts: dict, noun: str
+) -> tuple[list[list], list[list], list[list]]:
+    """One band's count and state matrices (rows by columns) and hover text.
+
+    Counts are kept only on shaded cells; states are 0 for a grey cell
+    and 1 for a near-white one, None elsewhere.
     """
-    pages = list(dict.fromkeys(c.page for c in counts))
-    fig = go.Figure()
-    for page, color in zip(pages, _series_colors(len(pages)), strict=True):
-        rows = [c for c in counts if c.page == page]
-        fig.add_trace(
-            go.Bar(
-                x=[c.week for c in rows],
-                y=[c.count for c in rows],
-                name=page,
-                marker_color=color,
+    shade, state, hover = [], [], []
+    for row in range(7):
+        shade_row, state_row, hover_row = [], [], []
+        for column in range(len(grid.weeks)):
+            day = grid.day_at(row, column)
+            cell = grid.state(day, counts)
+            count = counts.get(day, 0)
+            shade_row.append(count if cell is CellState.COUNT else None)
+            state_row.append(_STATE_Z.get(cell))
+            hover_row.append(
+                ""
+                if cell is CellState.BEFORE
+                else f"{day:%a %d %b %Y}<br>{count:,} {noun}"
             )
-        )
-    fig.update_layout(
-        barmode="stack",
-        height=300,
-        margin={"l": 0, "r": 0, "t": 10, "b": 0},
-        legend={"orientation": "h", "y": -0.25},
-        showlegend=len(pages) > 1,
-        xaxis_title="Week starting",
+        shade.append(shade_row)
+        state.append(state_row)
+        hover.append(hover_row)
+    return shade, state, hover
+
+
+def _fieldwork_figure(grid: FieldworkGrid) -> go.Figure:
+    """Interviews and corrections per day: weeks across, weekdays down.
+
+    Each field end date is a dashed line on the right edge of its week's
+    column, through both bands, with its cell outlined.
+    """
+    fig = make_subplots(
+        rows=2,
+        cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.08,
+        row_titles=("Interviews", "Corrections"),
     )
-    fig.update_yaxes(rangemode="nonnegative", tickformat=",d")
+    columns = list(range(len(grid.weeks)))
+    bands = (
+        (grid.interviews, "interviews", INTERVIEW_SCALE),
+        (grid.corrections, "corrections", CORRECTION_SCALE),
+    )
+    for number, (counts, noun, scale) in enumerate(bands, start=1):
+        shade, state, hover = _band(grid, counts, noun)
+        common = {
+            "x": columns,
+            "y": list(range(7)),
+            "xgap": 2,
+            "ygap": 2,
+            "showscale": False,
+            "text": hover,
+            "hovertemplate": "%{text}<extra></extra>",
+        }
+        fig.add_trace(
+            go.Heatmap(
+                z=state,
+                colorscale=[[0.0, ZERO_CELL], [1.0, AFTER_CELL]],
+                zmin=0,
+                zmax=1,
+                name=f"{noun} (none)",
+                **common,
+            ),
+            row=number,
+            col=1,
+        )
+        fig.add_trace(
+            go.Heatmap(
+                z=shade,
+                colorscale=scale,
+                zmin=0,
+                # From the cells drawn: a count outside these weeks would
+                # wash out the shading of every day shown.
+                zmax=max((n for row in shade for n in row if n), default=1),
+                name=noun.capitalize(),
+                **common,
+            ),
+            row=number,
+            col=1,
+        )
+        fig.update_yaxes(
+            tickvals=[row for row, _ in grid.labelled_rows],
+            ticktext=[name for _, name in grid.labelled_rows],
+            autorange="reversed",
+            scaleanchor=f"x{'' if number == 1 else number}",
+            constrain="domain",
+            showgrid=False,
+            zeroline=False,
+            row=number,
+            col=1,
+        )
+        for line in grid.end_lines:
+            fig.add_shape(
+                type="rect",
+                x0=line.column - 0.5,
+                x1=line.column + 0.5,
+                y0=line.row - 0.5,
+                y1=line.row + 0.5,
+                line={"color": GREY, "width": 2},
+                row=number,
+                col=1,
+            )
+    for line in grid.end_lines:
+        fig.add_shape(
+            type="line",
+            x0=line.column + 0.5,
+            x1=line.column + 0.5,
+            xref="x",
+            y0=0,
+            y1=1,
+            yref="paper",
+            line={"color": GREY, "dash": "dash", "width": 1.5},
+        )
+        fig.add_annotation(
+            x=line.column + 0.5,
+            xref="x",
+            y=-0.04,
+            yref="paper",
+            yanchor="top",
+            showarrow=False,
+            font={"size": 11, "color": GREY},
+            text=f"Ends {line.day:%d %b}: {', '.join(line.pages)}",
+        )
+    fig.update_xaxes(
+        tickvals=[column for column, _ in grid.month_labels],
+        ticktext=[name for _, name in grid.month_labels],
+        side="top",
+        showgrid=False,
+        zeroline=False,
+        row=1,
+        col=1,
+    )
+    fig.update_xaxes(showticklabels=False, showgrid=False, zeroline=False, row=2)
+    fig.update_layout(
+        height=2 * 7 * CELL_PX + 140,
+        margin={"l": 0, "r": 40, "t": 30, "b": 40 if grid.end_lines else 10},
+        plot_bgcolor="rgba(0,0,0,0)",
+    )
     return fig
 
 
-def _series_colors(n: int) -> list[str]:
-    """One color per series, orange first, repeating past the palette."""
-    return [SERIES_COLORS[i % len(SERIES_COLORS)] for i in range(n)]
+def _fieldwork_figures(
+    grid: FieldworkGrid,
+) -> list[tuple[str, str, str | None, str | None]]:
+    """The side figures: fieldwork days, interviews per fieldwork day, busiest day."""
+    per_day = grid.per_fieldwork_day
+    busiest = grid.busiest
+    return [
+        (
+            "Fieldwork days",
+            f"{grid.fieldwork_days:,}",
+            "Days with interviews, of the days from the first submission to the last.",
+            f"of {grid.days_in_range:,} days in range",
+        ),
+        (
+            "Interviews per fieldwork day",
+            NO_NUMBER if per_day is None else f"{per_day:,.1f}",
+            None,
+            None,
+        ),
+        (
+            "Busiest day",
+            NO_NUMBER if busiest is None else f"{busiest[0]:%a %d %b}",
+            None,
+            None if busiest is None else f"{busiest[1]:,} interviews",
+        ),
+    ]
 
 
-def _render_weekly_chart(title: str, counts: Sequence[WeeklyCount], empty: str) -> None:
-    st.markdown(f"**{title}**")
-    if not counts:
-        st.caption(empty)
-        return
-    st.plotly_chart(_weekly_figure(counts), width="stretch")
-
-
-def _render_weekly(activity: Activity) -> None:
-    """Draw the weekly interviews and corrections, stacked by page."""
-    left, right = st.columns(2)
-    with left:
-        _render_weekly_chart(
-            "Interviews per week",
-            activity.weekly_interviews,
-            "Set a survey date on the Progress check to see interviews per week.",
-        )
-    with right:
-        _render_weekly_chart(
-            "Corrections per week",
-            activity.weekly_corrections,
-            "No corrections logged yet.",
-        )
-    st.caption(
-        "Interviews by the week of their first completion (survey date); "
-        "corrections by the week they were logged. Weeks start on Monday."
+def _fieldwork_caption(grid: FieldworkGrid) -> str:
+    """The legend for the cell states and lines, and what the grid leaves out."""
+    caption = (
+        "Interviews by the day of their first completion (survey date); "
+        "corrections by the day they were logged. Darker cells have more. "
+        "Grey: none that day. Near-white: after the last submission. "
+        "Blank: before the first submission."
     )
+    if grid.end_lines:
+        caption += " Dashed line: a field end date, its day outlined."
+    outside = grid.corrections_outside
+    if outside:
+        caption += (
+            f" {outside:,} correction{'s' if outside != 1 else ''} logged "
+            "outside these weeks are not shown."
+        )
+    return caption
+
+
+def _render_fieldwork(grid: FieldworkGrid | None) -> None:
+    """Draw the daily heatmap with its side figures and legend."""
+    if grid is None:
+        st.caption(
+            "Set a survey date on the Progress check, or log corrections, to "
+            "see fieldwork activity."
+        )
+        return
+    chart, side = st.columns([5, 1])
+    with chart:
+        st.plotly_chart(_fieldwork_figure(grid), width="stretch")
+    with side:
+        stat_list(_fieldwork_figures(grid))
+    st.caption(_fieldwork_caption(grid))
 
 
 @st.fragment
@@ -400,7 +604,7 @@ def _render_details(details: PageDetails) -> None:
         st.info(NO_DATA, icon=":material/hourglass_empty:")
         return
     _render_detail_progress(details)
-    _render_checks_table(details.checks, details.since)
+    _render_checks_table(details)
     if details.backcheck is not None:
         _render_backcheck(details.backcheck, details.since)
     if details.logs_unavailable:
@@ -544,41 +748,162 @@ def _render_detail_progress(details: PageDetails) -> None:
             "completed interviews.",
             icon=":material/info:",
         )
-    if details.cumulative:
-        st.plotly_chart(_cumulative_figure(details), width="stretch")
-    else:
+    projected = details.projection
+    if projected is None:
         st.caption("Set a survey date on the Progress check to see progress over time.")
+        return
+    st.plotly_chart(_progress_figure(details.cumulative, projected), width="stretch")
+    st.caption(_projection_caption(projected))
 
 
-def _cumulative_figure(details: PageDetails) -> go.Figure:
-    """Cumulative completions against the target line."""
-    fig = go.Figure()
-    fig.add_trace(
-        go.Scatter(
-            x=[day for day, _ in details.cumulative],
-            y=[count for _, count in details.cumulative],
-            mode="lines+markers",
-            name="Completed",
-            line={"color": ORANGE, "width": 2},
-        )
-    )
-    if details.target_path:
-        fig.add_trace(
+def _fill(color: str) -> str:
+    """`color`, a #rrggbb hex, as a faint fill."""
+    red, green, blue = (int(color[i : i + 2], 16) for i in (1, 3, 5))
+    return f"rgba({red},{green},{blue},0.18)"
+
+
+def _gap_traces(
+    cumulative: Sequence[tuple[date, int]], projected: Projection
+) -> list[go.Scatter]:
+    """Shade the gap between Completed and Schedule: orange behind, green ahead.
+
+    Each shade fills from a hidden base line up to the higher of the two,
+    which is only above the base where that side leads.
+    """
+    days = [day for day, _ in cumulative]
+    done = [count for _, count in cumulative]
+    scheduled = [projected.schedule_at(day) for day in days]
+    upper = [max(a, b) for a, b in zip(done, scheduled, strict=True)]
+    hidden = {"mode": "lines", "line": {"width": 0}, "hoverinfo": "skip"}
+    traces = []
+    for base, color in ((done, ORANGE), (scheduled, GREEN)):
+        traces.append(go.Scatter(x=days, y=base, showlegend=False, **hidden))
+        traces.append(
             go.Scatter(
-                x=[day for day, _ in details.target_path],
-                y=[value for _, value in details.target_path],
-                mode="lines",
-                name="Target",
-                line={"color": TARGET_LINE_COLOR, "dash": "dash"},
+                x=days,
+                y=upper,
+                fill="tonexty",
+                fillcolor=_fill(color),
+                showlegend=False,
+                **hidden,
             )
         )
-    fig.update_layout(
-        height=300,
-        margin={"l": 0, "r": 0, "t": 10, "b": 0},
-        legend={"orientation": "h", "y": -0.2},
-        yaxis_title="Cumulative",
+    return traces
+
+
+def _progress_figure(
+    cumulative: Sequence[tuple[date, int]], projected: Projection
+) -> go.Figure:
+    """Completed against the target, the schedule and where the pace leads."""
+    fig = go.Figure()
+    if projected.has_schedule:
+        for trace in _gap_traces(cumulative, projected):
+            fig.add_trace(trace)
+        fig.add_trace(
+            go.Scatter(
+                x=[projected.first, projected.end],
+                y=[0, projected.target],
+                mode="lines",
+                name="Schedule",
+                line={"color": GREEN, "dash": "dash", "width": 2},
+            )
+        )
+    fig.add_trace(
+        go.Scatter(
+            x=[day for day, _ in cumulative],
+            y=[count for _, count in cumulative],
+            mode="lines",
+            name="Completed",
+            line={"color": ORANGE, "width": 3},
+        )
     )
+    line = projected.pace_line
+    if line:
+        (_, _), (end, value) = line
+        label = (
+            f"<b>{value:,.0f}</b> by {end:%d %b}"
+            if projected.end is not None
+            else f"At this pace: {end:%d %b %Y}"
+        )
+        fig.add_trace(
+            go.Scatter(
+                x=[day for day, _ in line],
+                y=[count for _, count in line],
+                mode="lines",
+                name="At current pace",
+                line={"color": ORANGE, "dash": "dot", "width": 2},
+            )
+        )
+        fig.add_annotation(
+            x=end, y=value, text=label, showarrow=False, xanchor="left", xshift=4
+        )
+    if projected.target:
+        fig.add_hline(
+            y=projected.target,
+            line={"color": GREY, "dash": "dot", "width": 1.5},
+            annotation_text=f"Target {projected.target:,}",
+            annotation_position="top left",
+        )
+    fig.update_layout(
+        height=320,
+        margin={"l": 0, "r": 90, "t": 10, "b": 0},
+        legend={"orientation": "h", "y": -0.15},
+        yaxis_title="Completed to date",
+    )
+    fig.update_yaxes(rangemode="nonnegative", tickformat=",d")
     return fig
+
+
+def _projection_caption(projected: Projection) -> str:
+    """Say how far behind or ahead, the pace and where it leads."""
+    days = projected.pace_days
+    pace = f"{projected.pace:,.1f} a day over the last {days} day{'s' * (days != 1)}"
+    if projected.reached:
+        return f"The target of {projected.target:,} is reached. Pace: {pace}."
+    if not projected.target:
+        return f"Pace: {pace}. Set a target on the Progress check to see a projection."
+    if projected.end is not None:
+        caption = _end_caption(projected, pace)
+        if not projected.has_schedule:
+            return caption
+        ahead = projected.ahead
+        position = (
+            "On schedule"
+            if round(ahead) == 0
+            else f"{abs(ahead):,.0f} {'ahead of' if ahead > 0 else 'behind'} schedule"
+        )
+        return f"{position}. {caption}"
+    if projected.finish is None:
+        return (
+            f"No completions over the last {days} days, so there is no finish "
+            "date to project. Set a field end date on the Progress check to "
+            "see a schedule."
+        )
+    return (
+        f"No field end date is set. At {pace}, the target is reached around "
+        f"{projected.finish:%d %b %Y}. Set a field end date on the Progress "
+        "check to see a schedule."
+    )
+
+
+def _end_caption(projected: Projection, pace: str) -> str:
+    """Where the pace leads by the field end date, or, past it, the total.
+
+    Past the end date the total includes completions after it, so it is
+    dated by the last submission rather than presented as the end date's.
+    """
+    if projected.end < projected.last:
+        share = projected.completed / projected.target * 100
+        return (
+            f"{projected.completed:,} ({share:.0f}% of the target) by "
+            f"{projected.last:%d %b %Y}, after the field end date of "
+            f"{projected.end:%d %b %Y}. Pace: {pace}."
+        )
+    return (
+        f"At {pace}, about {projected.projected:,.0f} "
+        f"({projected.projected_percent:.0f}% of the target) by "
+        f"{projected.end:%d %b %Y}."
+    )
 
 
 def _checks_frame(checks: Sequence[CheckRow], since: str | None) -> pl.DataFrame:
@@ -599,12 +924,53 @@ def _checks_frame(checks: Sequence[CheckRow], since: str | None) -> pl.DataFrame
     return pl.DataFrame(frame)
 
 
-def _render_checks_table(checks: Sequence[CheckRow], since: str | None) -> None:
-    st.markdown("**Checks**")
+def _resolution_figure(rows: Sequence[CheckResolution]) -> go.Figure:
+    """One 100% bar per check, resolved then still open, most open at the top."""
+    labels = [row.label for row in rows]
+    fig = go.Figure()
+    for name, color, counts in (
+        ("Resolved", GREEN, [row.resolved for row in rows]),
+        ("Still open", ORANGE, [row.still_open for row in rows]),
+    ):
+        fig.add_trace(
+            go.Bar(
+                y=labels,
+                x=counts,
+                name=name,
+                orientation="h",
+                marker_color=color,
+                text=[f"{count:,}" if count else "" for count in counts],
+                textposition="inside",
+                insidetextanchor="middle",
+                # barnorm="percent" turns %{x} into a share; show the count.
+                customdata=counts,
+                hovertemplate=f"%{{y}}<br>{name}: %{{customdata:,}}<extra></extra>",
+            )
+        )
+    fig.update_layout(
+        barmode="stack",
+        barnorm="percent",
+        height=60 + 40 * len(rows),
+        margin={"l": 0, "r": 0, "t": 10, "b": 0},
+        legend={"orientation": "h", "y": -0.2},
+    )
+    fig.update_xaxes(ticksuffix="%", range=[0, 100])
+    fig.update_yaxes(autorange="reversed")
+    return fig
+
+
+def _render_checks_table(details: PageDetails) -> None:
+    checks = details.checks
+    st.markdown("**Issues resolved by check**")
     if not checks:
         st.caption("No checks that count issues are set up on this page.")
         return
-    st.dataframe(_checks_frame(checks, since), hide_index=True, width="stretch")
+    resolution = details.resolution
+    if resolution:
+        st.plotly_chart(_resolution_figure(resolution), width="stretch")
+    else:
+        st.caption("No issues flagged yet.")
+    st.dataframe(_checks_frame(checks, details.since), hide_index=True, width="stretch")
 
 
 def _percent(value: float | None, digits: int = 2) -> str:
