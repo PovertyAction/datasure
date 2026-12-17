@@ -45,7 +45,6 @@ import hmac
 import importlib.util
 import ipaddress
 import logging
-import random
 import re
 import secrets
 from collections.abc import Callable, Iterable, Mapping
@@ -63,6 +62,7 @@ logger = logging.getLogger(__name__)
 KEEP, DROP, MASK, HASH, CODE, TEXT = "keep", "drop", "mask", "hash", "code", "text"
 ACTIONS = (KEEP, DROP, MASK, HASH, CODE, TEXT)
 DEFAULT_MASK = "*****"
+REDACTED = "[REDACTED]"
 HASH_TOKEN_LENGTH = 8
 
 PERSON, PHONE, EMAIL, LOCATION = "PERSON", "PHONE_NUMBER", "EMAIL_ADDRESS", "LOCATION"
@@ -270,7 +270,8 @@ MODEL_LABELS: dict[str, str] = {
 # these labels too lets it claim such words; a span overlapping one is dropped.
 DECOY_LABELS: tuple[str, ...] = ("occupation", "family_relationship")
 MODEL_SCORE_THRESHOLD = 0.5
-MODEL_MAX_CHARS = 500
+MODEL_MAX_CHARS = 500  # what the model reads at once
+MODEL_OVERLAP = 50  # shared by neighbouring pieces of a longer text
 MODEL_BATCH_SIZE = 16
 
 
@@ -338,41 +339,64 @@ def _identifies(found: str) -> bool:
     return len(found.strip()) > 1 and not found.islower()
 
 
+def _windows(text: str) -> list[tuple[int, str]]:
+    """Return ``text`` as overlapping pieces the model can read: (start, piece).
+
+    The overlap keeps a name that straddles two pieces whole in one of them.
+    """
+    step = MODEL_MAX_CHARS - MODEL_OVERLAP
+    stop = max(len(text) - MODEL_OVERLAP, 1)
+    return [(at, text[at : at + MODEL_MAX_CHARS]) for at in range(0, stop, step)]
+
+
+def _is_identifier(text: str, entity: str, found: dict, offset: int, decoys) -> bool:
+    start, end = found["start"] - offset, found["end"] - offset
+    if start < 0 or any(found["start"] < de and ds < found["end"] for ds, de in decoys):
+        return False
+    return entity not in (PERSON, LOCATION) or _identifies(text[start:end])
+
+
+def _entity_spans(text: str, entities: dict, offset: int) -> list[Span]:
+    """Return one model result as spans of ``text``, decoys left out."""
+    decoys = [(e["start"], e["end"]) for d in DECOY_LABELS for e in entities.get(d, [])]
+    candidates = [
+        (entity, e)
+        for label, entity in MODEL_LABELS.items()
+        for e in entities.get(label, [])
+    ]
+    return [
+        Span(e["start"] - offset, e["end"] - offset, entity)
+        for entity, e in candidates
+        if _is_identifier(text, entity, e, offset, decoys)
+    ]
+
+
 def model_spans(texts: list[str], model, context: str = "") -> list[list[Span]]:
     """Return the identifiers the model finds in each text.
 
     ``context`` (a column name) is put before each text, since "village:
-    Kpandai" reads as a place and a bare "Kpandai" as a person. Offsets are
-    those of the text itself.
+    Kpandai" reads as a place and a bare "Kpandai" as a person. A text longer
+    than the model reads at once is read in overlapping pieces, so all of it
+    is covered. Offsets are those of the text itself.
     """
     prefix = f"{context}: " if context else ""
+    pieces = [
+        (index, at, piece)
+        for index, text in enumerate(texts)
+        for at, piece in _windows(text)
+    ]
     results = model.batch_extract_entities(
-        [prefix + text[:MODEL_MAX_CHARS] for text in texts],
+        [prefix + piece for _, _, piece in pieces],
         [*MODEL_LABELS, *DECOY_LABELS],
         batch_size=MODEL_BATCH_SIZE,
         threshold=MODEL_SCORE_THRESHOLD,
         include_confidence=True,
         include_spans=True,
     )
-    offset = len(prefix)
-    found = []
-    for text, result in zip(texts, results, strict=True):
-        entities = result.get("entities", {})
-        decoys = [
-            (e["start"], e["end"]) for d in DECOY_LABELS for e in entities.get(d, [])
-        ]
-        spans = []
-        for label, entity in MODEL_LABELS.items():
-            for e in entities.get(label, []):
-                start, end = e["start"] - offset, e["end"] - offset
-                if start < 0 or any(
-                    e["start"] < de and ds < e["end"] for ds, de in decoys
-                ):
-                    continue
-                if entity in (PERSON, LOCATION) and not _identifies(text[start:end]):
-                    continue
-                spans.append(Span(start, end, entity))
-        found.append(spans)
+    found: list[list[Span]] = [[] for _ in texts]
+    for (index, at, piece), result in zip(pieces, results, strict=True):
+        for span in _entity_spans(piece, result.get("entities", {}), len(prefix)):
+            found[index].append(Span(span.start + at, span.end + at, span.label))
     return found
 
 
@@ -639,6 +663,31 @@ def _dictionary_status(project_id: str, alias: str, raw: pl.DataFrame | None) ->
     return status
 
 
+def _decide(
+    saved: Review, detection: Detection | None, status: tuple[bool | None, str, str]
+) -> Decision:
+    """Return one column's decision from its review row, detection and
+    dictionary status (see :func:`pii_decisions` for the order).
+    """
+    entity = saved.entity or (detection.entity if detection else "")
+    label = saved.label or _ENTITY_MASKS.get(entity, DEFAULT_MASK)
+    flagged, reason, chosen = status
+    if saved.action:
+        return Decision(saved.action, label, entity, CHOSEN, "review")
+    if chosen:
+        return Decision(chosen, label, entity, CHOSEN, TEMPLATE_REASON)
+    if flagged is False:
+        return Decision(KEEP, reason=reason)
+    if flagged:
+        why = reason
+    elif saved.source or detection:
+        why = saved.source or detection.source
+    else:
+        # What the form leaves open stays masked until a scan has read it.
+        why = "" if saved.scanned_at else reason
+    return Decision(MASK, label, entity, UNDECIDED, why) if why else Decision(KEEP)
+
+
 def pii_decisions(
     project_id: str,
     alias: str,
@@ -682,29 +731,14 @@ def pii_decisions(
 
     decisions = {}
     for column in dict.fromkeys(c for frame in frames for c in frame.columns):
-        saved = linked(review, column, Review())
-        detection = linked(found, column)
-        entity = saved.entity or (detection.entity if detection else "")
-        label = saved.label or _ENTITY_MASKS.get(entity, DEFAULT_MASK)
-        flagged, reason, chosen = linked(status, column, (None, "", ""))
         if column in protect:
-            decision = Decision(KEEP, basis=CHOSEN, reason="key column")
-        elif saved.action:
-            decision = Decision(saved.action, label, entity, CHOSEN, "review")
-        elif chosen:
-            decision = Decision(chosen, label, entity, CHOSEN, TEMPLATE_REASON)
-        elif flagged is False:
-            decision = Decision(KEEP, reason=reason)
-        elif flagged:
-            decision = Decision(MASK, label, entity, UNDECIDED, reason)
-        elif saved.source or detection:
-            source = saved.source or detection.source
-            decision = Decision(MASK, label, entity, UNDECIDED, source)
-        elif reason and not saved.scanned_at:
-            decision = Decision(MASK, label, entity, UNDECIDED, reason)
-        else:
-            decision = Decision(KEEP)
-        decisions[column] = decision
+            decisions[column] = Decision(KEEP, basis=CHOSEN, reason="key column")
+            continue
+        decisions[column] = _decide(
+            linked(review, column, Review()),
+            linked(found, column),
+            linked(status, column, (None, "", "")),
+        )
     return decisions
 
 
@@ -786,7 +820,8 @@ def extend_code_map(mapping: Mapping[str, str], values: Iterable[str], prefix: s
     """
     extended = dict(mapping)
     new_values = sorted(set(values) - set(extended))
-    random.shuffle(new_values)
+    # Not the default generator: its order could be reproduced from a seed.
+    secrets.SystemRandom().shuffle(new_values)
     for number, value in enumerate(new_values, start=len(extended) + 1):
         extended[value] = f"{prefix}_{number:03d}"
     return extended
@@ -860,6 +895,36 @@ class Redactor:
             return self._text(column, [text])[text]
         return decision.label
 
+    def _redact(self, df: pl.DataFrame, column: str, decision: Decision):
+        """Return ``df`` with one column's decision applied."""
+        action = decision.action
+        codes = (self.code_maps or {}).get(column)
+        if (action == HASH and not self.salt) or (action == CODE and not codes):
+            logger.warning("Masking %s: nothing to %s it with", column, action)
+            action = MASK
+        if action == DROP:
+            return df.drop(column)
+        text = pl.col(column).cast(pl.String)
+        if action == HASH:
+            prefix = token_prefix(column, decision.entity)
+            return df.with_columns(
+                _map_values(column, lambda v: hash_token(v, self.salt, prefix))
+            )
+        if action == TEXT:
+            texts = df[column].drop_nulls().cast(pl.String).unique().to_list()
+            return df.with_columns(text.replace(self._text(column, texts)))
+        redacted = (
+            text.replace_strict(codes, default=DEFAULT_MASK)
+            if action == CODE
+            else pl.lit(decision.label)
+        )
+        return df.with_columns(
+            pl.when(pl.col(column).is_not_null())
+            .then(redacted)
+            .otherwise(pl.lit(None, dtype=pl.String))
+            .alias(column)
+        )
+
     def frame(self, df: pl.DataFrame) -> pl.DataFrame:
         """Return ``df`` with every decision applied. Nulls stay null.
 
@@ -868,56 +933,32 @@ class Redactor:
         """
         result = df
         for column, decision in self.decisions.items():
-            if column not in result.columns or not decision.redacts:
-                continue
-            action = decision.action
-            codes = (self.code_maps or {}).get(column)
-            if (action == HASH and not self.salt) or (action == CODE and not codes):
-                logger.warning("Masking %s: nothing to %s it with", column, action)
-                action = MASK
-            if action == DROP:
-                result = result.drop(column)
-            elif action == MASK:
-                result = result.with_columns(
-                    pl.when(pl.col(column).is_not_null())
-                    .then(pl.lit(decision.label))
-                    .otherwise(pl.lit(None, dtype=pl.String))
-                    .alias(column)
-                )
-            elif action == HASH:
-                prefix = token_prefix(column, decision.entity)
-                result = result.with_columns(
-                    _map_values(column, lambda v, p=prefix: hash_token(v, self.salt, p))
-                )
-            elif action == CODE:
-                text = pl.col(column).cast(pl.String)
-                result = result.with_columns(
-                    pl.when(text.is_not_null())
-                    .then(text.replace_strict(codes, default=DEFAULT_MASK))
-                    .otherwise(pl.lit(None, dtype=pl.String))
-                    .alias(column)
-                )
-            elif action == TEXT:
-                texts = result[column].drop_nulls().cast(pl.String).unique().to_list()
-                redacted = self._text(column, texts)
-                result = result.with_columns(
-                    pl.col(column).cast(pl.String).replace(redacted)
-                )
+            if column in result.columns and decision.redacts:
+                result = self._redact(result, column, decision)
         return result
 
     def correction_log(self, log: pl.DataFrame) -> pl.DataFrame:
-        """Return a correction log with the values of redacted columns redacted.
+        """Return a correction log that holds no value of a redacted column.
 
-        ``current_value`` and ``new_value`` hold data values, which the
-        generated correction scripts also write out.
+        On a redacted column's rows, ``current_value`` and ``new_value``
+        (which the generated correction scripts also write out) are
+        redacted as the column is, and ``reason``, free text that can quote
+        either, is replaced. Rows on a dropped column are left out: the
+        scripts would correct a column the data no longer has.
         """
         fields = [f for f in ("current_value", "new_value") if f in log.columns]
         if log.is_empty() or "column" not in log.columns or not fields:
             return log
-        rows = [
-            {**row, **{f: self.value(row["column"], row[f]) for f in fields}}
-            for row in log.iter_rows(named=True)
-        ]
+        rows = []
+        for row in log.iter_rows(named=True):
+            decision = self.decisions.get(row["column"])
+            if decision is None or not decision.redacts:
+                rows.append(row)
+            elif decision.action != DROP:
+                row |= {f: self.value(row["column"], row[f]) for f in fields}
+                if row.get("reason"):
+                    row["reason"] = REDACTED
+                rows.append(row)
         return pl.DataFrame(rows, schema=log.schema)
 
     @property

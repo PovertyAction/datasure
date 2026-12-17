@@ -951,3 +951,10 @@ class TestRenderStataNames:
             second = _rv_mod._get_package_column_names("p", "fresh")
         assert first == ["a"]
         assert second == ["a", "b c"]
+
+
+def test_package_tree_lists_pii_decisions_only_with_pii():
+    from datasure.views.replication_view import _package_tree
+
+    assert "pii_decisions.csv" in _package_tree("p", "s", False, include_pii=True)
+    assert "pii_decisions.csv" not in _package_tree("p", "s", False)

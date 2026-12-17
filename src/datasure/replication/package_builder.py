@@ -24,6 +24,7 @@ from datasure.processing.data_dictionary import (
 from datasure.processing.pii import (
     CODE,
     HASH,
+    REDACTED,
     TEXT,
     Redactor,
     build_code_maps,
@@ -288,7 +289,15 @@ def _serialize_prep_args(x: object) -> str | None:
         return str(x)
 
 
-REDACTED = "[REDACTED]"
+def _redact_step(row: dict, args: dict) -> dict:
+    """Return a prep-log row without its step's value and condition."""
+    held = {name: REDACTED for name in ("value", "condition") if args.get(name)}
+    if not held:
+        return row
+    row = {**row, "prep_args": json.dumps({**args, **held})}
+    if "description" in row:
+        row["description"] = f"{row.get('action')}: {REDACTED}"
+    return row
 
 
 def _redact_prep_log(
@@ -308,17 +317,7 @@ def _redact_prep_log(
         args = _parse_prep_args(row.get("prep_args") or "{}")
         if redacted & {*_cols(args), *_names(args.get("column_names"))}:
             touched.append(number)
-            if args.get("value") or args.get("condition"):
-                args = {
-                    **args,
-                    "value": REDACTED if args.get("value") else args.get("value"),
-                    "condition": REDACTED
-                    if args.get("condition")
-                    else args.get("condition"),
-                }
-                row = {**row, "prep_args": json.dumps(args)}
-                if "description" in row:
-                    row["description"] = f"{row.get('action')}: {REDACTED}"
+            row = _redact_step(row, args)
         elif not isinstance(row["prep_args"], str):
             row = {**row, "prep_args": _serialize_prep_args(row["prep_args"])}
         rows.append(row)
@@ -326,7 +325,7 @@ def _redact_prep_log(
     return pl.DataFrame(rows, schema=schema), touched
 
 
-def build_replication_package(
+def build_replication_package(  # NOSONAR(S107): one option per export choice
     project_id: str,
     project_name: str,
     survey_name: str,
@@ -341,7 +340,6 @@ def build_replication_package(
     stata_name_edits: Mapping[str, str] | None = None,
     include_data_dict: bool = False,
     include_pii: bool = False,
-    pii_model: object | None = None,
 ) -> bytes:
     """Build the Stata replication package and return it as zip bytes.
 
@@ -394,10 +392,6 @@ def build_replication_package(
         is generated, so no file or script holds a redacted value. When
         ``True`` the data goes out as it is, with the decisions listed in
         ``4_output/3_logs/pii_decisions.csv``.
-    pii_model : object | None
-        The value-scan model, which lets the ``text`` action find names and
-        places. By default the installed model is loaded when a column needs
-        it; without one, ``text`` replaces only what the patterns find.
 
     Returns
     -------
@@ -439,8 +433,6 @@ def build_replication_package(
     correction_log = _load_correction_log(project_id, alias)
     _step(f"Correction log loaded — {correction_log.height:,} entries")
 
-    n_by_action = _action_summary(correction_log)
-
     decisions = pii_decisions(
         project_id,
         alias,
@@ -463,13 +455,21 @@ def build_replication_package(
             )
             save_code_maps(project_id, alias, code_maps)
         salt = get_or_create_pii_salt(project_id) if HASH in actions else None
-        if pii_model is None and TEXT in actions and model_downloaded():
-            pii_model = load_model()
-        redactor = Redactor(decisions, salt, code_maps, pii_model)
+        # The installed model lets ``text`` find names and places; without
+        # one it replaces only what the patterns find.
+        model = load_model() if TEXT in actions and model_downloaded() else None
+        redactor = Redactor(decisions, salt, code_maps, model)
         raw_df = redactor.frame(raw_df)
         prepped_df = redactor.frame(prepped_df)
         corrected_df = redactor.frame(corrected_df)
+        n_corrections = correction_log.height
         correction_log = redactor.correction_log(correction_log)
+        n_left_out = n_corrections - correction_log.height
+        if n_left_out and on_warning is not None:
+            on_warning(
+                f"{n_left_out:,} correction log entries on dropped columns were "
+                "left out of the package."
+            )
         prep_log, steps = _redact_prep_log(prep_log, set(redactor.redacted_columns))
         pii_actions = {c: decisions[c].action for c in redactor.redacted_columns}
         _step(f"De-identified — {len(pii_actions):,} columns redacted")
@@ -481,6 +481,9 @@ def build_replication_package(
                 "de-identified data, so these steps may not give the same "
                 "result when re-run. The bundled datasets are correct."
             )
+
+    # After redaction, which leaves out corrections on dropped columns.
+    n_by_action = _action_summary(correction_log)
 
     name_map = package_name_map(raw_df.columns, prep_log, stata_name_edits)
     if name_map:

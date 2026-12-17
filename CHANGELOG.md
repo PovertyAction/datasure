@@ -790,7 +790,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   decision to the raw, prepped and corrected data, the correction log and
   the prep log before generating anything, names the zip `_deidentified`
   and lists the actions in the README. A flagged column with no chosen
-  action is masked. Tick **Include personal data (PII)** for the previous
+  action is masked. A redacted column's correction reasons are replaced
+  and corrections on a dropped column are left out. Tick **Include personal data (PII)** for the previous
   behaviour, which now also writes `4_output/3_logs/pii_decisions.csv`.
   `dictionary_overlays` gains a `pii_action` column (added on first use).
 

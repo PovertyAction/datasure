@@ -141,6 +141,11 @@ class TestModelSpans:
         model = _FakeModel(people=["husband"], decoys=["Farmer"])
         assert pii.model_spans(["her husband is a Farmer"], model) == [[]]
 
+    def test_long_text_is_read_to_the_end(self):
+        text = "x" * (pii.MODEL_MAX_CHARS * 2) + " Amina"
+        (spans,) = pii.model_spans([text], _FakeModel(people=["Amina"]))
+        assert [text[s.start : s.end] for s in spans] == ["Amina"]
+
 
 class TestDetect:
     def test_names_patterns_and_model(self):
@@ -277,14 +282,18 @@ class TestDecisions:
     def test_review_dialog_table_and_save(self, upload):
         from datasure.utils import pii_ui
 
-        table = pii_ui.review_table(PROJECT, upload, DATA, None)
+        table = pii_ui.review_table(PROJECT, upload, DATA, ["resp_name"])
+        rows = {r["column"]: r for r in table.iter_rows(named=True)}
+        assert rows["resp_name"]["export does"] == pii.KEEP  # a key column
+        assert pii_ui.key_columns(PROJECT, upload) == []
+        table = pii_ui.review_table(PROJECT, upload, DATA)
         rows = {r["column"]: r for r in table.iter_rows(named=True)}
         assert rows["resp_name"]["action"] == pii_ui.DEFAULT_CHOICE
         assert rows["resp_name"]["export does"] == pii.MASK
         pii_ui.save_actions(
             PROJECT, upload, {"resp_name": pii.HASH, "age": pii_ui.DEFAULT_CHOICE}
         )
-        table = pii_ui.review_table(PROJECT, upload, DATA, None)
+        table = pii_ui.review_table(PROJECT, upload, DATA)
         rows = {r["column"]: r for r in table.iter_rows(named=True)}
         assert rows["resp_name"]["export does"] == pii.HASH
         assert rows["age"]["action"] == pii_ui.DEFAULT_CHOICE
@@ -371,13 +380,15 @@ class TestRedactor:
                 "column": ["resp_name", "contact", "age"],
                 "current_value": ["Amina Yusuf", "0712345678", "34"],
                 "new_value": ["Amina Y.", None, "35"],
+                "reason": ["Amina Yusuf asked", "wrong number", "typo"],
             }
         )
         out = _redactor(resp_name=pii.HASH, contact=pii.DROP).correction_log(log)
         assert out["current_value"][0].startswith("PERSON_")
         assert out["current_value"][0] != out["new_value"][0]
-        assert out.row(1) == ("k2", "contact", "[X]", None)
-        assert out.row(2) == ("k3", "age", "34", "35")
+        # A reason can quote the value; a dropped column's rows are left out.
+        assert out["reason"].to_list() == [pii.REDACTED, "typo"]
+        assert out.row(1) == ("k3", "age", "34", "35", "typo")
 
 
 class TestPrepLog:

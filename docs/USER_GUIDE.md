@@ -709,7 +709,7 @@ the actions apply when a package is built (see
 A column is flagged by:
 
 - your data dictionary: the form's PII rules, or a template's `pii` column
-- its name (`resp_name`, `phone`, `telefono`, `village`...)
+- its name (`resp_name`, `phone`, `telefono`, `address`...)
 - its values: emails, phone numbers, payment card numbers, IBANs, US Social
   Security numbers, IP addresses and links
 - for a SurveyCTO dataset, being a text question that no scan has read yet
@@ -724,10 +724,11 @@ column and click **Save**:
 | `drop` | No column |
 | `mask` | A label, such as `[PERSON]`, in place of every value |
 | `hash` | A pseudonym per value, such as `PERSON_3fa1b9c2`, the same each time the package is built, so counts and joins still work |
-| `code` | A numbered code per value, such as `PERSON_001` |
+| `code` | A numbered code per value, named after the column, such as `RESP_NAME_001` |
 | `text` | The value with the names, phone numbers and emails found inside it replaced by labels. For free-text answers |
 
-Missing values stay missing. The survey key is always kept.
+Missing values stay missing. The key column of each check page is always
+kept.
 
 **Names and places in text.** Out of the box, the scan and the `text` action
 find what follows a pattern. To also find names and places, install DataSure
@@ -1402,7 +1403,10 @@ The package is **de-identified** unless you tick **Include personal data
 [PII Review](#pii-review), and a flagged column with no action is masked.
 The actions are applied to the raw, prepared and corrected data, the
 correction log and the preparation log before anything else is built, so no
-data file, codebook or script in the package holds a redacted value. The
+data file, codebook or script in the package holds a redacted value. On a
+redacted column's corrections, the reason is replaced with `[REDACTED]`,
+because it can quote the value; corrections on a dropped column are left
+out. The
 file name ends `_deidentified`, and the README lists what was done to each
 column. The scripts run on the de-identified raw data; a preparation step
 that reads a redacted column is listed in a warning after the build, because

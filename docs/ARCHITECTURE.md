@@ -250,7 +250,8 @@ preview's Dictionary tab and the replication package all go through it.
   masked; a form's `may_contain_pii` column is masked until a saved model
   scan has read it. Actions are `keep`, `drop`, `mask`, `hash` (HMAC-SHA256
   with the project's `pii_salt`, which never leaves `logs.duckdb`), `code`
-  (`pii_code_map_{alias}`) and `text` (spans replaced by `[LABEL]`). The
+  (`pii_code_map_{alias}`) and `text` (spans replaced by `[LABEL]`; the
+  model reads long values in overlapping windows). The
   optional `pii` extra (GLiNER2, loaded from the local Hugging Face cache
   only) adds names and places to the scan and to `text`. UI choices are not
   kept in the overlay because a template upload replaces it.

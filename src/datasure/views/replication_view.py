@@ -132,8 +132,11 @@ def _package_tree(
     is_scto: bool,
     include_data_dict: bool = False,
     has_dictionary: bool = False,
+    include_pii: bool = False,
 ) -> str:
     """Return the zip contents as a plain-text directory tree."""
+    last_log = "├" if include_pii else "└"
+    decisions_line = "\n        └── pii_decisions.csv" if include_pii else ""
     codebook_line = (
         f"│   │   ├── {safe_page}_dictionary.xlsx"
         "  (codebook.csv if it cannot be built)\n"
@@ -176,7 +179,8 @@ def _package_tree(
         f"        │   ├── 0_main.log\n"
         f"        │   └── ...per-script logs\n"
         f"        ├── correction_log.csv\n"
-        f"        └── prep_log.csv"
+        f"        {last_log}── prep_log.csv"
+        f"{decisions_line}"
     )
 
 
@@ -381,6 +385,7 @@ def _render_package_preview(
     is_scto: bool,
     include_data_dict: bool = False,
     has_dictionary: bool = False,
+    include_pii: bool = False,
 ) -> None:
     """Render the collapsible zip-contents preview."""
     with st.expander("What's inside the zip?", expanded=False):
@@ -391,6 +396,7 @@ def _render_package_preview(
                 is_scto,
                 include_data_dict=include_data_dict,
                 has_dictionary=has_dictionary,
+                include_pii=include_pii,
             ),
             language="text",
         )
@@ -621,4 +627,5 @@ if selected_page and alias:
         is_scto,
         include_data_dict,
         has_dictionary=_has_dictionary_mode(import_row),
+        include_pii=include_pii,
     )

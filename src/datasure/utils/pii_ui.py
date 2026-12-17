@@ -6,15 +6,24 @@ changes the project's data: actions apply when data leaves DataSure.
 """
 
 import logging
+from collections.abc import Iterable
 
 import polars as pl
 import streamlit as st
 
 from datasure.processing import pii
+from datasure.utils.config_utils import ConfigurationService
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_CHOICE = "(default)"
+COLUMN, FLAGGED_BY, ENTITY, ACTION, EXPORT = (
+    "column",
+    "flagged by",
+    "entity",
+    "action",
+    "export does",
+)
 _ACTION_HELP = (
     "What a de-identified export does with the column. **keep**: nothing. "
     "**drop**: removes it. **mask**: replaces every value with a label. "
@@ -52,30 +61,38 @@ def _model_controls(key: str) -> bool:
     return False
 
 
+def key_columns(project_id: str, alias: str) -> list[str]:
+    """Return the key column of every check page on ``alias``, which an
+    export always keeps.
+    """
+    configs = ConfigurationService(project_id).get_all_configurations()
+    if not {"survey_data_name", "survey_key"} <= set(configs.columns):
+        return []
+    keys = configs.filter(pl.col("survey_data_name") == alias)["survey_key"]
+    return keys.drop_nulls().unique(maintain_order=True).to_list()
+
+
 def review_table(
-    project_id: str, alias: str, data: pl.DataFrame, key_col: str | None
+    project_id: str, alias: str, data: pl.DataFrame, protect: Iterable[str] = ()
 ) -> pl.DataFrame:
     """Return one row per column: what flagged it, the action saved and the
     action an export applies. Holds no values.
     """
     review = pii.load_review(project_id, alias)
-    protect = (key_col,) if key_col else ()
     decisions = pii.pii_decisions(project_id, alias, data, protect=protect)
     return pl.DataFrame(
         [
             {
-                "column": column,
-                "flagged by": "" if d.basis == pii.NOT_FLAGGED else d.reason,
-                "entity": d.entity,
-                "action": review.get(column, pii.Review()).action or DEFAULT_CHOICE,
-                "export does": d.action,
+                COLUMN: column,
+                FLAGGED_BY: "" if d.basis == pii.NOT_FLAGGED else d.reason,
+                ENTITY: d.entity,
+                ACTION: review.get(column, pii.Review()).action or DEFAULT_CHOICE,
+                EXPORT: d.action,
             }
             for column, d in decisions.items()
         ],
-        schema=dict.fromkeys(
-            ["column", "flagged by", "entity", "action", "export does"], pl.String
-        ),
-    ).sort(pl.col("export does") == pii.KEEP, maintain_order=True)
+        schema=dict.fromkeys([COLUMN, FLAGGED_BY, ENTITY, ACTION, EXPORT], pl.String),
+    ).sort(pl.col(EXPORT) == pii.KEEP, maintain_order=True)
 
 
 def save_actions(project_id: str, alias: str, actions: dict[str, str]) -> None:
@@ -102,9 +119,7 @@ def _scan(project_id: str, alias: str, data: pl.DataFrame, use_model: bool) -> i
 
 
 @st.dialog("PII review", width="large")
-def pii_review_dialog(
-    project_id: str, alias: str, data: pl.DataFrame, key_col: str | None = None
-) -> None:
+def pii_review_dialog(project_id: str, alias: str, data: pl.DataFrame) -> None:
     """Review which columns of ``alias`` hold personal data and what to do."""
     key = f"pii_review_{alias}"
     st.caption(
@@ -123,24 +138,24 @@ def pii_review_dialog(
             logger.exception("PII scan failed for %s", alias)
             st.error(f"The scan failed: {e}")
 
-    table = review_table(project_id, alias, data, key_col)
+    table = review_table(project_id, alias, data, key_columns(project_id, alias))
     edited = st.data_editor(
         table,
         column_config={
-            "column": st.column_config.TextColumn("Column"),
-            "flagged by": st.column_config.TextColumn("Flagged by"),
-            "entity": st.column_config.TextColumn("Looks like"),
-            "action": st.column_config.SelectboxColumn(
+            COLUMN: st.column_config.TextColumn("Column"),
+            FLAGGED_BY: st.column_config.TextColumn("Flagged by"),
+            ENTITY: st.column_config.TextColumn("Looks like"),
+            ACTION: st.column_config.SelectboxColumn(
                 "Action",
                 options=[DEFAULT_CHOICE, *pii.ACTIONS],
                 required=True,
                 help=_ACTION_HELP,
             ),
-            "export does": st.column_config.TextColumn(
+            EXPORT: st.column_config.TextColumn(
                 "Export does", help="What a de-identified export does today"
             ),
         },
-        disabled=["column", "flagged by", "entity", "export does"],
+        disabled=[COLUMN, FLAGGED_BY, ENTITY, EXPORT],
         hide_index=True,
         width="stretch",
         key=f"{key}_editor",
@@ -152,6 +167,6 @@ def pii_review_dialog(
         icon=":material/warning:",
     )
     if st.button("Save", type="primary", key=f"{key}_save"):
-        rows = pl.DataFrame(edited).select("column", "action").iter_rows()
+        rows = pl.DataFrame(edited).select(COLUMN, ACTION).iter_rows()
         save_actions(project_id, alias, dict(rows))
         st.rerun()
