@@ -20,9 +20,20 @@ This document tracks user-facing changes and improvements to help data managers,
 
 ## Unreleased
 
-Testers can try these changes in the 1.3.0a7 pre-release on [Test PyPI](https://test.pypi.org/project/datasure/).
+Testers can try these changes in the 1.3.0a9 pre-release on [Test PyPI](https://test.pypi.org/project/datasure/).
 
 ### New Features
+
+#### Project Overview: one page to share with PIs and donors
+
+A new **Project Overview** page sums up the whole project on one screen. Turn it on in the new **Summary Report** section of **Configure Checks**, give it a title and a short description, and choose which check pages it includes. It then appears at the top of **DQA Reports**. It shows totals only: it never shows individual records, respondent or enumerator IDs, GPS points, free text, column names or reviewer names.
+
+- **Across all surveys**: interviews, progress against the combined target, and issues found, resolved and still open, with their change over the comparison period chosen on Summary
+- **A card for each page**: progress against its target, the latest submission, issues still open and resolved, and the backcheck error rate
+- **Review effort**: corrections logged, backcheck attributions, the number of reviewers and the days with review activity
+- **Fieldwork activity**: a calendar of interviews and corrections by day, with field end dates marked, the number of fieldwork days, interviews per fieldwork day and the busiest day
+- **Survey details** for one page at a time: a progress chart with the schedule to the field end date and where the current pace leads, issues resolved and still open by check, backcheck figures and effort by action
+- **Breakdowns**: choose up to three columns per page, such as district or treatment arm, to see submissions, share and open issues by group. When the page's target comes from a tracking file or master list, the table also shows each group's target and % of target. Groups smaller than the **Suppression threshold** (5 by default) are hidden to protect respondents, and identifier, GPS and free-text columns can't be chosen
 
 #### A redesigned Import page built around your datasets
 
