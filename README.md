@@ -47,6 +47,10 @@ uv tool install datasure
 uv tool update-shell
 ```
 
+To let the PII review find names and places in text, install the optional
+`pii` extra instead (larger install, plus a 1.2 GB model downloaded on
+request): `uv tool install "datasure[pii]"`.
+
 ### Step 3: Verify installation
 
 ```bash

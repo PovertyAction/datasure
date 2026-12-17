@@ -42,6 +42,7 @@ from datasure.processing.form_dictionary import (
     build_form_dictionary,
     sentinels_from_missing_codes,
 )
+from datasure.processing.pii import ACTIONS as PII_ACTIONS
 from datasure.surveycto.codebook import (
     add_sheet,
     choice_list_name,
@@ -120,7 +121,15 @@ def dataset_mode(source: str, stored: str | None, filename: str | None = None) -
 
 # --- The dictionary ----------------------------------------------------------
 
-VARIABLE_FIELDS = ("variable", "label", "type", "choices", "relevance", "pii")
+VARIABLE_FIELDS = (
+    "variable",
+    "label",
+    "type",
+    "choices",
+    "relevance",
+    "pii",
+    "pii_action",
+)
 CHOICE_FIELDS = ("list_name", "value", "label")
 
 
@@ -128,7 +137,9 @@ CHOICE_FIELDS = ("list_name", "value", "label")
 class Variable:
     """One variable's dictionary row.
 
-    ``pii`` is ``"yes"``, ``"no"`` or ``""`` (not known). ``from_template``
+    ``pii`` is ``"yes"``, ``"no"`` or ``""`` (not known). ``pii_action`` is
+    what a de-identified export does with the column (one of
+    ``processing.pii.ACTIONS``), ``""`` when not chosen. ``from_template``
     names the fields whose value came from the template.
     """
 
@@ -138,6 +149,7 @@ class Variable:
     choices: str = ""
     relevance: str = ""
     pii: str = ""
+    pii_action: str = ""
     from_template: frozenset[str] = frozenset()
 
 
@@ -623,6 +635,13 @@ def _variable_issues(
             )
         if row["pii"] and row["pii"].lower() not in _PII_VALUES:
             add(WARNING, row, "pii must be yes or no, so DataSure ignores this value.")
+        if row["pii_action"] and row["pii_action"].strip().lower() not in PII_ACTIONS:
+            add(
+                WARNING,
+                row,
+                f"pii_action must be one of {', '.join(PII_ACTIONS)}, so DataSure "
+                "ignores this value.",
+            )
     return issues
 
 
@@ -820,6 +839,7 @@ _OVERLAY_COLUMNS = (
     "choices",
     "relevance",
     "pii",
+    "pii_action",
     "list_name",
     "value",
 )
@@ -831,6 +851,10 @@ def _ensure_overlay_table(conn: duckdb.DuckDBPyConnection) -> None:
         f"CREATE TABLE IF NOT EXISTS {OVERLAY_TABLE} "
         f"(alias VARCHAR, sheet VARCHAR, row INTEGER, {columns})"
     )
+    # Tables made before pii_action existed.
+    conn.execute(
+        f"ALTER TABLE {OVERLAY_TABLE} ADD COLUMN IF NOT EXISTS pii_action VARCHAR"
+    )
 
 
 def save_overlay(project_id: str, alias: str, template: Template) -> None:
@@ -840,7 +864,7 @@ def save_overlay(project_id: str, alias: str, template: Template) -> None:
         + ["", ""]
         for r in template.variables
     ] + [
-        [alias, CHOICES_SHEET, r["row"], "", r["label"], "", "", "", ""]
+        [alias, CHOICES_SHEET, r["row"], "", r["label"], "", "", "", "", ""]
         + [r["list_name"], r["value"]]
         for r in template.choices
     ]
@@ -866,6 +890,7 @@ def load_overlay(project_id: str, alias: str) -> Template | None:
     if not duckdb_table_exists(project_id, OVERLAY_TABLE, "logs"):
         return None
     with duckdb.connect(database_path(project_id, "logs")) as conn:
+        _ensure_overlay_table(conn)
         rows = conn.execute(
             f"SELECT sheet, row, {', '.join(_OVERLAY_COLUMNS)} FROM {OVERLAY_TABLE} "
             "WHERE alias = ? ORDER BY sheet DESC, row",
@@ -907,7 +932,13 @@ def _pii(value: str) -> str:
 
 
 def _cell(row: dict, name: str) -> str:
-    return _pii(row.get(name, "")) if name == "pii" else row.get(name, "")
+    value = row.get(name, "")
+    if name == "pii":
+        return _pii(value)
+    if name == "pii_action":
+        value = value.strip().lower()
+        return value if value in PII_ACTIONS else ""
+    return value
 
 
 def apply_overlay(auto: DataDictionary, template: Template) -> DataDictionary:
@@ -1090,7 +1121,7 @@ def _overlaid_form(
         entry = built["variables"][variable.variable]
         marked = variable.from_template
         list_changed = "choices" in marked or variable.choices in template_lists
-        if marked - {"pii"} or list_changed:
+        if marked - {"pii", "pii_action"} or list_changed:
             survey = entry["survey"] = entry["survey"] or {
                 "group_path": "",
                 "relevance": None,
@@ -1423,6 +1454,14 @@ _TEMPLATE_INSTRUCTIONS = [
         "pii",
         "yes or no: whether the variable holds personal information. Overrides "
         "DataSure's rule-based flag",
+    ],
+    [
+        VARIABLES_SHEET,
+        "pii_action",
+        "What a de-identified export does with the variable: "
+        f"{', '.join(PII_ACTIONS)}. Blank masks a variable flagged as personal "
+        "information and keeps the others. A choice made in Prepare Data > "
+        "PII review replaces this one",
     ],
     [CHOICES_SHEET, "", "One row per code of each choice list"],
     [CHOICES_SHEET, "list_name", "The list's name, as the Variables sheet names it"],

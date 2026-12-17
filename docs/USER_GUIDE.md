@@ -362,6 +362,7 @@ Each dataset has one of these modes:
 | `choices` | The name of the variable's list in the Choices sheet |
 | `relevance` | When the variable is asked, in SurveyCTO syntax, such as `${consent} = 1`. Summary stats count only the rows where it holds, with the project's missing codes counted apart from the answers |
 | `pii` | `yes` or `no`. Overrides DataSure's rule-based PII flag |
+| `pii_action` | What a de-identified replication package does with the variable: `keep`, `drop`, `mask`, `hash`, `code` or `text` (see [PII Review](#pii-review)). A choice made in the PII review replaces it |
 
 The **Choices** sheet (optional) has one row per code: `list_name`, `value`
 (the code stored in the data) and `label`.
@@ -409,6 +410,7 @@ Warnings allow saving:
   that doesn't enclose the variable). Summary stats count every row for that
   variable
 - a `pii` value other than yes or no. DataSure ignores it
+- a `pii_action` DataSure doesn't know. DataSure ignores it
 
 **New form versions.** The dictionary always uses the latest form version
 DataSure has stored, and your template is applied again by variable name.
@@ -695,6 +697,47 @@ straight away.
 step last made. Pattern steps also get a comment showing the pattern. A new
 name Stata can't use is written as its Stata name; see
 [Stata variable names](#stata-variable-names).
+
+#### PII Review
+
+**PII review** lists every column of the dataset
+with what flagged it as personal information and what a de-identified
+replication package does with it. It never changes your data in DataSure:
+the actions apply when a package is built (see
+[Step 7](#step-7-replication-package)).
+
+A column is flagged by:
+
+- your data dictionary: the form's PII rules, or a template's `pii` column
+- its name (`resp_name`, `phone`, `telefono`, `village`...)
+- its values: emails, phone numbers, payment card numbers, IBANs, US Social
+  Security numbers, IP addresses and links
+- for a SurveyCTO dataset, being a text question that no scan has read yet
+
+Click **Scan for PII** to save what the scan finds. Choose an **Action** per
+column and click **Save**:
+
+| Action | What the package holds |
+| --- | --- |
+| `(default)` | A flagged column is masked; any other is kept |
+| `keep` | The column as it is |
+| `drop` | No column |
+| `mask` | A label, such as `[PERSON]`, in place of every value |
+| `hash` | A pseudonym per value, such as `PERSON_3fa1b9c2`, the same each time the package is built, so counts and joins still work |
+| `code` | A numbered code per value, such as `PERSON_001` |
+| `text` | The value with the names, phone numbers and emails found inside it replaced by labels. For free-text answers |
+
+Missing values stay missing. The survey key is always kept.
+
+**Names and places in text.** Out of the box, the scan and the `text` action
+find what follows a pattern. To also find names and places, install DataSure
+with the `pii` extra (`uv tool install "datasure[pii]"`), then click
+**Download model** in the dialog (about 1.2 GB, once, from Hugging Face).
+The model runs on your computer; no data leaves it.
+
+**De-identified is not anonymous.** The review covers direct identifiers. A
+combination of the remaining columns, such as age, village and occupation,
+can still identify someone, so review the data before you share it.
 
 #### Change Log
 
@@ -1347,10 +1390,27 @@ on the "hhid" column.
 
 On the **Export Replication Package** page, select a check page under **Page
 Name**, review **Selected page details** and **What's inside the zip?**, then
-click **Build Replication Package**. Confirm the PII notice and click
+click **Build Replication Package**, then
 **Download replication package (.zip)**. See
 [Correction Audit Trail](#correction-audit-trail) for the **Exclude reviewer
 names** option.
+
+#### Personal information
+
+The package is **de-identified** unless you tick **Include personal data
+(PII)**. Each column gets the action chosen in
+[PII Review](#pii-review), and a flagged column with no action is masked.
+The actions are applied to the raw, prepared and corrected data, the
+correction log and the preparation log before anything else is built, so no
+data file, codebook or script in the package holds a redacted value. The
+file name ends `_deidentified`, and the README lists what was done to each
+column. The scripts run on the de-identified raw data; a preparation step
+that reads a redacted column is listed in a warning after the build, because
+it may not give the same result.
+
+With **Include personal data (PII)** ticked the data goes out as it is,
+`4_output/3_logs/pii_decisions.csv` lists each column's action, and you must
+confirm you are downloading to an encrypted, access-controlled location.
 
 #### Data dictionary
 
@@ -2945,8 +3005,8 @@ package.
 ### Completing the Demo
 
 The demo ends on its last step, the Export Replication Package page (step 7
-of 7). After you click **Build Replication Package** and check the PII
-confirmation box:
+of 7). After you click **Build Replication Package** (and, for a package
+with personal data, check the PII confirmation box):
 
 - Balloons appear once per demo run
 - A **Demo Complete!** message is shown, with two options:

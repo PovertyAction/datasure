@@ -1,0 +1,520 @@
+"""PII detection, decisions and redaction, and the replication package's gate.
+
+Real DuckDB files. All data here is made up.
+"""
+
+import io
+import zipfile
+
+import polars as pl
+import pytest
+
+from datasure.connectors.local import FileConfig, import_local_file
+from datasure.processing import data_dictionary as dd
+from datasure.processing import pii
+from datasure.processing.pii import Decision, Detection, Redactor, Review, Span
+from datasure.replication.package_builder import (
+    REDACTED,
+    _redact_prep_log,
+    build_replication_package,
+)
+from datasure.utils.duckdb_utils import duckdb_get_table, duckdb_save_table
+from datasure.utils.import_log import save_dictionary_settings, save_local_dataset
+from tests.processing.test_data_dictionary import workbook
+
+PROJECT = "proj"
+
+
+@pytest.fixture(autouse=True)
+def mock_database_functions():
+    """Use real DuckDB files instead of the conftest mocks."""
+
+
+@pytest.fixture(autouse=True)
+def project_dirs(isolated_cache):
+    for folder in ("settings", "data"):
+        (isolated_cache / PROJECT / folder).mkdir(parents=True)
+
+
+class TestPatterns:
+    @pytest.mark.parametrize(
+        ("text", "label"),
+        [
+            ("write to rosa.mendez@example.org today", pii.EMAIL),
+            ("call +254 712 345 678", pii.PHONE),
+            ("card 4111 1111 1111 1111", "CREDIT_CARD"),
+            ("pay GB82 WEST 1234 5698 7654 32", "IBAN"),
+            ("ssn 536-90-4399", "US_SSN"),
+            ("from 192.168.10.4", "IP_ADDRESS"),
+            ("see https://example.org/a?b=1", "URL"),
+        ],
+    )
+    def test_finds(self, text, label):
+        assert [s.label for s in pii.find_patterns(text)] == [label]
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "card 4111 1111 1111 1112",  # fails the Luhn check
+            "born 2024-05-17",  # a date, not a phone number
+            "from 999.1.1.1",  # not an address
+            "plot of 12.5 acres, 3 cows",
+        ],
+    )
+    def test_leaves(self, text):
+        found = [s.label for s in pii.find_patterns(text)]
+        assert "CREDIT_CARD" not in found
+        assert pii.PHONE not in found or "1112" in text
+        assert "IP_ADDRESS" not in found
+
+    def test_bad_checksum_iban_is_not_an_iban(self):
+        assert "IBAN" not in [
+            s.label for s in pii.find_patterns("GB82 WEST 1234 5698 7654 33")
+        ]
+
+    def test_overlaps_merge_to_the_widest_label(self):
+        spans = [Span(0, 4, "PERSON"), Span(0, 11, "LOCATION"), Span(20, 25, "EMAIL")]
+        assert pii.merge_spans(spans) == [
+            Span(0, 11, "LOCATION"),
+            Span(20, 25, "EMAIL"),
+        ]
+
+    def test_redact_text_keeps_the_rest(self):
+        text = "Call Rosa on 0712345678 after lunch"
+        spans = [Span(5, 9, pii.PERSON), *pii.find_patterns(text)]
+        assert pii.redact_text(text, spans) == (
+            "Call [PERSON] on [PHONE_NUMBER] after lunch"
+        )
+
+
+class TestNameRule:
+    @pytest.mark.parametrize(
+        ("column", "entity"),
+        [
+            ("resp_name", pii.PERSON),
+            ("Phone2", pii.PHONE),
+            ("hh_latitude", pii.LOCATION),
+            ("deviceid", "ID"),
+            ("nombre_jefe", pii.PERSON),
+        ],
+    )
+    def test_flags(self, column, entity):
+        assert pii.name_rule(column) == entity
+
+    @pytest.mark.parametrize(
+        "column", ["filename", "age", "plot_size", "KEY", "cell1x"]
+    )
+    def test_leaves(self, column):
+        assert pii.name_rule(column) is None
+
+
+class _FakeModel:
+    """Tags every capitalised or listed word after the column-name prefix."""
+
+    def __init__(self, people=(), decoys=()):
+        self.people, self.decoys = people, decoys
+
+    def batch_extract_entities(self, texts, labels, **_):
+        results = []
+        for text in texts:
+            entities = {label: [] for label in labels}
+            for word in self.people:
+                at = text.find(word)
+                if at >= 0:
+                    entities["person"].append({"start": at, "end": at + len(word)})
+            for word in self.decoys:
+                at = text.find(word)
+                if at >= 0:
+                    span = {"start": at, "end": at + len(word)}
+                    entities["person"].append(span)
+                    entities["occupation"].append(span)
+            results.append({"entities": entities})
+        return results
+
+
+class TestModelSpans:
+    def test_offsets_are_those_of_the_text(self):
+        spans = pii.model_spans(["met Amina there"], _FakeModel(["Amina"]), "notes")
+        assert spans == [[Span(4, 9, pii.PERSON)]]
+
+    def test_decoys_and_lowercase_words_are_not_names(self):
+        model = _FakeModel(people=["husband"], decoys=["Farmer"])
+        assert pii.model_spans(["her husband is a Farmer"], model) == [[]]
+
+
+class TestDetect:
+    def test_names_patterns_and_model(self):
+        df = pl.DataFrame(
+            {
+                "resp_name": ["Amina", "Rosa"],
+                "contact": ["0712345678", "0798765432"],
+                "notes": ["we met Amina at the well", "Rosa was away from home"],
+                "crop": ["maize", "beans"],
+                "age": [34, 51],
+            }
+        )
+        found = pii.detect(df, _FakeModel(["Amina", "Rosa"]))
+        assert found == {
+            "resp_name": Detection(pii.NAME_SOURCE, pii.PERSON, 1.0, pii.DROP),
+            "contact": Detection(pii.PATTERN_SOURCE, pii.PHONE, 1.0, pii.DROP),
+            "notes": Detection(pii.MODEL_SOURCE, pii.PERSON, 1.0, pii.TEXT),
+        }
+
+    def test_a_pattern_inside_long_text_does_not_flag_the_column(self):
+        df = pl.DataFrame({"notes": ["she said to call 0712345678 after the harvest"]})
+        assert pii.detect(df) == {}
+
+
+class TestReview:
+    def test_round_trip_and_scan_keeps_actions(self):
+        pii.save_review(PROJECT, "hh", {"a": Review(action=pii.HASH, label="x")})
+        review = pii.merge_scan(
+            {"a": Detection(pii.NAME_SOURCE, pii.PERSON)},
+            pii.load_review(PROJECT, "hh"),
+            scanned=["a", "b"],
+        )
+        pii.save_review(PROJECT, "hh", review)
+        loaded = pii.load_review(PROJECT, "hh")
+        assert (loaded["a"].action, loaded["a"].source) == (pii.HASH, pii.NAME_SOURCE)
+        assert loaded["b"].source == "" and loaded["b"].scanned_at
+        assert pii.load_review(PROJECT, "other") == {}
+
+    def test_unknown_action_is_refused(self):
+        with pytest.raises(ValueError, match="Unknown PII action"):
+            pii.save_review(PROJECT, "hh", {"a": Review(action="shred")})
+
+    def test_delete(self):
+        pii.save_review(PROJECT, "hh", {"a": Review(action=pii.DROP)})
+        pii.delete_review(PROJECT, "hh")
+        assert pii.load_review(PROJECT, "hh") == {}
+
+
+DATA = pl.DataFrame(
+    {
+        "KEY": ["k1", "k2", "k3"],
+        "resp_name": ["Amina Yusuf", "Rosa Méndez", None],
+        "contact": ["0712345678", "0798765432", "0733222111"],
+        "village": ["Kpandai", "Kpandai", "Salaga"],
+        "notes": ["call 0712345678 later", "no answer", "moved away"],
+        "age": [34, 51, 28],
+    }
+)
+
+
+@pytest.fixture
+def upload(tmp_path):
+    path = tmp_path / "hh.csv"
+    DATA.write_csv(path)
+    save_local_dataset(PROJECT, FileConfig(alias="hh", filename=str(path)))
+    import_local_file(PROJECT, "hh", str(path))
+    return "hh"
+
+
+class TestDecisions:
+    def test_precedence(self, upload):
+        pii.save_review(
+            PROJECT,
+            upload,
+            {
+                "village": Review(action=pii.CODE),
+                "contact": Review(action=pii.KEEP),
+                "notes": Review(source=pii.MODEL_SOURCE, entity=pii.PERSON),
+            },
+        )
+        decisions = pii.pii_decisions(PROJECT, upload, DATA, protect=("KEY",))
+        assert {c: d.action for c, d in decisions.items()} == {
+            "KEY": pii.KEEP,
+            "resp_name": pii.MASK,  # its name, nobody decided
+            "contact": pii.KEEP,  # a pattern, but the reviewer chose
+            "village": pii.CODE,
+            "notes": pii.MASK,  # the saved model scan
+            "age": pii.KEEP,
+        }
+        assert decisions["resp_name"].basis == pii.UNDECIDED
+        assert decisions["resp_name"].label == "[PERSON]"
+        assert decisions["village"].basis == pii.CHOSEN
+
+    def test_template_yes_and_no_win_over_detections(self, upload):
+        template, issues = dd.read_template(
+            workbook(
+                [
+                    ["variable", "pii"],
+                    ["resp_name", "no"],
+                    ["age", "yes"],
+                ]
+            )
+        )
+        assert template is not None, issues
+        save_dictionary_settings(PROJECT, upload, dd.TEMPLATE, template)
+        decisions = pii.pii_decisions(PROJECT, upload, DATA)
+        assert decisions["resp_name"].action == pii.KEEP
+        assert decisions["age"].action == pii.MASK
+        assert decisions["contact"].action == pii.MASK  # not in the template
+
+    def test_template_action_is_used_until_the_review_chooses(self, upload):
+        template, _ = dd.read_template(
+            workbook(
+                [
+                    ["variable", "pii_action"],
+                    ["resp_name", "Hash"],
+                    ["age", "drop"],
+                    ["contact", "shred"],
+                ]
+            )
+        )
+        assert template is not None
+        issues = dd.check_overlay(template)
+        assert ["pii_action" in i.message for i in issues] == [True]
+        save_dictionary_settings(PROJECT, upload, dd.TEMPLATE, template)
+        decisions = pii.pii_decisions(PROJECT, upload, DATA)
+        assert decisions["resp_name"].action == pii.HASH
+        assert decisions["age"].action == pii.DROP
+        assert decisions["contact"].action == pii.MASK  # unknown action ignored
+
+        pii.save_review(PROJECT, upload, {"age": Review(action=pii.KEEP)})
+        assert pii.pii_decisions(PROJECT, upload, DATA)["age"].action == pii.KEEP
+
+    def test_review_dialog_table_and_save(self, upload):
+        from datasure.utils import pii_ui
+
+        table = pii_ui.review_table(PROJECT, upload, DATA, None)
+        rows = {r["column"]: r for r in table.iter_rows(named=True)}
+        assert rows["resp_name"]["action"] == pii_ui.DEFAULT_CHOICE
+        assert rows["resp_name"]["export does"] == pii.MASK
+        pii_ui.save_actions(
+            PROJECT, upload, {"resp_name": pii.HASH, "age": pii_ui.DEFAULT_CHOICE}
+        )
+        table = pii_ui.review_table(PROJECT, upload, DATA, None)
+        rows = {r["column"]: r for r in table.iter_rows(named=True)}
+        assert rows["resp_name"]["export does"] == pii.HASH
+        assert rows["age"]["action"] == pii_ui.DEFAULT_CHOICE
+
+    def test_removing_a_dataset_removes_its_review(self, upload):
+        from datasure.utils.import_log import remove_dataset
+
+        pii.save_review(PROJECT, upload, {"age": Review(action=pii.DROP)})
+        remove_dataset(PROJECT, upload)
+        assert pii.load_review(PROJECT, upload) == {}
+
+    def test_a_renamed_column_shares_its_source_decision(self, upload):
+        pii.save_review(PROJECT, upload, {"respondent": Review(action=pii.DROP)})
+        renamed = DATA.rename({"resp_name": "respondent"})
+        decisions = pii.pii_decisions(
+            PROJECT, upload, [renamed, DATA], sources={"respondent": "resp_name"}
+        )
+        assert decisions["respondent"].action == pii.DROP
+        assert decisions["resp_name"].action == pii.DROP
+
+
+def _redactor(**actions) -> Redactor:
+    decisions = {c: Decision(a, "[X]", pii.PERSON) for c, a in actions.items()}
+    maps = pii.build_code_maps([DATA], decisions)
+    return Redactor(decisions, salt="s3cret", code_maps=maps)
+
+
+class TestRedactor:
+    def test_every_action(self):
+        out = _redactor(
+            resp_name=pii.HASH,
+            contact=pii.DROP,
+            village=pii.CODE,
+            notes=pii.TEXT,
+            age=pii.MASK,
+            KEY=pii.KEEP,
+        ).frame(DATA)
+        assert out.columns == ["KEY", "resp_name", "village", "notes", "age"]
+        assert out["KEY"].to_list() == ["k1", "k2", "k3"]
+        names = out["resp_name"].to_list()
+        assert names[2] is None and names[0] != names[1]
+        assert all(n.startswith("PERSON_") and len(n) == 15 for n in names[:2])
+        codes = out["village"].to_list()
+        assert codes[0] == codes[1] != codes[2]
+        assert set(codes) == {"VILLAGE_001", "VILLAGE_002"}
+        assert out["notes"].to_list() == [
+            "call [PHONE_NUMBER] later",
+            "no answer",
+            "moved away",
+        ]
+        assert out["age"].to_list() == ["[X]"] * 3
+
+    def test_hash_is_stable_and_needs_the_salt(self):
+        first = _redactor(resp_name=pii.HASH).frame(DATA)["resp_name"]
+        again = _redactor(resp_name=pii.HASH).frame(DATA)["resp_name"]
+        assert first.to_list() == again.to_list()
+        other = Redactor({"resp_name": Decision(pii.HASH)}, salt="other").frame(DATA)
+        assert other["resp_name"][0] != first[0]
+
+    def test_hash_without_salt_and_code_without_map_mask(self):
+        decisions = {"resp_name": Decision(pii.HASH), "village": Decision(pii.CODE)}
+        out = Redactor(decisions).frame(DATA)
+        assert out["resp_name"].to_list() == [pii.DEFAULT_MASK] * 2 + [None]
+        assert out["village"].to_list() == [pii.DEFAULT_MASK] * 3
+
+    def test_code_maps_keep_earlier_codes(self):
+        decisions = {"village": Decision(pii.CODE)}
+        first = pii.build_code_maps([DATA], decisions)
+        more = DATA.with_columns(pl.lit("Yendi").alias("village"))
+        second = pii.build_code_maps([DATA, more], decisions, first)
+        assert {k: second["village"][k] for k in first["village"]} == first["village"]
+        assert second["village"]["Yendi"] == "VILLAGE_003"
+
+    def test_text_uses_the_model_for_names(self):
+        decisions = {"notes": Decision(pii.TEXT)}
+        data = pl.DataFrame({"notes": ["Amina said call 0712345678"]})
+        out = Redactor(decisions, model=_FakeModel(["Amina"])).frame(data)
+        assert out["notes"].to_list() == ["[PERSON] said call [PHONE_NUMBER]"]
+
+    def test_correction_log(self):
+        log = pl.DataFrame(
+            {
+                "KEY": ["k1", "k2", "k3"],
+                "column": ["resp_name", "contact", "age"],
+                "current_value": ["Amina Yusuf", "0712345678", "34"],
+                "new_value": ["Amina Y.", None, "35"],
+            }
+        )
+        out = _redactor(resp_name=pii.HASH, contact=pii.DROP).correction_log(log)
+        assert out["current_value"][0].startswith("PERSON_")
+        assert out["current_value"][0] != out["new_value"][0]
+        assert out.row(1) == ("k2", "contact", "[X]", None)
+        assert out.row(2) == ("k3", "age", "34", "35")
+
+
+class TestPrepLog:
+    def test_steps_on_redacted_columns_lose_their_values(self):
+        log = pl.DataFrame(
+            {
+                "action": ["remove row(s)", "transform column(s)", "remove row(s)"],
+                "description": ["drop Amina", "upper", "drop young"],
+                "prep_args": [
+                    '{"source_columns": ["resp_name"], "condition": "Amina Yusuf"}',
+                    '{"source_columns": ["resp_name"], "method": "upper"}',
+                    '{"source_columns": ["age"], "condition": "18"}',
+                ],
+            }
+        )
+        out, steps = _redact_prep_log(log, {"resp_name"})
+        assert steps == [1, 2]
+        assert "Amina" not in out.write_csv()
+        assert REDACTED in out["prep_args"][0]
+        assert out["description"].to_list()[1:] == ["upper", "drop young"]
+        assert out["prep_args"][2] == log["prep_args"][2]
+
+
+def _package(alias: str, **options) -> tuple[zipfile.ZipFile, list[str]]:
+    warnings: list[str] = []
+    data = build_replication_package(
+        project_id=PROJECT,
+        project_name="P",
+        survey_name="S",
+        alias=alias,
+        key_col="KEY",
+        on_warning=warnings.append,
+        **options,
+    )
+    return zipfile.ZipFile(io.BytesIO(data)), warnings
+
+
+def _everything(package: zipfile.ZipFile) -> str:
+    """Every text file, plus the values of every Parquet file."""
+    parts = []
+    for name in package.namelist():
+        content = package.read(name)
+        if name.endswith(".parquet"):
+            parts.append(pl.read_parquet(io.BytesIO(content)).write_csv())
+        elif not name.endswith(".xlsx"):
+            parts.append(content.decode())
+    return "\n".join(parts)
+
+
+SECRETS = ["Amina", "Yusuf", "Rosa", "Méndez", "0712345678", "0798765432", "Kpandai"]
+
+
+class TestPackageGate:
+    @pytest.fixture
+    def project(self, upload):
+        raw = duckdb_get_table(PROJECT, upload, "raw")
+        duckdb_save_table(PROJECT, raw, upload, "prep")
+        duckdb_save_table(
+            PROJECT,
+            pl.DataFrame(
+                {
+                    "action": ["remove row(s)"],
+                    "description": ["remove rows where resp_name is Rosa Méndez"],
+                    "prep_args": [
+                        '{"action": "remove row(s)", "source_columns": '
+                        '["resp_name"], "condition": "Rosa Méndez"}'
+                    ],
+                    "action_index": [0],
+                    "status": ["Failed"],
+                }
+            ),
+            f"prep_log_{upload}",
+            "logs",
+        )
+        duckdb_save_table(
+            PROJECT,
+            pl.DataFrame(
+                {
+                    "date": ["2026-01-01"],
+                    "KEY": ["k1"],
+                    "ID": ["1"],
+                    "action": ["modify value"],
+                    "column": ["resp_name"],
+                    "current_value": ["Amina Yusuf"],
+                    "new_value": ["Amina Yusuf Ali"],
+                    "reason": ["typo"],
+                }
+            ),
+            f"corr_log_{upload}",
+            "logs",
+        )
+        pii.save_review(
+            PROJECT,
+            upload,
+            {"village": Review(action=pii.CODE), "notes": Review(action=pii.TEXT)},
+        )
+        return upload
+
+    def test_de_identified_by_default(self, project):
+        package, warnings = _package(project)
+        text = _everything(package)
+        for secret in SECRETS:
+            assert secret not in text, secret
+        final = pl.read_parquet(
+            io.BytesIO(
+                package.read("replication_p_s/3_data/3_final/s_corrected.parquet")
+            )
+        )
+        assert final["KEY"].to_list() == ["k1", "k2", "k3"]
+        assert final["resp_name"].to_list() == ["[PERSON]", "[PERSON]", None]
+        assert final["age"].to_list() == [34, 51, 28]
+        assert final["notes"][0] == "call [PHONE_NUMBER] later"
+        assert "VILLAGE_00" in final["village"][0]
+        readme = package.read("replication_p_s/README.md").decode()
+        assert "## De-identification" in readme
+        assert "- `resp_name`: mask" in readme
+        assert any("Preparation steps 1" in w for w in warnings)
+        assert not any(n.endswith("pii_decisions.csv") for n in package.namelist())
+
+    def test_salt_is_not_made_or_exported_without_a_hash(self, project):
+        package, _ = _package(project)
+        assert duckdb_get_table(PROJECT, "pii_salt", "logs").is_empty()
+        assert not any("salt" in n for n in package.namelist())
+
+    def test_hash_never_exports_the_salt(self, project):
+        pii.save_review(PROJECT, project, {"resp_name": Review(action=pii.HASH)})
+        package, _ = _package(project)
+        salt = pii.get_or_create_pii_salt(PROJECT)
+        assert salt not in _everything(package)
+
+    def test_include_pii_keeps_the_data_and_lists_the_decisions(self, project):
+        package, _ = _package(project, include_pii=True)
+        text = _everything(package)
+        assert "Amina Yusuf" in text
+        decisions = package.read(
+            "replication_p_s/4_output/3_logs/pii_decisions.csv"
+        ).decode()
+        assert "resp_name,mask" in decisions and "Amina" not in decisions
+        readme = package.read("replication_p_s/README.md").decode()
+        assert "includes personally identifiable information" in readme

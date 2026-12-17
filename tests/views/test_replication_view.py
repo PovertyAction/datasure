@@ -119,6 +119,12 @@ class TestZipFilename:
     def test_already_lowercase_no_spaces(self):
         assert _zip_filename("project", "page") == "replication_project_page.zip"
 
+    def test_deidentified_package_says_so(self):
+        assert (
+            _zip_filename("project", "page", include_pii=False)
+            == "replication_project_page_deidentified.zip"
+        )
+
     def test_mixed_case_multiword(self):
         result = _zip_filename("ORS Zinc Trial", "Household HFCs")
         assert result == "replication_ors_zinc_trial_household_hfcs.zip"
@@ -592,7 +598,12 @@ class _ReloadHarness:
         _st.session_state["st_project_id"] = project_id
         _st.selectbox = MagicMock(return_value=selectbox_val)
         _st.button = MagicMock(return_value=button_val)
-        _st.checkbox = MagicMock(return_value=checkbox_val)
+        # A callable answers each checkbox by its label.
+        _st.checkbox = (
+            MagicMock(side_effect=checkbox_val)
+            if callable(checkbox_val)
+            else MagicMock(return_value=checkbox_val)
+        )
         if stop_raises:
             _st.stop.side_effect = StopIteration
         orig_cd = _st.cache_data
@@ -771,7 +782,9 @@ class TestPageSelector(_ReloadHarness):
 
 
 class TestDemoCompletion(_ReloadHarness):
-    """The demo ends here: the completion message shows once the PII box is ticked."""
+    """The demo ends here: a de-identified package ends it once built, a
+    package with PII once the PII box is ticked.
+    """
 
     def _reload_with_package(self, pii_confirmed):
         """Build the package; return the completion message mock."""
@@ -799,11 +812,44 @@ class TestDemoCompletion(_ReloadHarness):
 
         completion.assert_called_once_with()
 
-    def test_unconfirmed_package_does_not_end_the_demo(self):
-        """Without the PII confirmation the demo is not over yet."""
+    def test_deidentified_package_ends_the_demo_without_confirmation(self):
         completion = self._reload_with_package(pii_confirmed=False)
 
+        completion.assert_called_once_with()
+
+    def test_unconfirmed_package_with_pii_does_not_end_the_demo(self):
+        """Without the PII confirmation the demo is not over yet."""
+        completion = self._reload_with_package(
+            pii_confirmed=lambda label, **_: label.startswith("Include personal")
+        )
+
         completion.assert_not_called()
+
+
+class TestIncludePii(_ReloadHarness):
+    """Packages are de-identified unless the user asks for PII."""
+
+    @pytest.mark.parametrize("include", [False, True])
+    def test_choice_reaches_the_builder_and_the_filename(self, include):
+        build = MagicMock(return_value=b"zip")
+        try:
+            self._reload(
+                selectbox_val="Household HFCs",
+                button_val=True,
+                checkbox_val=include,
+                extra_patches=(
+                    patch(
+                        "datasure.replication.package_builder.build_replication_package",
+                        build,
+                    ),
+                ),
+            )
+            filename = _st.session_state["_replication_filename"]
+        finally:
+            _st.session_state.pop("_replication_zip", None)
+            _st.session_state.pop("_replication_filename", None)
+        assert build.call_args.kwargs["include_pii"] is include
+        assert filename.endswith("_deidentified.zip") is not include
 
 
 class TestRenderStataNames:

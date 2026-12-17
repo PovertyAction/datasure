@@ -21,9 +21,26 @@ from datasure.processing.data_dictionary import (
     dataset_dictionary,
     dictionary_workbook,
 )
+from datasure.processing.pii import (
+    CODE,
+    HASH,
+    TEXT,
+    Redactor,
+    build_code_maps,
+    decisions_table,
+    get_or_create_pii_salt,
+    load_code_maps,
+    load_model,
+    model_downloaded,
+    pii_decisions,
+    save_code_maps,
+)
 from datasure.replication.codebook import final_columns, generate_codebook
 from datasure.replication.data_dict import generate_data_dict
 from datasure.replication.prep_script_generator import (
+    _cols,
+    _names,
+    _parse_prep_args,
     generate_prepare_data_script,
     prep_log_source_names,
 )
@@ -271,6 +288,44 @@ def _serialize_prep_args(x: object) -> str | None:
         return str(x)
 
 
+REDACTED = "[REDACTED]"
+
+
+def _redact_prep_log(
+    prep_log: pl.DataFrame, redacted: set[str]
+) -> tuple[pl.DataFrame, list[int]]:
+    """Return the prep log without the values of steps on redacted columns.
+
+    A step that reads or writes a redacted column loses its ``value`` and
+    ``condition`` (a remove-rows condition can quote a name) and its
+    description. Returns the log and the numbers of the steps on redacted
+    columns, which the scripts may not reproduce.
+    """
+    if prep_log.is_empty() or "prep_args" not in prep_log.columns or not redacted:
+        return prep_log, []
+    rows, touched = [], []
+    for number, row in enumerate(prep_log.iter_rows(named=True), start=1):
+        args = _parse_prep_args(row.get("prep_args") or "{}")
+        if redacted & {*_cols(args), *_names(args.get("column_names"))}:
+            touched.append(number)
+            if args.get("value") or args.get("condition"):
+                args = {
+                    **args,
+                    "value": REDACTED if args.get("value") else args.get("value"),
+                    "condition": REDACTED
+                    if args.get("condition")
+                    else args.get("condition"),
+                }
+                row = {**row, "prep_args": json.dumps(args)}
+                if "description" in row:
+                    row["description"] = f"{row.get('action')}: {REDACTED}"
+        elif not isinstance(row["prep_args"], str):
+            row = {**row, "prep_args": _serialize_prep_args(row["prep_args"])}
+        rows.append(row)
+    schema = {**prep_log.schema, "prep_args": pl.String}
+    return pl.DataFrame(rows, schema=schema), touched
+
+
 def build_replication_package(
     project_id: str,
     project_name: str,
@@ -285,6 +340,8 @@ def build_replication_package(
     on_warning: Callable[[str], None] | None = None,
     stata_name_edits: Mapping[str, str] | None = None,
     include_data_dict: bool = False,
+    include_pii: bool = False,
+    pii_model: object | None = None,
 ) -> bytes:
     """Build the Stata replication package and return it as zip bytes.
 
@@ -330,6 +387,17 @@ def build_replication_package(
         When ``True``, add ``1_docs/2_codebooks/data-dict.yaml``, built from
         the same data dictionary as the codebook (``data_dict``), and list it
         in the README. Off by default.
+    include_pii : bool
+        When ``False`` (the default), the package is de-identified: each
+        column's decision (``processing.pii.pii_decisions``) is applied to
+        the raw, prepped and corrected data and to both logs before anything
+        is generated, so no file or script holds a redacted value. When
+        ``True`` the data goes out as it is, with the decisions listed in
+        ``4_output/3_logs/pii_decisions.csv``.
+    pii_model : object | None
+        The value-scan model, which lets the ``text`` action find names and
+        places. By default the installed model is loaded when a column needs
+        it; without one, ``text`` replaces only what the patterns find.
 
     Returns
     -------
@@ -372,6 +440,47 @@ def build_replication_package(
     _step(f"Correction log loaded — {correction_log.height:,} entries")
 
     n_by_action = _action_summary(correction_log)
+
+    decisions = pii_decisions(
+        project_id,
+        alias,
+        [corrected_df, prepped_df, raw_df],
+        protect=(key_col,),
+        raw=raw_df,
+        sources=prep_log_source_names(prep_log),
+    )
+    pii_actions = None
+    if not include_pii:
+        # The salt and the code maps are only read, or made, when a column
+        # needs them.
+        actions = {d.action for d in decisions.values()}
+        code_maps = {}
+        if CODE in actions:
+            code_maps = build_code_maps(
+                [raw_df, prepped_df, corrected_df],
+                decisions,
+                load_code_maps(project_id, alias),
+            )
+            save_code_maps(project_id, alias, code_maps)
+        salt = get_or_create_pii_salt(project_id) if HASH in actions else None
+        if pii_model is None and TEXT in actions and model_downloaded():
+            pii_model = load_model()
+        redactor = Redactor(decisions, salt, code_maps, pii_model)
+        raw_df = redactor.frame(raw_df)
+        prepped_df = redactor.frame(prepped_df)
+        corrected_df = redactor.frame(corrected_df)
+        correction_log = redactor.correction_log(correction_log)
+        prep_log, steps = _redact_prep_log(prep_log, set(redactor.redacted_columns))
+        pii_actions = {c: decisions[c].action for c in redactor.redacted_columns}
+        _step(f"De-identified — {len(pii_actions):,} columns redacted")
+        if steps and on_warning is not None:
+            on_warning(
+                "Preparation steps "
+                + ", ".join(str(n) for n in steps)
+                + " use a redacted column. The package's scripts run on the "
+                "de-identified data, so these steps may not give the same "
+                "result when re-run. The bundled datasets are correct."
+            )
 
     name_map = package_name_map(raw_df.columns, prep_log, stata_name_edits)
     if name_map:
@@ -465,6 +574,7 @@ def build_replication_package(
         include_scto_form=scto_form_xlsx is not None,
         include_form_dictionary=dictionary is not None,
         include_data_dict=include_data_dict,
+        pii_actions=pii_actions,
     )
     _step("README generated")
 
@@ -578,6 +688,11 @@ def build_replication_package(
         zf.writestr(f"{root}/4_output/2_figures/.gitkeep", "")
         zf.writestr(f"{root}/4_output/3_logs/correction_log.csv", correction_log_csv)
         zf.writestr(f"{root}/4_output/3_logs/prep_log.csv", prep_log_csv)
+        if include_pii:
+            zf.writestr(
+                f"{root}/4_output/3_logs/pii_decisions.csv",
+                decisions_table(decisions).write_csv(),
+            )
 
     logger.info("Zip assembled: %s", root)
     _step("Zip file assembled")

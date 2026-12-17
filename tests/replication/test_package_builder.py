@@ -77,6 +77,10 @@ def no_form_dictionary():
             "datasure.replication.package_builder.dataset_dictionary",
             return_value=None,
         ) as build,
+        patch(
+            "datasure.replication.package_builder.pii_decisions",
+            return_value={},
+        ),
     ):
         yield build
 
