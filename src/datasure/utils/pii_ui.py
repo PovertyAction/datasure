@@ -247,7 +247,7 @@ def _indirect_tab(project_id: str, alias: str, data: pl.DataFrame) -> None:
         "Quasi-identifiers",
         options,
         default=[q for q in saved.qis if q in options]
-        or disclosure.suggest_quasi_identifiers(data, exclude=keys),
+        or disclosure.suggest_quasi_identifiers(data, exclude={*keys, *moved}),
         key=f"{key}_qis",
         help="Suggested from the column names. Add or remove as you know the data.",
     )

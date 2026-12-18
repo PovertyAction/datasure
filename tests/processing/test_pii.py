@@ -630,6 +630,22 @@ class TestPackageGate:
         )
         assert _aliases(steps, {"y"}) == {"y", "mid", "lat"}
 
+    def test_half_a_gps_point_is_emptied_with_a_warning(self):
+        from datasure.replication.package_builder import _move_gps
+
+        raw = pl.DataFrame({"KEY": ["k1"], "lat": [9.4], "lon": [1.0]})
+        final = raw.drop("lon")
+        settings = sp.SpatialSettings("lat", "lon", sp.DISPLACE)
+        warnings: list[str] = []
+        (raw_out, final_out), _, actions = _move_gps(
+            settings, [raw, final], pl.DataFrame(), {}, "salt", "KEY", warnings.append
+        )
+        assert final_out["lat"].to_list() == [None]
+        assert raw_out["lat"][0] not in (None, 9.4)
+        assert len(warnings) == 1 and "`lat` was emptied" in warnings[0]
+        assert actions["lat"].startswith("emptied where the other coordinate")
+        assert actions["lon"].startswith("displaced")
+
     def test_salt_is_not_made_or_exported_without_a_hash(self, project):
         package, _ = _package(project)
         assert duckdb_get_table(PROJECT, "pii_salt", "logs").is_empty()

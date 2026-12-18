@@ -415,9 +415,23 @@ def _move_gps(
     the README. A record moves the same way in every table.
     """
     out, columns, blanked = [], set(), 0
+    actions = dict.fromkeys(settings.columns, settings.describe())
     for frame in frames:
         local = settings.for_columns(frame.columns, sources)
         columns |= set(local.columns)
+        # Half a point can't be moved: ``spatial.apply`` blanks it.
+        halves = dict(zip(local.columns, settings.columns, strict=True))
+        present = [c for c in halves if c in frame.columns]
+        if len(present) == 1:
+            warn(
+                f"`{present[0]}` was emptied in a table of the package: its "
+                "other GPS coordinate is not in that table, so the point "
+                "could not be moved."
+            )
+            actions[halves[present[0]]] = (
+                "emptied where the other coordinate is missing; otherwise "
+                + settings.describe()
+            )
         # The raw data has the key under the name it was imported with.
         key = key_col
         if key not in frame.columns and sources.get(key) in frame.columns:
@@ -439,7 +453,7 @@ def _move_gps(
                 f"{left_out:,} correction log entries on GPS coordinates were "
                 "left out of the package."
             )
-    return out, correction_log, dict.fromkeys(settings.columns, settings.describe())
+    return out, correction_log, actions
 
 
 def build_replication_package(
