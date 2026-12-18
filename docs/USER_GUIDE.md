@@ -706,6 +706,12 @@ replication package does with it. It never changes your data in DataSure:
 the actions apply when a package is built (see
 [Step 7](#step-7-replication-package)).
 
+The top of the dialog says where the dataset stands: how many flagged
+columns are masked by default, whether indirect identifiers were reviewed,
+and what happens to GPS coordinates. A line marked with an error icon needs
+you. The Replication page shows the same lines before you build. Each tab
+has its own **Save**; the dialog stays open and the lines update.
+
 A column is flagged by:
 
 - your data dictionary: the form's PII rules, or a template's `pii` column
@@ -726,7 +732,6 @@ column and click **Save**:
 | `hash` | A pseudonym per value, such as `PERSON_3fa1b9c2`, the same each time the package is built, so counts and joins still work |
 | `code` | A numbered code per value, named after the column, such as `RESP_NAME_001` |
 | `text` | The value with the names, phone numbers and emails found inside it replaced by labels. For free-text answers |
-
 | `study id` | A new study ID per value, shared by every dataset of the project (see [Study IDs](#study-ids)). For identifiers |
 
 Missing values stay missing. Identifier columns always get study IDs: this
@@ -748,9 +753,10 @@ are **quasi-identifiers**.
 
 On the **Indirect identifiers** tab:
 
-1. Choose the **Quasi-identifiers**. DataSure suggests columns by name (age,
-   sex, occupation, village, district...); add and remove as you know the
-   data.
+1. Choose the **columns that identify together**. DataSure suggests columns
+   by name (age, sex, occupation, village, district...); add and remove as
+   you know the data. The suggestion is not checked by a package until you
+   click **Save**.
 2. Set **k**, the fewest records that must share a combination of values
    (5 by default). DataSure shows how many records are below k and how many
    of them each quasi-identifier accounts for. Only counts are shown.
@@ -852,8 +858,9 @@ group**:
   always joins the `KEY` group
 - `101`, `"101"`, `101.0` and `101` followed by a space are the same value
 - **a column with another name needs you**: if the individual-level dataset
-  calls the household ID `household`, open its PII review and type `hhid`
-  in the **id group** column of that row. This sets the `study id` action
+  calls the household ID `household`, open its PII review and pick `hhid`
+  in the **ID group** column of that row, which lists the project's groups.
+  This sets the `study id` action
 - a column whose name marks it as an identifier, such as `nationalid`,
   gets study IDs of its own group unless you choose another action
 
@@ -866,12 +873,13 @@ Two limits to know:
   longer shows that the member belongs to household `101`. Keep the
   household ID as its own column in every dataset that needs it
 - an ID column you kept under another name and did not put in a group is
-  treated as any other column. Check the **id group** column of each
+  treated as any other column. Check the **ID group** column of each
   dataset before sharing
 
 **The crosswalk.** The link between the original identifiers and the study
 IDs stays in the project and is never put in a package. Under **Study ID
-crosswalk** on the Replication page you can:
+crosswalk: back up or restore** on the Replication page, above the build
+button, you can:
 
 - download it, to re-identify a package or to carry the study IDs to
   another computer. Keep it encrypted with the rest of the project's PII,

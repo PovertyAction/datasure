@@ -377,7 +377,9 @@ class Settings:
         ):
             return saved
         if not reviewer.strip():
-            raise ValueError("Set your Reviewer name to accept the remaining risk.")
+            raise ValueError(
+                "Type your name under Reviewer in the sidebar to accept the remaining risk."
+            )
         return replace(self, accepted_by=reviewer.strip(), accepted_at=now)
 
 

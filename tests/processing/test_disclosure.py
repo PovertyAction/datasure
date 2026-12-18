@@ -173,7 +173,7 @@ class TestSettings:
         assert settings.accepted(first, "B. Other", "t2") == first
         changed = Settings(qis=("age",), k=3).accepted(first, "B. Other", "t2")
         assert (changed.accepted_by, changed.accepted_at) == ("B. Other", "t2")
-        with pytest.raises(ValueError, match="Reviewer name"):
+        with pytest.raises(ValueError, match="under Reviewer"):
             settings.accepted(Settings(), " ", "t1")
 
     def test_tables_of_the_same_records_lose_the_same_cells(self):

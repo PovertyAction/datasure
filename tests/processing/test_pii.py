@@ -290,6 +290,41 @@ class TestDecisions:
         pii.save_review(PROJECT, upload, {"age": Review(action=pii.KEEP)})
         assert pii.pii_decisions(PROJECT, upload, DATA)["age"].action == pii.KEEP
 
+    def test_readiness_says_what_is_settled_and_what_is_not(self, upload):
+        from datasure.processing import disclosure
+        from datasure.utils import pii_ui
+
+        direct, indirect = pii_ui.readiness(PROJECT, upload, DATA)
+        assert direct[0] and "flagged column(s) masked by default" in direct[1]
+        assert indirect == (False, indirect[1]) and "not reviewed" in indirect[1]
+
+        settings = disclosure.Settings(qis=("village", "age"), k=2)
+        disclosure.save_settings(PROJECT, upload, settings)
+        settled, sentence = pii_ui.readiness(PROJECT, upload, DATA)[1]
+        assert not settled and "3 record(s) below k=2" in sentence
+
+        accepted = settings.accepted(disclosure.Settings(), "A. Reviewer", "t1")
+        disclosure.save_settings(PROJECT, upload, accepted)
+        settled, sentence = pii_ui.readiness(PROJECT, upload, DATA)[1]
+        assert settled and "accepted by A. Reviewer" in sentence
+
+        disclosure.save_settings(PROJECT, upload, disclosure.Settings(qis=("gone",)))
+        assert "no longer in the data" in pii_ui.readiness(PROJECT, upload, DATA)[1][1]
+
+    def test_id_groups_offered_and_an_action_chosen_outright_wins(self, upload):
+        from datasure.utils import pii_ui
+
+        choice = {"age": pii_ui.DEFAULT_CHOICE}
+        pii_ui.save_actions(PROJECT, upload, choice, {"age": "hhid"})
+        table = pii_ui.review_table(PROJECT, upload, DATA)
+        assert "hhid" in pii_ui.known_groups(PROJECT, upload, table)
+        # The group still sits in the row when the action changes to mask.
+        pii_ui.save_actions(PROJECT, upload, {"age": pii.MASK}, {"age": "hhid"})
+        assert pii.pii_decisions(PROJECT, upload, DATA)["age"].action == pii.MASK
+        assert "hhid" not in pii_ui.known_groups(
+            PROJECT, upload, pii_ui.review_table(PROJECT, upload, DATA)
+        )
+
     def test_review_dialog_table_and_save(self, upload):
         from datasure.utils import pii_ui
 

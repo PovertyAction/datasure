@@ -983,7 +983,10 @@ def check_study_ids(groups: Mapping[str, Mapping[str, str]]) -> None:
     """Raise StudyIdError unless every study ID stands for one value."""
     study_ids = [s for mapping in groups.values() for s in mapping.values()]
     if len(set(study_ids)) != len(study_ids):
-        raise StudyIdError("Two identifier values share a study ID.")
+        raise StudyIdError(
+            "Two identifier values share a study ID, so nothing was saved "
+            "and no package was built. Try again; if it repeats, report it."
+        )
 
 
 def save_study_ids(project_id: str, groups: Mapping[str, Mapping[str, str]]) -> None:

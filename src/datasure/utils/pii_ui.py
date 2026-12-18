@@ -16,6 +16,7 @@ import streamlit as st
 
 from datasure.processing import disclosure, pii, spatial
 from datasure.utils.reviewer import get_reviewer_name
+from datasure.utils.ui_utils import metric_row, queue_notice, show_queued_notices
 
 logger = logging.getLogger(__name__)
 
@@ -29,15 +30,22 @@ COLUMN, FLAGGED_BY, ENTITY, ACTION, EXPORT = (
 )
 RULE, VALUE = "rule", "value"
 GROUP = "id group"
+NOTICE_SCOPE = "pii_review"
 _ACTION_HELP = (
-    "What a de-identified export does with the column. **keep**: nothing. "
-    "**drop**: removes it. **mask**: replaces every value with a label. "
-    "**hash**: a stable pseudonym per value, so counts and joins still work. "
-    "**code**: a numbered code per value. **study id**: a new random ID per "
-    "value, the same in every dataset of the project. **text**: replaces the names, phone "
-    "numbers and emails found inside each value and keeps the rest. "
-    "**(default)** masks a flagged column and keeps the others."
+    "What a de-identified package does with the column. **(default)** masks "
+    "a flagged column and keeps the others. See **Which action to choose** "
+    "above the table."
 )
+_ACTION_GUIDE = """
+| The column holds | Choose | A value becomes |
+| --- | --- | --- |
+| Names, phone numbers, addresses nobody will analyse | **(default)** or **mask**, or **drop** to remove the column | `[PERSON]` |
+| An identifier that links records or datasets | **study id** | `S48392017` |
+| A category you analyse whose labels identify, such as enumerator or village | **code** | `VILLAGE_001` |
+| The same, when the value must match in other columns or datasets | **hash** | `PERSON_3fa1b9c2` |
+| Free-text answers | **text** | `met [PERSON] at the clinic` |
+| No personal data | **keep** | itself |
+"""
 
 
 def _model_controls(key: str) -> bool:
@@ -108,18 +116,19 @@ def save_actions(
 ) -> None:
     """Save the action chosen for each column, keeping what flagged it.
 
-    ``groups`` gives the ID group typed for a column. It is saved with the
-    ``study id`` action only when it is not the column's own default, so
-    an identifier of a check page, whose action is not a choice, keeps a
-    group typed for it.
+    ``groups`` gives the ID group picked for a column. Unless another
+    action was chosen, it sets the ``study id`` action, and it is saved only
+    when it is not the column's own default, so an identifier of a check
+    page, whose action is not a choice, keeps a group picked for it.
     """
     review = pii.load_review(project_id, alias)
     for column, action in actions.items():
         old = review.get(column, pii.Review())
         chosen = "" if action == DEFAULT_CHOICE else action
         label = old.label
-        group = (groups or {}).get(column, "").strip()
-        if group and group != pii.id_group(column):
+        group = ((groups or {}).get(column) or "").strip()
+        # Another action chosen outright wins over a group left in the row.
+        if chosen in ("", pii.STUDY_ID) and group and group != pii.id_group(column):
             chosen, label = pii.STUDY_ID, group
         elif chosen == pii.STUDY_ID:
             label = ""
@@ -127,6 +136,94 @@ def save_actions(
             chosen, label, old.source, old.entity, old.hit_rate, old.scanned_at
         )
     pii.save_review(project_id, alias, review)
+
+
+def known_groups(project_id: str, alias: str, table: pl.DataFrame) -> list[str]:
+    """Return the ID groups a column of ``alias`` can join: those of the
+    project's check pages, of its crosswalk and of this dataset's study IDs.
+    """
+    groups = {pii.id_group(c) for c in pii.id_columns(project_id, alias)}
+    groups |= set(pii.load_study_ids(project_id))
+    groups |= set(table[GROUP].drop_nulls())
+    return sorted(groups - {""})
+
+
+def _direct_status(table: pl.DataFrame) -> str:
+    masked = table.filter(
+        (pl.col(ACTION) == DEFAULT_CHOICE) & (pl.col(EXPORT) == pii.MASK)
+    ).height
+    study = table.filter(pl.col(EXPORT) == pii.STUDY_ID).height
+    chosen = table.filter(pl.col(ACTION) != DEFAULT_CHOICE).height
+    return (
+        f"**Direct identifiers:** {masked} flagged column(s) masked by default, "
+        f"{study} identifier column(s) given study IDs, {chosen} with an action "
+        "you chose."
+    )
+
+
+def _indirect_status(
+    project_id: str, alias: str, data: pl.DataFrame
+) -> tuple[bool, str]:
+    saved = disclosure.load_settings(project_id, alias)
+    head = "**Indirect identifiers:**"
+    if not saved.qis:
+        return False, (
+            f"{head} not reviewed. A package does not check whether columns "
+            "such as age, village and occupation single someone out together."
+        )
+    if not set(saved.qis) <= set(data.columns):
+        return False, f"{head} a saved column is no longer in the data. Review again."
+    after, _ = disclosure.apply(data, saved)
+    below = disclosure.risk(after, list(saved.qis), saved.k).below_k
+    if not below:
+        return True, (
+            f"{head} no record below k={saved.k} on {len(saved.qis)} column(s), "
+            "in the prepared data."
+        )
+    if saved.accepted_by:
+        return True, (
+            f"{head} {below:,} record(s) below k={saved.k}, accepted by "
+            f"{saved.accepted_by}."
+        )
+    return False, (
+        f"{head} {below:,} record(s) below k={saved.k}. No package is built "
+        "until you group values, blank them or accept the risk."
+    )
+
+
+def readiness(
+    project_id: str, alias: str, data: pl.DataFrame
+) -> list[tuple[bool, str]]:
+    """Return where ``alias`` stands for a de-identified package: one
+    (settled, sentence) per part of the review. Holds counts only.
+    """
+    table = review_table(project_id, alias, data, key_columns(project_id, alias))
+    lines = [(True, _direct_status(table)), _indirect_status(project_id, alias, data)]
+    gps = spatial.load_settings(project_id, alias)
+    if gps.active:
+        lines.append((True, f"**GPS:** coordinates {gps.describe()}."))
+    elif _guess(data.columns, ("latitude", "longitude")):
+        lines.append(
+            (
+                True,
+                "**GPS:** not displaced. Coordinate columns follow their action "
+                "under Direct identifiers, masked unless you chose another.",
+            )
+        )
+    return lines
+
+
+def render_readiness(project_id: str, alias: str, data: pl.DataFrame) -> None:
+    """Show ``readiness`` as a short list."""
+    for settled, sentence in readiness(project_id, alias, data):
+        icon = ":material/check_circle:" if settled else ":material/error:"
+        st.markdown(f"{icon} {sentence}")
+
+
+def _saved(message: str) -> None:
+    """Confirm a save and redraw the dialog, which stays open."""
+    queue_notice(NOTICE_SCOPE, "success", message)
+    st.rerun(scope="fragment")
 
 
 def _scan(project_id: str, alias: str, data: pl.DataFrame, use_model: bool) -> int:
@@ -142,25 +239,36 @@ def _scan(project_id: str, alias: str, data: pl.DataFrame, use_model: bool) -> i
 
 def _direct_tab(project_id: str, alias: str, data: pl.DataFrame) -> None:
     key = f"pii_review_{alias}"
-    st.caption(
-        "Choose what happens to each column when data leaves DataSure in a "
-        "de-identified replication package. Your data in DataSure is not "
-        "changed. A flagged column you don't decide on is masked."
-    )
     model_ready = _model_controls(key)
-    if st.button(":material/search: Scan for PII", key=f"{key}_scan"):
+    if st.button(
+        ":material/search: Scan for PII",
+        key=f"{key}_scan",
+        help="Saves what the scan finds. A flagged column you don't decide on is masked.",
+    ):
         try:
             with st.spinner("Scanning..."):
                 count = _scan(project_id, alias, data, model_ready)
-            st.success(f"Scan complete: {count} column(s) flagged.")
+            unread = (
+                ""
+                if model_ready
+                else " Names and places inside text were not read: the name "
+                "and place model is not installed."
+            )
+            st.success(
+                f"Scan complete: {count} column(s) flagged by name or value "
+                f"pattern.{unread}"
+            )
         except Exception as e:
             # UI boundary: a failed scan must not close the dialog.
             logger.exception("PII scan failed for %s", alias)
             st.error(f"The scan failed: {e}")
 
+    with st.expander("Which action to choose"):
+        st.markdown(_ACTION_GUIDE)
     table = review_table(project_id, alias, data, key_columns(project_id, alias))
     edited = st.data_editor(
         table,
+        height=220,
         column_config={
             COLUMN: st.column_config.TextColumn("Column"),
             FLAGGED_BY: st.column_config.TextColumn("Flagged by"),
@@ -171,14 +279,17 @@ def _direct_tab(project_id: str, alias: str, data: pl.DataFrame) -> None:
                 required=True,
                 help=_ACTION_HELP,
             ),
-            GROUP: st.column_config.TextColumn(
+            GROUP: st.column_config.SelectboxColumn(
                 "ID group",
+                # ponytail: only groups the project already has. A group
+                # of two columns that are on no check page needs free text.
+                options=["", *known_groups(project_id, alias, table)],
                 help=(
                     "For **study id**: identifier columns in the same group "
                     "share study IDs, in every dataset of the project, so "
                     "datasets still link. By default a column's group is its "
-                    "name. Type another column's group here when the same "
-                    "identifier has a different name in this dataset."
+                    "name. Pick another group when the same identifier has a "
+                    "different name in this dataset. This sets **study id**."
                 ),
             ),
             EXPORT: st.column_config.TextColumn(
@@ -190,21 +301,33 @@ def _direct_tab(project_id: str, alias: str, data: pl.DataFrame) -> None:
         width="stretch",
         key=f"{key}_editor",
     )
-    st.warning(
-        "De-identified is not anonymous. Combinations of the remaining "
-        "columns, such as age, location and occupation, can still identify "
-        "someone. Review the data before sharing it.",
-        icon=":material/warning:",
-    )
+    locked = table.filter(pl.col(FLAGGED_BY) == pii.STUDY_ID_REASON)[COLUMN].to_list()
+    if locked:
+        st.caption(
+            "Identifiers of a check page always get study IDs, so their "
+            "Action is not a choice."
+        )
     if st.button("Save", type="primary", key=f"{key}_save"):
         saved = pl.DataFrame(edited)
+        actions = dict(saved.select(COLUMN, ACTION).iter_rows())
+        ignored = [
+            c for c in locked if actions[c] not in (DEFAULT_CHOICE, pii.STUDY_ID)
+        ]
         save_actions(
             project_id,
             alias,
-            dict(saved.select(COLUMN, ACTION).iter_rows()),
+            actions | dict.fromkeys(ignored, DEFAULT_CHOICE),
             dict(saved.select(COLUMN, GROUP).fill_null("").iter_rows()),
         )
-        st.rerun()
+        if ignored:
+            queue_notice(
+                NOTICE_SCOPE,
+                "warning",
+                f"{', '.join(f'`{c}`' for c in ignored)}: an identifier of a "
+                "check page always gets study IDs. The action chosen for it "
+                "was not saved.",
+            )
+        _saved("Direct identifiers saved.")
 
 
 def rules_from_rows(rows: Iterable[dict]) -> tuple[dict[str, dict], list[str]]:
@@ -264,11 +387,11 @@ def _rules_editor(qis: list[str], saved: dict[str, dict], key: str):
 def _indirect_tab(project_id: str, alias: str, data: pl.DataFrame) -> None:
     key = f"pii_indirect_{alias}"
     st.caption(
-        "Quasi-identifiers are columns that identify someone only together: "
-        "a village, an age and an occupation can single out one person. "
-        "DataSure counts the records that share their combination with fewer "
-        "than k - 1 others, and a de-identified package is not built while "
-        "any remain, unless you accept that. Only counts are shown."
+        "Some columns identify someone only together: a village, an age and "
+        "an occupation can single out one person. Choose those columns and "
+        "k, the smallest group a record may be in. DataSure counts the "
+        "records in a smaller group, and builds no de-identified package "
+        "while any remain, unless you accept that. Only counts are shown."
     )
     saved = disclosure.load_settings(project_id, alias)
     keys = key_columns(project_id, alias)
@@ -276,7 +399,7 @@ def _indirect_tab(project_id: str, alias: str, data: pl.DataFrame) -> None:
     moved = spatial.load_settings(project_id, alias).columns
     options = [c for c in data.columns if c not in {*keys, *moved}]
     qis = st.multiselect(
-        "Quasi-identifiers",
+        "Columns that identify together (quasi-identifiers)",
         options,
         default=[q for q in saved.qis if q in options]
         or disclosure.suggest_quasi_identifiers(data, exclude={*keys, *moved}),
@@ -290,8 +413,19 @@ def _indirect_tab(project_id: str, alias: str, data: pl.DataFrame) -> None:
             value=saved.k,
             step=1,
             key=f"{key}_k",
+            help=(
+                "With k = 5, every record looks like at least 4 others on "
+                "the chosen columns. 5 is a common choice; use a higher k "
+                "for sensitive data."
+            ),
         )
     )
+    if qis and not saved.qis:
+        st.warning(
+            "Not saved yet. These columns are a suggestion: a package checks "
+            "them only after you save.",
+            icon=":material/error:",
+        )
     if not qis:
         st.info("Choose the quasi-identifiers to see the risk.")
         rules, errors, suppress = {}, [], False
@@ -315,10 +449,13 @@ def _indirect_tab(project_id: str, alias: str, data: pl.DataFrame) -> None:
         before = disclosure.risk(data, qis, k)
         after_data, cells = disclosure.apply(data, settings)
         after = disclosure.risk(after_data, qis, k)
-        c1, c2, c3 = st.columns(3)
-        c1.metric(f"Records below k={k}", f"{before.below_k:,}")
-        c2.metric("After grouping and blanking", f"{after.below_k:,}")
-        c3.metric("Values blanked", f"{cells:,}")
+        metric_row(
+            [
+                (f"Records below k={k}", f"{before.below_k:,}"),
+                ("After grouping and blanking", f"{after.below_k:,}"),
+                ("Values blanked", f"{cells:,}"),
+            ]
+        )
         st.dataframe(
             pl.DataFrame(
                 {
@@ -350,13 +487,13 @@ def _indirect_tab(project_id: str, alias: str, data: pl.DataFrame) -> None:
                 st.error(str(error))
                 return
         disclosure.save_settings(project_id, alias, settings)
-        st.rerun()
+        _saved("Indirect identifiers saved.")
 
 
 NO_COLUMN = "(none)"
 PREVIEW_ROWS = 2000  # the GPS tab redraws on every change
 _METHOD_LABELS = {
-    "": "Leave as it is",
+    "": "Don't move: use the action under Direct identifiers (masked by default)",
     spatial.DISPLACE: "Displace each point",
     spatial.AGGREGATE: "Replace with the centre of a grid cell",
 }
@@ -506,12 +643,17 @@ def _gps_tab(project_id: str, alias: str, data: pl.DataFrame) -> None:
             f"Estimate from the first {sample.height:,} of {data.height:,} rows. "
             "The export draws its own moves, so its figures will differ a little."
         )
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Points", f"{report.moved:,}")
-        c2.metric("Without coordinates", f"{report.missing:,}")
-        if method == spatial.DISPLACE:
-            c3.metric("Median move", f"{report.median_km:.1f} km")
-            c4.metric("Longest move", f"{report.max_km:.1f} km")
+        moves = [
+            ("Median move", f"{report.median_km:.1f} km"),
+            ("Longest move", f"{report.max_km:.1f} km"),
+        ]
+        metric_row(
+            [
+                ("Points", f"{report.moved:,}"),
+                ("Without coordinates", f"{report.missing:,}"),
+                *(moves if method == spatial.DISPLACE else []),
+            ]
+        )
         if report.blanked or report.outside:
             st.warning(
                 f"{report.blanked:,} points can't be moved within their unit "
@@ -520,14 +662,22 @@ def _gps_tab(project_id: str, alias: str, data: pl.DataFrame) -> None:
             )
     if st.button("Save", type="primary", key=f"{key}_save"):
         spatial.save_settings(project_id, alias, settings)
-        st.rerun()
+        _saved("GPS settings saved.")
 
 
 @st.dialog("PII review", width="large")
 def pii_review_dialog(project_id: str, alias: str, data: pl.DataFrame) -> None:
     """Review which columns of ``alias`` hold personal data and what to do."""
+    st.caption(
+        f"What a de-identified package of `{alias}` does today. Each tab "
+        "saves on its own. Your data in DataSure is not changed."
+    )
+    render_readiness(project_id, alias, data)
+    show_queued_notices(NOTICE_SCOPE)
+    # Keyed: a Save redraws the dialog, which must stay on its tab.
     direct, indirect, gps = st.tabs(
-        ["Direct identifiers", "Indirect identifiers", "GPS"]
+        ["Direct identifiers", "Indirect identifiers", "GPS"],
+        key=f"pii_review_tabs_{alias}",
     )
     with direct:
         _direct_tab(project_id, alias, data)

@@ -549,6 +549,16 @@ def _base_reload_patches(configs=None, extra_patches=()):
             side_effect=Exception("no db"),
         )
     )
+    # The de-identification section reads the review and the crosswalk.
+    stack.enter_context(patch("datasure.utils.pii_ui.render_readiness"))
+    stack.enter_context(
+        patch(
+            "datasure.processing.pii.study_id_crosswalk",
+            return_value=pl.DataFrame(
+                schema=dict.fromkeys(["id_group", "original", "study_id"], pl.String)
+            ),
+        )
+    )
     stack.enter_context(
         patch(
             "datasure.replication.package_builder.build_replication_package",
