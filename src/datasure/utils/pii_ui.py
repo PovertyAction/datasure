@@ -39,7 +39,7 @@ _ACTION_HELP = (
 _ACTION_GUIDE = """
 | The column holds | Choose | A value becomes |
 | --- | --- | --- |
-| Names, phone numbers, addresses nobody will analyse | **(default)** or **mask**, or **drop** to remove the column | `[PERSON]` |
+| Names, phone numbers, addresses nobody will analyse | **(default)** or **mask**, or **drop** to remove the column | a label for what it holds, such as `[PERSON]`, or `*****` |
 | An identifier that links records or datasets | **study id** | `S48392017` |
 | A category you analyse whose labels identify, such as enumerator or village | **code** | `VILLAGE_001` |
 | The same, when the value must match in other columns or datasets | **hash** | `PERSON_3fa1b9c2` |
@@ -166,6 +166,11 @@ def _indirect_status(
 ) -> tuple[bool, str]:
     saved = disclosure.load_settings(project_id, alias)
     head = "**Indirect identifiers:**"
+    if not saved.qis and disclosure.reviewed(project_id, alias):
+        return True, (
+            f"{head} reviewed, no columns chosen. A package checks no "
+            "combination of columns."
+        )
     if not saved.qis:
         return False, (
             f"{head} not reviewed. A package does not check whether columns "
@@ -308,7 +313,10 @@ def _direct_tab(project_id: str, alias: str, data: pl.DataFrame) -> None:
             "Action is not a choice."
         )
     if st.button("Save", type="primary", key=f"{key}_save"):
-        saved = pl.DataFrame(edited)
+        # A cleared cell comes back empty: that is the default, not an action.
+        saved = pl.DataFrame(edited).with_columns(
+            pl.col(ACTION).fill_null(DEFAULT_CHOICE)
+        )
         actions = dict(saved.select(COLUMN, ACTION).iter_rows())
         ignored = [
             c for c in locked if actions[c] not in (DEFAULT_CHOICE, pii.STUDY_ID)
@@ -394,6 +402,7 @@ def _indirect_tab(project_id: str, alias: str, data: pl.DataFrame) -> None:
         "while any remain, unless you accept that. Only counts are shown."
     )
     saved = disclosure.load_settings(project_id, alias)
+    reviewed = disclosure.reviewed(project_id, alias)
     keys = key_columns(project_id, alias)
     # GPS coordinates are moved on the GPS tab, not grouped here.
     moved = spatial.load_settings(project_id, alias).columns
@@ -401,8 +410,10 @@ def _indirect_tab(project_id: str, alias: str, data: pl.DataFrame) -> None:
     qis = st.multiselect(
         "Columns that identify together (quasi-identifiers)",
         options,
+        # Suggested until a review is saved; an empty saved review stays empty.
         default=[q for q in saved.qis if q in options]
-        or disclosure.suggest_quasi_identifiers(data, exclude={*keys, *moved}),
+        if reviewed
+        else disclosure.suggest_quasi_identifiers(data, exclude={*keys, *moved}),
         key=f"{key}_qis",
         help="Suggested from the column names. Add or remove as you know the data.",
     )
@@ -420,7 +431,7 @@ def _indirect_tab(project_id: str, alias: str, data: pl.DataFrame) -> None:
             ),
         )
     )
-    if qis and not saved.qis:
+    if qis and not reviewed:
         st.warning(
             "Not saved yet. These columns are a suggestion: a package checks "
             "them only after you save.",

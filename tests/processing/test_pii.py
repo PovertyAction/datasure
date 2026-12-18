@@ -294,9 +294,13 @@ class TestDecisions:
         from datasure.processing import disclosure
         from datasure.utils import pii_ui
 
-        direct, indirect = pii_ui.readiness(PROJECT, upload, DATA)
+        direct, indirect = pii_ui.readiness(PROJECT, upload, DATA)[:2]
         assert direct[0] and "flagged column(s) masked by default" in direct[1]
-        assert indirect == (False, indirect[1]) and "not reviewed" in indirect[1]
+        assert indirect[0] is False and "not reviewed" in indirect[1]
+        # No quasi-identifiers is an answer too, once it is saved.
+        disclosure.save_settings(PROJECT, upload, disclosure.Settings())
+        settled, sentence = pii_ui.readiness(PROJECT, upload, DATA)[1]
+        assert settled and "reviewed, no columns chosen" in sentence
 
         settings = disclosure.Settings(qis=("village", "age"), k=2)
         disclosure.save_settings(PROJECT, upload, settings)

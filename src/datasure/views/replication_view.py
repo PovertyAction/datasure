@@ -44,7 +44,12 @@ from datasure.utils.scto_api import (
     SurveyCTOAPIError,
 )
 from datasure.utils.secure_credentials import retrieve_scto_credentials
-from datasure.utils.ui_utils import page_header, section_header
+from datasure.utils.ui_utils import (
+    page_header,
+    queue_notice,
+    section_header,
+    show_queued_notices,
+)
 
 _PROJECTS_FILE = "projects.json"
 
@@ -410,6 +415,10 @@ def _render_package_preview(
         )
 
 
+_CROSSWALK_SCOPE = "replication_crosswalk"
+_BUILT_KEYS = ("_replication_zip", "_replication_filename", "_replication_warnings")
+
+
 def _render_crosswalk(project_id: str, safe_project: str) -> None:
     """Offer the link between the original identifiers and the study IDs,
     to back up and to restore. Shown before a build: a restore must come
@@ -475,7 +484,18 @@ def _render_crosswalk(project_id: str, safe_project: str) -> None:
                     "agree with it."
                 )
             else:
-                st.success(f"Crosswalk restored: {count:,} study IDs.")
+                # A package built before the restore may hold other study
+                # IDs, and the download above was drawn before it.
+                for stale in _BUILT_KEYS:
+                    st.session_state.pop(stale, None)
+                queue_notice(
+                    _CROSSWALK_SCOPE,
+                    "success",
+                    f"Crosswalk restored: {count:,} study IDs added. Build "
+                    "the package again.",
+                )
+                st.rerun()
+        show_queued_notices(_CROSSWALK_SCOPE)
 
 
 # ── Page ──────────────────────────────────────────────────────────────────────
@@ -673,11 +693,7 @@ if st.button(
         except (DisclosureRiskError, StudyIdError) as risk:
             zip_bytes = None
             # A package built before the refusal must not stay on offer.
-            for stale in (
-                "_replication_zip",
-                "_replication_filename",
-                "_replication_warnings",
-            ):
+            for stale in _BUILT_KEYS:
                 st.session_state.pop(stale, None)
             build_status.update(label="Not built", state="error", expanded=True)
             st.error(str(risk), icon=":material/shield_person:")
