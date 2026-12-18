@@ -272,9 +272,12 @@ preview's Dictionary tab and the replication package all go through it.
   tab, deleted with the dataset and not in project bundles.
   `package_builder._limit_disclosure` applies it after the `Redactor` to
   the raw, prepped and corrected frames (`Settings.for_columns` follows
-  renames back to the raw names), raises `DisclosureRiskError` when the
-  final data still has records below k and nobody accepted that, and leaves
-  out correction-log entries on changed columns. In text, `model_spans(...,
+  renames back to the raw names). `apply_together` works suppression out
+  once, on the final data, and blanks the same cells in the other frames by
+  the key column, so a join on the key can't undo it. It raises
+  `DisclosureRiskError` when any frame still has records below k and nobody
+  accepted that (`Settings.accepted` ties an acceptance to the settings it
+  was given for), and leaves out correction-log entries on changed columns. In text, `model_spans(...,
   indirect=True)` also returns `INDIRECT_LABELS` spans, which the `text`
   action replaces with their label.
 - **Stata labels.** `connectors/local.import_local_file` keeps a `.dta`

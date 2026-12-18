@@ -582,6 +582,13 @@ if st.button(
             )
         except DisclosureRiskError as risk:
             zip_bytes = None
+            # A package built before the refusal must not stay on offer.
+            for stale in (
+                "_replication_zip",
+                "_replication_filename",
+                "_replication_warnings",
+            ):
+                st.session_state.pop(stale, None)
             build_status.update(label="Not built", state="error", expanded=True)
             st.error(str(risk), icon=":material/shield_person:")
         else:

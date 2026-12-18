@@ -958,3 +958,27 @@ def test_package_tree_lists_pii_decisions_only_with_pii():
 
     assert "pii_decisions.csv" in _package_tree("p", "s", False, include_pii=True)
     assert "pii_decisions.csv" not in _package_tree("p", "s", False)
+
+
+class TestRefusedBuild(_ReloadHarness):
+    def test_a_refused_build_withdraws_the_earlier_package(self):
+        from datasure.processing.disclosure import DisclosureRiskError
+
+        _st.session_state["_replication_zip"] = b"old"
+        _st.session_state["_replication_filename"] = "old.zip"
+        try:
+            self._reload(
+                selectbox_val="Household HFCs",
+                button_val=True,
+                extra_patches=(
+                    patch(
+                        "datasure.replication.package_builder.build_replication_package",
+                        MagicMock(side_effect=DisclosureRiskError("2 records")),
+                    ),
+                ),
+            )
+            assert "_replication_zip" not in _st.session_state
+            assert "_replication_filename" not in _st.session_state
+        finally:
+            _st.session_state.pop("_replication_zip", None)
+            _st.session_state.pop("_replication_filename", None)

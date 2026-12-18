@@ -5,9 +5,10 @@ and saves the action chosen per column (``processing/pii.py``). Nothing here
 changes the project's data: actions apply when data leaves DataSure.
 """
 
+import json
 import logging
 from collections.abc import Iterable
-from dataclasses import replace
+from dataclasses import asdict
 from datetime import datetime
 
 import polars as pl
@@ -295,20 +296,25 @@ def _indirect_tab(project_id: str, alias: str, data: pl.DataFrame) -> None:
             width="stretch",
         )
         if after.below_k:
+            # Keyed by the settings: changing them asks again.
+            kept = saved.accepted_by and settings.accepted(saved, "-", "") == saved
             accept = st.checkbox(
                 f"Export anyway: I accept that {after.below_k:,} records could "
                 "be re-identified",
-                value=bool(saved.accepted_by),
-                key=f"{key}_accept",
+                value=bool(kept),
+                key=f"{key}_accept_{hash(json.dumps(asdict(settings), sort_keys=True))}",
             )
     if st.button("Save", type="primary", key=f"{key}_save", disabled=bool(errors)):
         if accept:
-            settings = replace(
-                settings,
-                accepted_by=saved.accepted_by or get_reviewer_name(),
-                accepted_at=saved.accepted_at
-                or datetime.now().isoformat(timespec="seconds"),
-            )
+            try:
+                settings = settings.accepted(
+                    saved,
+                    get_reviewer_name(),
+                    datetime.now().isoformat(timespec="seconds"),
+                )
+            except ValueError as error:
+                st.error(str(error))
+                return
         disclosure.save_settings(project_id, alias, settings)
         st.rerun()
 

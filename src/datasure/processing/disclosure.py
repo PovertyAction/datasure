@@ -356,11 +356,29 @@ class Settings:
             source = (sources or {}).get(column)
             return source if column not in columns and source in columns else column
 
-        return replace(
-            self,
-            qis=tuple(name(q) for q in self.qis),
-            rules={name(column): rule for column, rule in self.rules.items()},
+        return Settings(
+            tuple(name(q) for q in self.qis),
+            self.k,
+            {name(column): rule for column, rule in self.rules.items()},
+            self.suppress,
+            self.accepted_by,
+            self.accepted_at,
         )
+
+    def accepted(self, saved: Settings, reviewer: str, now: str) -> Settings:
+        """Return these settings with their remaining risk accepted.
+
+        An acceptance belongs to the settings it was given for: ``saved``'s
+        is kept only when nothing else differs, else ``reviewer`` accepts
+        now. Raises ValueError without a reviewer to record.
+        """
+        if saved.accepted_by and replace(saved, accepted_by="", accepted_at="") == (
+            replace(self, accepted_by="", accepted_at="")
+        ):
+            return saved
+        if not reviewer.strip():
+            raise ValueError("Set your Reviewer name to accept the remaining risk.")
+        return replace(self, accepted_by=reviewer.strip(), accepted_at=now)
 
 
 def _logs(project_id: str) -> duckdb.DuckDBPyConnection:
@@ -413,6 +431,47 @@ def apply(df: pl.DataFrame, settings: Settings) -> tuple[pl.DataFrame, int]:
     if not settings.suppress:
         return df, 0
     return suppress(df, settings.qis, settings.k)
+
+
+def apply_together(
+    frames: list[pl.DataFrame], settings: list[Settings], key: str = ""
+) -> list[pl.DataFrame]:
+    """Return several tables of the same records as an export leaves them.
+
+    ``settings`` gives each table's settings under its own column names
+    (``Settings.for_columns``). Suppression is worked out once, on the last
+    table (the final data), and the same cells are blanked in the others by
+    ``key``: blanking different cells of one record in each table would let
+    a join on the key put the record back together. A table is then
+    suppressed further only for what is still below ``k`` in it, such as
+    records the final data no longer has. Without ``key`` in every table,
+    each is treated on its own.
+    """
+    out = [generalize(f, s.rules) for f, s in zip(frames, settings, strict=True)]
+    last = settings[-1]
+    if not last.suppress:
+        return out
+    final, _ = suppress(out[-1], last.qis, last.k)
+    if key and all(key in frame.columns for frame in out):
+        for index, (frame, local) in enumerate(zip(out[:-1], settings, strict=False)):
+            for q, q_final in zip(local.qis, last.qis, strict=True):
+                if q not in frame.columns or q_final not in final.columns:
+                    continue
+                blanked = final.filter(
+                    pl.col(q_final).is_null() & out[-1][q_final].is_not_null()
+                )[key]
+                frame = frame.with_columns(
+                    pl.when(pl.col(key).is_in(blanked.implode()))
+                    .then(None)
+                    .otherwise(pl.col(q))
+                    .alias(q)
+                )
+            out[index] = frame
+    out[-1] = final
+    return [
+        frame if frame is final else suppress(frame, local.qis, local.k)[0]
+        for frame, local in zip(out, settings, strict=True)
+    ]
 
 
 class DisclosureRiskError(Exception):

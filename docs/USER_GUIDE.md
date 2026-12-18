@@ -768,10 +768,13 @@ On the **Indirect identifiers** tab:
 4. Click **Save**.
 
 A de-identified replication package applies these settings to the raw,
-prepared and corrected data. It is **not built while records remain below
-k** in the final data, unless you tick **Export anyway** on this tab, which
-records your Reviewer name and the time and repeats them in a warning on
-every build. The figures on the tab are for the prepared data; the package
+prepared and corrected data, blanking the same values of a record in all
+three, so the files can't be joined to put it back together. It is **not
+built while records remain below k** in any of them, unless you tick
+**Export anyway** on this tab, which records your Reviewer name and the time
+and repeats them in a warning on every build. Changing the
+quasi-identifiers, k or the rules asks you to accept again, and accepting
+needs a Reviewer name. The figures on the tab are for the prepared data; the package
 checks the corrected data.
 
 With the `pii` extra's model installed, the `text` action also replaces

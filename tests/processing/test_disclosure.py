@@ -166,6 +166,32 @@ class TestSettings:
         assert list(raw.rules) == ["resp_age"]
         assert settings.for_columns(["age", "village"], {"age": "resp_age"}) == settings
 
+    def test_acceptance_belongs_to_the_settings_it_was_given_for(self):
+        settings = Settings(qis=("age",), k=2)
+        first = settings.accepted(Settings(), "A. Reviewer", "t1")
+        assert (first.accepted_by, first.accepted_at) == ("A. Reviewer", "t1")
+        assert settings.accepted(first, "B. Other", "t2") == first
+        changed = Settings(qis=("age",), k=3).accepted(first, "B. Other", "t2")
+        assert (changed.accepted_by, changed.accepted_at) == ("B. Other", "t2")
+        with pytest.raises(ValueError, match="Reviewer name"):
+            settings.accepted(Settings(), " ", "t1")
+
+    def test_tables_of_the_same_records_lose_the_same_cells(self):
+        raw = NURSES.rename({"birthplace": "born"})
+        final = NURSES.filter(pl.col("KEY") != "k6")
+        settings = Settings(qis=tuple(QIS), k=2, suppress=True)
+        each = [
+            settings.for_columns(raw.columns, {"birthplace": "born"}),
+            settings.for_columns(final.columns),
+        ]
+        raw_out, final_out = dc.apply_together([raw, final], each, "KEY")
+        for q, q_raw in zip(QIS, each[0].qis, strict=True):
+            blank = final_out.filter(pl.col(q).is_null())["KEY"].to_list()
+            still = raw_out.filter(pl.col(q_raw).is_not_null())["KEY"].to_list()
+            assert not set(blank) & set(still), q
+        assert dc.risk(raw_out, each[0].qis, 2).below_k == 0
+        assert dc.risk(final_out, QIS, 2).below_k == 0
+
     def test_apply_recodes_then_suppresses(self):
         df = NURSES.with_columns(age=pl.Series([31, 33, 38, 30, 35, 39]))
         qis = ("occupation", "birthplace", "age")

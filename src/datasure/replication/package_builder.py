@@ -332,27 +332,29 @@ def _limit_disclosure(
     correction_log: pl.DataFrame,
     sources: Mapping[str, str | None],
     warn: Callable[[str], None],
+    key_col: str = "",
 ) -> tuple[list[pl.DataFrame], pl.DataFrame, dict[str, str]]:
     """Apply a dataset's indirect-identifier settings to its tables.
 
     Returns the tables (the last is the final data), the correction log
     without the entries on changed columns (a correction would write an
     exact value back) and what was done to each column, for the README.
-    Raises ``DisclosureRiskError`` when records of the final data are still
-    below ``k`` and nobody has accepted that.
+    The same cells are blanked in every table (``apply_together``). Raises
+    ``DisclosureRiskError`` when records of any table are still below ``k``
+    and nobody has accepted that.
     """
-    changed: set[str] = set()
-    out = []
-    for frame in frames:
-        local = settings.for_columns(frame.columns, sources)
-        changed |= local.changed_columns
-        out.append(disclosure.apply(frame, local)[0])
-    final = settings.for_columns(out[-1].columns, sources)
-    report = disclosure.risk(out[-1], final.qis, settings.k)
+    local = [settings.for_columns(frame.columns, sources) for frame in frames]
+    changed = set().union(*(each.changed_columns for each in local))
+    out = disclosure.apply_together(frames, local, key_col)
+    reports = [
+        disclosure.risk(frame, each.qis, settings.k)
+        for frame, each in zip(out, local, strict=True)
+    ]
+    report = max(reports, key=lambda r: r.below_k)
     if report.below_k:
         message = (
             f"{report.below_k:,} of {report.rows:,} records share their "
-            f"quasi-identifier values ({', '.join(final.qis)}) with fewer than "
+            f"quasi-identifier values ({', '.join(settings.qis)}) with fewer than "
             f"{settings.k - 1} others, so they could be re-identified."
         )
         if not settings.accepted_by:
@@ -533,6 +535,7 @@ def build_replication_package(
                 correction_log,
                 sources,
                 on_warning or (lambda _message: None),
+                key_col,
             )
             raw_df, prepped_df, corrected_df = frames
         prep_log, steps = _redact_prep_log(
