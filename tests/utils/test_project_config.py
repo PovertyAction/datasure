@@ -98,6 +98,22 @@ class TestBundleRoundTrip:
         assert bundle.pages == []
         assert bundle.corrections == {}
 
+    def test_parse_reads_a_dataset_without_the_encrypted_flag_as_unflagged(self):
+        """Bundles exported before the flag existed still parse."""
+        bundle = parse_project_config(
+            json.dumps(
+                {
+                    "bundle_version": 2,
+                    "exported_from_project": "Older Project",
+                    "exported_at": "2026-08-28T10:15:00",
+                    "datasets": [
+                        {"alias": "household", "source": "SurveyCTO", "server": "acme"}
+                    ],
+                }
+            )
+        )
+        assert bundle.datasets[0].encrypted is False
+
 
 # === EXPORT === #
 
@@ -256,6 +272,46 @@ class TestExportProjectConfig:
         assert "health_period" not in exported
         assert "Monday" not in exported
 
+    @patch("datasure.utils.project_config.get_cache_path")
+    @patch("datasure.utils.project_config.ConfigurationService")
+    @patch("datasure.utils.project_config.duckdb_get_table")
+    def test_export_flags_datasets_imported_with_a_key_and_drops_the_paths(
+        self, mock_get_table, mock_config_service_cls, mock_get_cache_path, tmp_path
+    ):
+        """A key path marks the dataset encrypted; no key or path travels."""
+
+        def fake_get_table(project_id, alias, db_name):
+            if alias == "import_log":
+                return pl.DataFrame(
+                    {
+                        "alias": ["household", "roster"],
+                        "source": ["SurveyCTO", "SurveyCTO"],
+                        "server": ["acme", "acme"],
+                        "form_id": ["hh_v3", "roster_v1"],
+                        "username": ["k@example.com", "k@example.com"],
+                        "private_key": ["C:/keys/hh_PRIVATEKEY.pem", ""],
+                        "save_to": ["C:/data/hh.csv", ""],
+                        "attachments": [False, False],
+                    }
+                )
+            return pl.DataFrame()
+
+        mock_get_table.side_effect = fake_get_table
+        mock_config_service_cls.return_value.get_all_configurations.return_value = (
+            pl.DataFrame()
+        )
+        mock_get_cache_path.return_value = tmp_path
+
+        bundle = export_project_config(PROJECT_ID, "ACME Endline 2026")
+
+        assert {d.alias: d.encrypted for d in bundle.datasets} == {
+            "household": True,
+            "roster": False,
+        }
+        exported = bundle.model_dump_json()
+        assert "PRIVATEKEY" not in exported
+        assert "hh.csv" not in exported
+
 
 # === RESOLUTION HELPERS === #
 
@@ -318,7 +374,11 @@ class TestApplyProjectConfig:
 
     def _config_service_mock(self, page_exists=False):
         service = Mock()
-        service.page_name_exists.return_value = page_exists
+        service.page_name_clash.return_value = (
+            "'Household HFC' is too similar to existing page name 'household hfc'. Please choose a different name."
+            if page_exists
+            else None
+        )
         return service
 
     @patch("datasure.utils.project_config.CorrectionProcessor")
@@ -529,7 +589,177 @@ class TestApplyProjectConfig:
         result = apply_project_config(PROJECT_ID, bundle, local_file_paths={})
 
         assert result.pages_created == []
-        assert result.pages_skipped[0].reason == "A page with this name already exists"
+        # The reason names the existing page the bundled one clashes with
+        assert "existing page name 'household hfc'" in result.pages_skipped[0].reason
+        mock_config_service_cls.return_value.page_name_clash.assert_called_once_with(
+            "Household HFC"
+        )
+
+    @patch("datasure.utils.project_config.load_local_data")
+    @patch("datasure.utils.project_config.duckdb_save_table")
+    @patch("datasure.utils.project_config.ConfigurationService")
+    @patch("datasure.utils.project_config.duckdb_get_table")
+    def test_dataset_sharing_an_existing_alias_table_is_skipped(
+        self,
+        mock_get_table,
+        mock_config_service_cls,
+        mock_save_table,
+        mock_load_local,
+        tmp_path,
+    ):
+        """A bundled alias that maps to an existing alias's table is not imported."""
+        mock_get_table.return_value = pl.DataFrame({"alias": ["baseline_1"]})
+        mock_config_service_cls.return_value = self._config_service_mock()
+        data_file = tmp_path / "b.csv"
+        data_file.write_text("id\n1\n")
+
+        bundle = ProjectConfigBundle(
+            exported_from_project="p",
+            exported_at="t",
+            datasets=[ImportSourceEntry(alias="baseline-1", source="local storage")],
+        )
+
+        result = apply_project_config(
+            PROJECT_ID, bundle, local_file_paths={"baseline-1": str(data_file)}
+        )
+
+        assert result.datasets_imported == []
+        assert result.datasets_skipped == [
+            ReapplyFailure(
+                "baseline-1",
+                "'baseline-1' is too similar to existing alias 'baseline_1'. "
+                "Please choose a different name.",
+            )
+        ]
+        mock_load_local.assert_not_called()
+
+    @patch("datasure.utils.project_config.load_local_data")
+    @patch("datasure.utils.project_config.duckdb_save_table")
+    @patch("datasure.utils.project_config.ConfigurationService")
+    @patch("datasure.utils.project_config.duckdb_get_table")
+    def test_alias_with_surrounding_spaces_is_checked_as_trimmed(
+        self,
+        mock_get_table,
+        mock_config_service_cls,
+        mock_save_table,
+        mock_load_local,
+        tmp_path,
+    ):
+        """The import trims the alias, so the clash check compares it trimmed."""
+        mock_get_table.return_value = pl.DataFrame({"alias": ["baseline"]})
+        mock_config_service_cls.return_value = self._config_service_mock()
+        data_file = tmp_path / "b.csv"
+        data_file.write_text("id\n1\n")
+
+        bundle = ProjectConfigBundle(
+            exported_from_project="p",
+            exported_at="t",
+            datasets=[ImportSourceEntry(alias=" baseline ", source="local storage")],
+        )
+
+        result = apply_project_config(
+            PROJECT_ID, bundle, local_file_paths={" baseline ": str(data_file)}
+        )
+
+        assert result.datasets_imported == []
+        assert [f.step for f in result.datasets_skipped] == [" baseline "]
+        mock_load_local.assert_not_called()
+
+    @patch("datasure.utils.project_config.load_local_data")
+    @patch("datasure.utils.project_config.duckdb_save_table")
+    @patch("datasure.utils.project_config.ConfigurationService")
+    @patch("datasure.utils.project_config.duckdb_get_table")
+    def test_bundled_aliases_differing_only_by_spaces_import_once(
+        self,
+        mock_get_table,
+        mock_config_service_cls,
+        mock_save_table,
+        mock_load_local,
+        tmp_path,
+    ):
+        """A second bundled alias that trims to the first one is skipped."""
+        mock_get_table.return_value = pl.DataFrame()
+        mock_config_service_cls.return_value = self._config_service_mock()
+        data_file = tmp_path / "b.csv"
+        data_file.write_text("id\n1\n")
+
+        bundle = ProjectConfigBundle(
+            exported_from_project="p",
+            exported_at="t",
+            datasets=[
+                ImportSourceEntry(alias="baseline", source="local storage"),
+                ImportSourceEntry(alias="baseline ", source="local storage"),
+            ],
+        )
+
+        result = apply_project_config(
+            PROJECT_ID,
+            bundle,
+            local_file_paths={"baseline": str(data_file), "baseline ": str(data_file)},
+        )
+
+        assert result.datasets_imported == ["baseline"]
+        assert [f.step for f in result.datasets_skipped] == ["baseline "]
+        mock_load_local.assert_called_once()
+
+    @patch("datasure.utils.project_config.download_forms")
+    @patch("datasure.utils.project_config.duckdb_save_table")
+    @patch("datasure.utils.project_config.list_stored_credentials")
+    @patch("datasure.utils.project_config.ConfigurationService")
+    @patch("datasure.utils.project_config.duckdb_get_table")
+    def test_stored_surveycto_alias_longer_than_the_limit_imports(
+        self,
+        mock_get_table,
+        mock_config_service_cls,
+        mock_list_creds,
+        mock_save_table,
+        mock_download,
+    ):
+        """An alias saved before the length limit still imports from a bundle."""
+        mock_get_table.return_value = pl.DataFrame()
+        mock_config_service_cls.return_value = self._config_service_mock()
+        mock_list_creds.return_value = {
+            "credentials": {"k": {"server": "acme", "username": "k@x.com"}}
+        }
+        alias = "household_survey_round_two"
+
+        bundle = ProjectConfigBundle(
+            exported_from_project="p",
+            exported_at="t",
+            datasets=[
+                ImportSourceEntry(
+                    alias=alias, source="SurveyCTO", server="acme", form_id="hh"
+                )
+            ],
+        )
+
+        result = apply_project_config(PROJECT_ID, bundle, local_file_paths={})
+
+        assert result.datasets_imported == [alias]
+        mock_download.assert_called_once()
+
+    @patch("datasure.utils.project_config.ConfigurationService")
+    @patch("datasure.utils.project_config.duckdb_get_table")
+    def test_dataset_alias_outside_the_rule_gives_a_readable_reason(
+        self, mock_get_table, mock_config_service_cls, tmp_path
+    ):
+        """A bundled local alias the rule rejects is skipped with a plain message."""
+        mock_get_table.return_value = pl.DataFrame()
+        mock_config_service_cls.return_value = self._config_service_mock()
+        data_file = tmp_path / "b.csv"
+        data_file.write_text("id\n1\n")
+
+        bundle = ProjectConfigBundle(
+            exported_from_project="p",
+            exported_at="t",
+            datasets=[ImportSourceEntry(alias="HH/HFC", source="local storage")],
+        )
+
+        result = apply_project_config(
+            PROJECT_ID, bundle, local_file_paths={"HH/HFC": str(data_file)}
+        )
+
+        assert result.datasets_skipped[0].reason.startswith("Alias must start with")
 
     @patch("datasure.utils.project_config.get_cache_path")
     @patch("datasure.utils.project_config.CorrectionProcessor")
@@ -748,7 +978,11 @@ def _page_config_service(page_exists=False):
             "survey_key": ["KEY"],
         }
     )
-    service.page_name_exists.return_value = page_exists
+    service.page_name_clash.return_value = (
+        "'Household HFC' is too similar to existing page name 'household hfc'. Please choose a different name."
+        if page_exists
+        else None
+    )
     return service
 
 
@@ -1220,7 +1454,7 @@ def _demo_page_service():
             "survey_key": ["KEY"],
         }
     )
-    service.page_name_exists.return_value = False
+    service.page_name_clash.return_value = None
     return service
 
 
@@ -1315,3 +1549,125 @@ class TestApplyResult:
 
         assert success.called is (shown == "success")
         assert error.called is (shown == "error")
+
+
+@patch("datasure.utils.project_config.CorrectionProcessor")
+@patch("datasure.utils.project_config.load_local_data")
+@patch("datasure.utils.project_config.ConfigurationService")
+class TestSummaryReport:
+    """The Summary Report settings travel with the bundle."""
+
+    @pytest.fixture(autouse=True)
+    def _data_file(self, real_duckdb):
+        data_file = real_duckdb / "household.csv"
+        data_file.write_text("KEY,age\n1,30\n")
+        self.local_paths = {"household": str(data_file)}
+        self.cache = real_duckdb
+
+    def _report_file(self, project_id):
+        from datasure.overview.settings import SUMMARY_REPORT_FILE
+
+        return self.cache / project_id / "settings" / SUMMARY_REPORT_FILE
+
+    def _export_and_parse(self):
+        bundle = export_project_config(SRC_PROJECT, "Source")
+        return parse_project_config(bundle.model_dump_json())
+
+    def test_round_trip(self, mock_service_cls, mock_load_local, mock_correction_cls):
+        from datasure.overview.settings import (
+            SummaryReportSettings,
+            load_summary_report,
+            save_summary_report,
+        )
+
+        mock_service_cls.return_value = _page_config_service()
+        _seed_source_project()
+        settings = SummaryReportSettings(
+            enabled=True,
+            title="Endline 2026",
+            description="Three districts.",
+            included_pages=[PAGE_ID],
+            breakdowns={PAGE_ID: ["district", "arm"]},
+            suppression_threshold=10,
+        )
+        save_summary_report(self._report_file(SRC_PROJECT), settings)
+
+        bundle = self._export_and_parse()
+        apply_project_config(DST_PROJECT, bundle, self.local_paths)
+
+        assert bundle.summary_report == settings.model_dump()
+        assert load_summary_report(self._report_file(DST_PROJECT)) == settings
+
+    def test_a_project_without_settings_exports_none(
+        self, mock_service_cls, mock_load_local, mock_correction_cls
+    ):
+        mock_service_cls.return_value = _page_config_service()
+        _seed_source_project()
+
+        bundle = self._export_and_parse()
+        apply_project_config(DST_PROJECT, bundle, self.local_paths)
+
+        assert bundle.summary_report == {}
+        assert not self._report_file(DST_PROJECT).exists()
+
+    def test_apply_keeps_the_projects_own_and_adds_the_bundles_pages(
+        self, mock_service_cls, mock_load_local, mock_correction_cls
+    ):
+        from datasure.overview.settings import (
+            SummaryReportSettings,
+            load_summary_report,
+            save_summary_report,
+        )
+
+        mock_service_cls.return_value = _page_config_service()
+        _seed_source_project()
+        save_summary_report(
+            self._report_file(SRC_PROJECT),
+            SummaryReportSettings(
+                enabled=True, title="Theirs", included_pages=[PAGE_ID]
+            ),
+        )
+        save_summary_report(
+            self._report_file(DST_PROJECT),
+            SummaryReportSettings(title="Ours", included_pages=["baseline"]),
+        )
+
+        apply_project_config(DST_PROJECT, self._export_and_parse(), self.local_paths)
+
+        applied = load_summary_report(self._report_file(DST_PROJECT))
+        assert (applied.enabled, applied.title) == (False, "Ours")
+        assert applied.included_pages == ["baseline", PAGE_ID]
+
+    def test_apply_keeps_a_project_saved_off(
+        self, mock_service_cls, mock_load_local, mock_correction_cls
+    ):
+        from datasure.overview.settings import (
+            SummaryReportSettings,
+            load_summary_report,
+            save_summary_report,
+        )
+
+        mock_service_cls.return_value = _page_config_service()
+        _seed_source_project()
+        save_summary_report(
+            self._report_file(SRC_PROJECT),
+            SummaryReportSettings(
+                enabled=True, title="Theirs", included_pages=[PAGE_ID]
+            ),
+        )
+        save_summary_report(self._report_file(DST_PROJECT), SummaryReportSettings())
+
+        apply_project_config(DST_PROJECT, self._export_and_parse(), self.local_paths)
+
+        applied = load_summary_report(self._report_file(DST_PROJECT))
+        assert (applied.enabled, applied.title) == (False, "")
+        assert applied.included_pages == [PAGE_ID]
+
+    def test_an_older_bundle_without_settings_still_parses(
+        self, mock_service_cls, mock_load_local, mock_correction_cls
+    ):
+        bundle = parse_project_config(
+            json.dumps({"exported_from_project": "Old", "exported_at": "2026-01-01"})
+        )
+
+        assert bundle.summary_report == {}

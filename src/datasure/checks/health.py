@@ -18,9 +18,9 @@ from collections import OrderedDict
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import astuple, dataclass, replace
 from datetime import date
-from enum import StrEnum
+from enum import Enum, StrEnum
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, TypeVar
 
 import polars as pl
 
@@ -218,7 +218,7 @@ def _change_text(change: float, kind: DeltaKind, since: str) -> str:
     if change == 0:
         nothing = {
             DeltaKind.NEW: "No new issues",
-            DeltaKind.SUBMISSIONS: "No new submissions",
+            DeltaKind.COMPLETIONS: "No new completions",
         }.get(kind, "No change")
         return f"{nothing} since {since}"
     arrow = "▲" if change > 0 else "▼"
@@ -226,8 +226,8 @@ def _change_text(change: float, kind: DeltaKind, since: str) -> str:
     if kind is DeltaKind.POINTS:
         return f"{arrow} {size:.2f} pp since {since}"
     size = int(size)
-    if kind is DeltaKind.SUBMISSIONS:
-        noun = "submission" if size == 1 else "submissions"
+    if kind is DeltaKind.COMPLETIONS:
+        noun = "completion" if size == 1 else "completions"
         return f"{arrow} {size:,} new {noun} since {since}"
     if kind is DeltaKind.ACTIVE:
         more = "more" if change > 0 else "fewer"
@@ -330,6 +330,9 @@ def _settings_hash(path: Path) -> Hashable | None:
 def _page_fingerprint(ctx: CheckContext) -> Hashable:
     """What headlines depend on: data, page settings and settings tables.
 
+    The data is the survey, backcheck and tracking frames: Progress takes
+    its target from the tracking dataset.
+
     The settings files are hashed. The logs database (outlier and backcheck
     columns, missing codes, accepted flags, backcheck attributions) and the
     intermediate database (consent and outcome data, corrections) are stamped
@@ -345,6 +348,7 @@ def _page_fingerprint(ctx: CheckContext) -> Hashable:
         astuple(config),
         _frame_fingerprint(ctx.data.page_data),
         _frame_fingerprint(ctx.data.backcheck_data),
+        _frame_fingerprint(ctx.data.tracking_data),
         _settings_hash(Path(config.setting_file)),
         _content_hash(Path(config.missing_setting_file)),
         tuple(
@@ -431,6 +435,48 @@ def _row_headline(
     key = (slug, fingerprint, view_key(ctx) if view_key else None)
     value = _cached(key, lambda: _keep_basis(slug, key, headline(ctx)))
     return _with_basis(slug, key, value), key
+
+
+def cached_headline(
+    ctx: CheckContext,
+    slug: str,
+    headline: Headline,
+    view_key: Callable[[CheckContext], Hashable] | None = None,
+) -> CheckHeadline | None:
+    """Return a check's headline with its basis, from Summary's cache if there.
+
+    Shares Summary's cache: the key is the check's slug, the page fingerprint
+    and its view key, as `health_rows` makes it, so a headline Summary
+    computed is reused and one computed here serves Summary. When the cached
+    headline's basis is no longer kept, the headline is computed again so
+    the caller gets the basis.
+
+    Raises
+    ------
+    Exception
+        Whatever ``headline`` raises; nothing is cached then.
+    """
+    value, _ = _row_headline(ctx, slug, headline, _fingerprint_or_none(ctx), view_key)
+    if value is not None and value.basis is None:
+        fresh = headline(ctx)
+        if fresh is not None and fresh.basis is not None:
+            return fresh
+    return value
+
+
+def cached_on_page(
+    ctx: CheckContext, name: Hashable, compute: Callable[[], object]
+) -> object:
+    """Return ``compute()``, cached with the headlines on the page's fingerprint.
+
+    For numbers derived from what headlines depend on, such as the issues
+    by enumerator other checks give the Enumerator page. ``name`` must set
+    the result apart from every headline and from other results. Not cached
+    when ``compute`` raises or the page cannot be fingerprinted.
+    """
+    fingerprint = _fingerprint_or_none(ctx)
+    key = None if fingerprint is None else ("page", name, fingerprint)
+    return _cached_or_computed(key, compute)
 
 
 def health_rows(
@@ -537,6 +583,43 @@ def render_health_header() -> None:
     section_header("Check health", ":material/health_and_safety:")
 
 
+def _period_keys(project_id: str) -> tuple[str, str]:
+    """The view state keys of the comparison period and the week start."""
+    return f"health_period__{project_id}", f"health_week_start__{project_id}"
+
+
+def saved_comparison_period(
+    project_view_file: str | Path, project_id: str
+) -> tuple[ComparisonPeriod, Weekday]:
+    """Return the comparison period and week start saved on Summary.
+
+    Read without Streamlit, for pages that use Summary's choice without
+    drawing the box, such as Project Overview. A value that is missing or
+    no longer valid gives the default.
+    """
+    period_key, week_key = _period_keys(project_id)
+    saved = ViewState(project_view_file, PERIOD_SCOPE).values()
+    return (
+        _enum_or_default(ComparisonPeriod, saved.get(period_key), DEFAULT_PERIOD),
+        _enum_or_default(Weekday, saved.get(week_key), DEFAULT_WEEK_START),
+    )
+
+
+_E = TypeVar("_E", bound=Enum)
+
+
+def _enum_or_default(enum_cls: type[_E], value: object, default: _E) -> _E:
+    """Return `value` as an `enum_cls` member, or `default` if it is not one.
+
+    The view file is JSON a person can edit, so a saved value may be any
+    JSON type, a list included.
+    """
+    try:
+        return enum_cls(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def render_comparison_period(
     project_view_file: str | Path, project_id: str
 ) -> tuple[ComparisonPeriod, Weekday]:
@@ -562,6 +645,7 @@ def render_comparison_period(
     import streamlit as st
 
     view = ViewState(project_view_file, PERIOD_SCOPE)
+    period_key, week_key = _period_keys(project_id)
     periods = [period.value for period in ComparisonPeriod]
     with st.expander("Comparison period", icon=":material/date_range:"):
         left, right = st.columns([3, 1])
@@ -574,7 +658,7 @@ def render_comparison_period(
                 "with that many days ago; Week and Month with the start of this "
                 "week or month.",
                 **view.bind(
-                    f"health_period__{project_id}",
+                    period_key,
                     options=periods,
                     index=periods.index(DEFAULT_PERIOD.value),
                 ),
@@ -585,7 +669,7 @@ def render_comparison_period(
                 WEEKDAYS,
                 disabled=period != ComparisonPeriod.WEEK,
                 **view.bind(
-                    f"health_week_start__{project_id}",
+                    week_key,
                     options=WEEKDAYS,
                     index=WEEKDAYS.index(DEFAULT_WEEK_START.value),
                 ),

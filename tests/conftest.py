@@ -1,5 +1,6 @@
 import contextlib
 import json
+import os
 import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -12,6 +13,10 @@ import pytest
 # Save a reference to the real streamlit module before any conftest
 # (e.g. tests/views/conftest.py) can replace it in sys.modules with a mock.
 import streamlit as _real_streamlit_module
+
+# Never let a test (or a view imported at collection) ask PyPI for a newer
+# release. tests/utils/test_update_check.py unsets this where it needs to.
+os.environ["DATASURE_NO_UPDATE_CHECK"] = "1"
 
 # Get the project root directory
 project_root = Path(__file__).parent.parent
@@ -408,6 +413,19 @@ def sample_date_data_10000():
     df["enum_name"] = df["enum_id"].map(dict(zip(enum_ids, enum_names, strict=False)))
 
     return df
+
+
+@pytest.fixture(autouse=True)
+def isolated_cache(tmp_path, monkeypatch):
+    """Give each test its own cache directory, so tests leave no files behind.
+
+    In a checkout, the cache is ``./cache``, which also holds the developer's
+    local projects.
+    """
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    monkeypatch.setattr("datasure.utils.cache_utils.get_cache_base_dir", lambda: cache)
+    return cache
 
 
 @pytest.fixture(autouse=True)

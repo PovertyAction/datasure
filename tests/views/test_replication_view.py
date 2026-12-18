@@ -54,10 +54,13 @@ with (
     from datasure.views.replication_view import (
         _fetch_scto_assets,
         _get_import_log_row,
+        _has_dictionary_mode,
         _on_progress,
         _package_tree,
+        _questionnaire_status,
         _render_config_details,
         _render_package_preview,
+        _render_stata_names,
         _resolve_page_config,
         _zip_filename,
     )
@@ -153,6 +156,56 @@ class TestPackageTree:
     def test_raw_data_file_uses_safe_page_name(self):
         tree = _package_tree("proj", "hh_survey", is_scto=False)
         assert "hh_survey_raw.csv" in tree
+
+    def test_tree_contains_codebook_without_data_dict_by_default(self):
+        tree = _package_tree("p", "s", is_scto=False)
+        assert "codebook.csv" in tree
+        assert "data-dict" not in tree
+
+    def test_tree_lists_data_dict_when_included(self):
+        tree = _package_tree("p", "s", is_scto=False, include_data_dict=True)
+        assert "│   │   ├── data-dict.yaml\n" in tree
+
+    def test_tree_names_the_dictionary_workbook_when_there_is_one(self):
+        tree = _package_tree("p", "hh", is_scto=True, has_dictionary=True)
+        assert "│   │   ├── hh_dictionary.xlsx" in tree
+        assert "├── codebook.csv" not in tree
+
+    def test_tree_contains_parquet_files(self):
+        tree = _package_tree("proj", "hh_survey", is_scto=False)
+        assert "hh_survey_raw.parquet" in tree
+        assert "hh_survey_prepped.parquet" in tree
+        assert "hh_survey_corrected.parquet" in tree
+
+    def test_tree_contains_python_scripts(self):
+        tree = _package_tree("p", "s", is_scto=False)
+        for script in [
+            "0_main.py",
+            "3_prepare_data.do / .py",
+            "4_corrections.do / .py",
+        ]:
+            assert script in tree
+
+    def test_import_script_is_stata_only(self):
+        tree = _package_tree("p", "s", is_scto=False)
+        assert "2_import_data.do" in tree
+        assert "2_import_data.do / .py" not in tree
+
+
+class TestHasDictionaryMode:
+    def test_no_import_row(self):
+        assert _has_dictionary_mode(None) is False
+
+    def test_surveycto_defaults_to_a_dictionary(self):
+        assert _has_dictionary_mode({"source": "SurveyCTO"}) is True
+
+    def test_csv_upload_defaults_to_no_dictionary(self):
+        row = {"source": "local", "filename": "hh.csv"}
+        assert _has_dictionary_mode(row) is False
+
+    def test_csv_upload_with_a_template_has_a_dictionary(self):
+        row = {"source": "local", "filename": "hh.csv", "dictionary": "template"}
+        assert _has_dictionary_mode(row) is True
 
 
 # ---------------------------------------------------------------------------
@@ -385,6 +438,18 @@ class TestFetchSctoAssets:
 # ---------------------------------------------------------------------------
 
 
+class TestQuestionnaireStatus:
+    def test_downloaded(self):
+        """A questionnaire from the design is reported as downloaded."""
+        assert _questionnaire_status({"title": "Farm"}) == "Questionnaire downloaded"
+
+    def test_rebuilt_from_the_form_xml(self):
+        """A rebuilt questionnaire says so, and why."""
+        status = _questionnaire_status({"rebuilt_from_xml": True})
+        assert status.startswith("Questionnaire rebuilt from the compiled form")
+        assert "not optimized" in status
+
+
 class TestOnProgress:
     def test_calls_st_write_with_checkmark_prefix(self):
         _on_progress("Processing data")
@@ -581,6 +646,64 @@ class TestModuleLevelCodeCoverage(_ReloadHarness):
         labels = [c.args[0] for c in _st.checkbox.call_args_list]
         assert "Exclude reviewer names" in labels
 
+    @pytest.mark.parametrize("include", [False, True])
+    def test_include_data_dict_passed_to_builder(self, include):
+        """The Include data-dict.yaml checkbox is forwarded to the builder."""
+        build = MagicMock(return_value=b"zip")
+        self._reload(
+            selectbox_val="Household HFCs",
+            button_val=True,
+            checkbox_val=include,
+            extra_patches=(
+                patch(
+                    "datasure.replication.package_builder.build_replication_package",
+                    build,
+                ),
+            ),
+        )
+        assert build.call_args.kwargs["include_data_dict"] is include
+
+    def test_include_data_dict_is_off_by_default_with_its_caption(self):
+        self._reload(selectbox_val="Household HFCs")
+        box = next(
+            c
+            for c in _st.checkbox.call_args_list
+            if c.args[0] == "Include data-dict.yaml"
+        )
+        assert box.kwargs["value"] is False
+        captions = [str(c.args[0]) for c in _st.caption.call_args_list]
+        assert any(
+            "Adds a machine-readable data dictionary (data-dict.yaml) for the "
+            "Python route, built from this dataset's dictionary." in c
+            for c in captions
+        )
+
+    @pytest.mark.parametrize("include", [False, True])
+    def test_zip_preview_follows_include_data_dict(self, include):
+        _st.code = MagicMock()
+        self._reload(selectbox_val="Household HFCs", checkbox_val=include)
+        shown = "".join(str(c.args[0]) for c in _st.code.call_args_list)
+        assert "codebook.csv" in shown
+        assert ("data-dict.yaml" in shown) is include
+
+    def test_toggling_include_data_dict_clears_built_zip(self):
+        """A zip built without the YAML is not offered once the box is ticked."""
+        ticked = MagicMock(
+            side_effect=lambda label, **_: label == "Include data-dict.yaml"
+        )
+        self._reload(selectbox_val="Household HFCs", checkbox_val=False)
+        _st.session_state["_replication_zip"] = b"old"
+        _st.session_state["_replication_filename"] = "old.zip"
+        try:
+            self._reload(
+                selectbox_val="Household HFCs",
+                extra_patches=(patch.object(_st, "checkbox", ticked),),
+            )
+            assert "_replication_zip" not in _st.session_state
+        finally:
+            _st.session_state.pop("_replication_zip", None)
+            _st.session_state.pop("_replication_filename", None)
+
     def test_toggling_exclude_reviewer_names_clears_built_zip(self):
         """A zip built with the other setting is not offered for download."""
         self._reload(selectbox_val="Household HFCs", checkbox_val=False)
@@ -611,6 +734,40 @@ class TestModuleLevelCodeCoverage(_ReloadHarness):
             }
         )
         self._reload(configs=empty, stop_raises=True)
+
+
+class TestPageSelector(_ReloadHarness):
+    """Choosing a page holds across reruns when there is more than one page (#502)."""
+
+    _PAGES = ("Household HFCs", "Agriculture HFCs", "Backcheck HFCs", "Market HFCs")
+
+    def _multi_page_configs(self):
+        # Repeat a page, as a page with several configurations does.
+        pages = [*self._PAGES, self._PAGES[0]]
+        return _make_configs_df(
+            page_name=pages,
+            survey_data_name=[f"survey_{i}" for i in range(len(pages))],
+            backcheck_data_name=[""] * len(pages),
+            survey_key=["key"] * len(pages),
+            survey_id=["id"] * len(pages),
+            survey_date=["date"] * len(pages),
+            enumerator=["enum"] * len(pages),
+        )
+
+    def _selectbox_call(self):
+        return next(c for c in _st.selectbox.call_args_list if c.args[0] == "Page Name")
+
+    def test_options_keep_configured_order_on_every_rerun(self):
+        """A keyless widget resets when its options reorder, so they must not."""
+        configs = self._multi_page_configs()
+        for _ in range(20):
+            self._reload(configs=configs)
+            assert self._selectbox_call().kwargs["options"] == [None, *self._PAGES]
+
+    def test_selectbox_has_a_key(self):
+        """A key keeps the selection even if the options change."""
+        self._reload(configs=self._multi_page_configs())
+        assert self._selectbox_call().kwargs.get("key")
 
 
 class TestDemoCompletion(_ReloadHarness):
@@ -647,3 +804,104 @@ class TestDemoCompletion(_ReloadHarness):
         completion = self._reload_with_package(pii_confirmed=False)
 
         completion.assert_not_called()
+
+
+class TestRenderStataNames:
+    """The Replication page lists names that change in Stata and saves edits."""
+
+    @pytest.fixture(autouse=True)
+    def _restore_data_editor(self):
+        orig = _st.data_editor
+        yield
+        _st.data_editor = orig
+
+    def _render(self, names, saved=None, typed=None):
+        save = MagicMock()
+
+        def _editor(df, **_kw):
+            if typed:
+                df["stata_name"] = [
+                    typed.get(n, v)
+                    for n, v in zip(df["datasure_name"], df["stata_name"], strict=True)
+                ]
+            return df
+
+        _st.data_editor = MagicMock(side_effect=_editor)
+        with (
+            patch.object(_rv_mod, "_get_package_column_names", return_value=names),
+            patch.object(_rv_mod, "load_stata_name_edits", return_value=saved or {}),
+            patch.object(_rv_mod, "save_stata_name_edits", save),
+        ):
+            blocked = _render_stata_names("p", "survey")
+        return blocked, save
+
+    def test_shows_nothing_when_every_name_works_in_stata(self):
+        blocked, save = self._render(["key", "age"])
+        assert blocked is False
+        _st.data_editor.assert_not_called()
+        save.assert_not_called()
+
+    def test_lists_only_the_names_that_change(self):
+        blocked, save = self._render(["key", "visit date", "in"])
+        shown = _st.data_editor.call_args.args[0]
+        assert shown["datasure_name"].tolist() == ["visit date", "in"]
+        assert shown["stata_name"].tolist() == ["visit_date", "in_"]
+        assert blocked is False
+        save.assert_not_called()
+
+    def test_a_valid_edit_is_saved(self):
+        blocked, save = self._render(["visit date"], typed={"visit date": "vdate"})
+        save.assert_called_once_with("p", "survey", {"visit date": "vdate"})
+        assert blocked is False
+
+    def test_an_edit_stata_cant_use_is_shown_blocks_the_build_and_isnt_saved(self):
+        blocked, save = self._render(["visit date", "age"], typed={"visit date": "age"})
+        assert blocked is True
+        _st.error.assert_called_once()
+        assert "visit date" in _st.error.call_args.args[0]
+        save.assert_not_called()
+
+    def test_a_saved_name_that_no_longer_works_is_reported(self):
+        blocked, save = self._render(
+            ["visit date", "vdate"], saved={"visit date": "vdate"}
+        )
+        _st.warning.assert_called_once()
+        assert "visit date" in _st.warning.call_args.args[0]
+        save.assert_called_once_with("p", "survey", {})
+        assert blocked is False
+
+    def test_an_unreadable_dataset_blocks_the_build(self):
+        _st.data_editor = MagicMock()
+        with patch.object(
+            _rv_mod, "_get_package_column_names", side_effect=RuntimeError("db")
+        ):
+            assert _render_stata_names("p", "survey") is True
+        _st.error.assert_called_once()
+        _st.data_editor.assert_not_called()
+
+    def test_typing_a_name_another_edit_took_blocks_the_build(self):
+        # The saved edit took 2nd_visit's proposal, which moved to _2nd_visit_2;
+        # typing the old proposal back is a clash, not a silent no-op.
+        blocked, save = self._render(
+            ["visit date", "2nd_visit"],
+            saved={"visit date": "_2nd_visit"},
+            typed={"2nd_visit": "_2nd_visit"},
+        )
+        assert blocked is True
+        assert _st.error.call_count == 2
+        save.assert_not_called()
+
+    def test_column_names_are_read_fresh_on_every_render(self):
+        # The build reads the names fresh, so the table must not lag behind
+        # a Prep step or re-import.
+        empty_log = pl.DataFrame()
+        with (
+            patch.object(
+                _rv_mod, "duckdb_get_columns", side_effect=[["a"], ["a", "b c"]]
+            ),
+            patch.object(_rv_mod, "duckdb_get_table", return_value=empty_log),
+        ):
+            first = _rv_mod._get_package_column_names("p", "fresh")
+            second = _rv_mod._get_package_column_names("p", "fresh")
+        assert first == ["a"]
+        assert second == ["a", "b c"]

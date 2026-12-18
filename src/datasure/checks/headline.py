@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
+import polars as pl
 from pydantic import ValidationError
 
 if TYPE_CHECKING:
@@ -43,6 +44,10 @@ class CheckHeadline:
         The number an informational value shows, such as the submissions or
         the active enumerators, which its change over the comparison period
         compares. None when the value has no such number.
+    rate : float | None
+        A percentage the check reports beside its count, such as the
+        backcheck error rate (4.25 for 4.25%), for pages that show it as a
+        number, such as Project Overview. None when the check has none.
     basis : DuplicatesBasis | GPSOutlierSummary | OutliersBasis | None
         What the check computed the numbers from, such as its flags, so its
         delta can reuse them instead of computing them again: Duplicates'
@@ -59,6 +64,7 @@ class CheckHeadline:
     resolved: int | None = None
     informational: bool = False
     count: float | None = None
+    rate: float | None = None
     basis: "DuplicatesBasis | GPSOutlierSummary | OutliersBasis | None" = field(
         default=None, compare=False, repr=False
     )
@@ -73,6 +79,70 @@ class CheckHeadline:
         )
 
 
+@dataclass(frozen=True)
+class EnumeratorScope:
+    """Whose issues a check counts for the Enumerator page.
+
+    Attributes
+    ----------
+    enumerator : str
+        The page's enumerator column.
+    team_column : str | None
+        The page's team column, if set.
+    team : str | None
+        The team the Enumerator page is narrowed to; None for all teams.
+        Records outside it, or with no team, are left out of the counts. A
+        check still finds its issues on all its records, so a duplicate ID
+        shared with another team is still a duplicate.
+    """
+
+    enumerator: str
+    team_column: str | None = None
+    team: str | None = None
+
+    @property
+    def narrowed(self) -> bool:
+        """Whether a team is chosen."""
+        return self.team is not None and self.team_column is not None
+
+    def keep(self, data: pl.DataFrame) -> pl.DataFrame:
+        """Return the rows of `data` in the chosen team; all rows without one.
+
+        With a team chosen but its column not in `data`, no row can be
+        placed in the team, so none is kept.
+        """
+        if not self.narrowed:
+            return data
+        if self.team_column not in data.columns:
+            return data.clear()
+        return data.filter(pl.col(self.team_column).cast(pl.String) == self.team)
+
+
+@dataclass(frozen=True)
+class ByEnumerator:
+    """A check's outstanding issues, split by the enumerator they belong to.
+
+    For the Enumerator page's "Needs attention" list. ``counts`` plus
+    ``unattributed`` is the check's own total, so the list can say how many
+    issues it could not place.
+
+    Attributes
+    ----------
+    counts : dict[str, int]
+        Issues by enumerator, as text; enumerators with none are left out.
+    unattributed : int
+        Issues on records with no enumerator.
+    """
+
+    counts: dict[str, int] = field(default_factory=dict)
+    unattributed: int = 0
+
+    @property
+    def total(self) -> int:
+        """All the issues, placed or not."""
+        return sum(self.counts.values()) + self.unattributed
+
+
 class DeltaKind(StrEnum):
     """What a row's outstanding change measures, which sets how it reads."""
 
@@ -80,8 +150,8 @@ class DeltaKind(StrEnum):
     NEW = "new"
     # A change in percentage points, as for Missing Values.
     POINTS = "points"
-    # Submissions dated in the period, as for Progress.
-    SUBMISSIONS = "submissions"
+    # IDs first completed in the period, as for Progress.
+    COMPLETIONS = "completions"
     # A change in active enumerators, as for Enumerator Stats.
     ACTIVE = "active"
 

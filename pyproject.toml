@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "DataSure"
-version = "1.2.2a1"
+version = "1.3.0a8"
 description = "IPA Data Management System Dashboard"
 readme = "README.md"
 license = "MIT"
@@ -32,8 +32,9 @@ dependencies = [
     "seaborn>=0.13.2",
     "scikit-learn>=1.5.2",
     "scipy>=1.17.0",
-    "geopy>=2.4.1",
     "requests>=2.32.3",
+    # Compares versions for the start page's update check (utils/update_check.py).
+    "packaging>=24.0",
     # Not imported directly, but required at runtime for streamlit/pandas/
     # polars interop; floor at the CVE-fixed release (see issue #186)
     "pyarrow>=23.0.1",
@@ -48,6 +49,7 @@ dependencies = [
     "pydantic>=2.11.7",
     "keyring>=25.6.0",
     "polars-readstat>=0.5.1",
+    "pyyaml>=6.0.1",
 ]
 
 [project.urls]

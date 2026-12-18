@@ -6,18 +6,34 @@ import io
 import json
 import logging
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 import polars as pl
+import pyarrow as pa
 
 from datasure.processing.correction_log import (
     CORRECTION_LOG_SCHEMA,
     Action,
     ensure_log_columns,
 )
-from datasure.replication.codebook import generate_codebook
+from datasure.processing.data_dictionary import (
+    DataDictionary,
+    dataset_dictionary,
+    dictionary_workbook,
+)
+from datasure.replication.codebook import final_columns, generate_codebook
+from datasure.replication.data_dict import generate_data_dict
 from datasure.replication.prep_script_generator import (
     generate_prepare_data_script,
+    prep_log_source_names,
+)
+from datasure.replication.py_prep_script_generator import (
+    generate_prepare_data_script_py,
+)
+from datasure.replication.py_script_generators import (
+    SCRIPT_EXT_PY,
+    generate_corrections_script_py,
+    generate_master_script_py,
 )
 from datasure.replication.readme import generate_readme
 from datasure.replication.script_generators import (
@@ -30,9 +46,25 @@ from datasure.replication.script_generators import (
 from datasure.replication.scto_import_generator import (
     generate_scto_import_script,
 )
-from datasure.utils.duckdb_utils import duckdb_get_table
+from datasure.replication.stata_names import package_name_map
+from datasure.utils.duckdb_utils import duckdb_get_table, load_missing_codes_from_db
+from datasure.utils.names import name_id
 
 logger = logging.getLogger(__name__)
+
+# Shown when a SurveyCTO dataset's package has no data dictionary workbook.
+NO_FORM_DICTIONARY = (
+    "No data dictionary in this package: DataSure has no SurveyCTO form "
+    "definition stored for this dataset. Datasets imported before version 1.3 "
+    "need one refresh: on the Import page, turn Refresh on for this dataset, "
+    "click Load data, then build the package again. Server datasets have no "
+    "data dictionary."
+)
+# Shown when the stored form could not be turned into a data dictionary.
+NO_FORM_DICTIONARY_BUILD = (
+    "No data dictionary in this package: DataSure could not build one from this "
+    "dataset's SurveyCTO form. The rest of the package is complete"
+)
 
 
 def _get_version() -> str:
@@ -57,13 +89,18 @@ def _load_dataset(project_id: str, alias: str, db_name: str) -> pl.DataFrame:
 def _load_corrected(project_id: str, alias: str) -> tuple[pl.DataFrame, bool]:
     """Load corrected data, falling back to prep if no corrections exist.
 
+    A corrected table with no rows counts as found, as in the output views:
+    corrections that removed every record must not ship the prepped data.
+    Only a missing table loads with no columns (a DuckDB table always has
+    one), so that alone falls back.
+
     Returns
     -------
     tuple[pl.DataFrame, bool]
         The dataset and a flag indicating whether corrections were applied.
     """
     corrected = _load_dataset(project_id, alias, "corrected")
-    if not corrected.is_empty():
+    if corrected.columns:
         return corrected, True
     return _load_dataset(project_id, alias, "prep"), False
 
@@ -89,10 +126,17 @@ def _load_correction_log(project_id: str, alias: str) -> pl.DataFrame:
 
 
 def _applied_corrections(correction_log: pl.DataFrame) -> pl.DataFrame:
-    """Return the log rows that change data, dropping "accept" review records."""
+    """Return the log rows that change data.
+
+    Drops "accept" review records and corrections that failed the last time
+    DataSure reapplied them, which ``4_corrections.do`` skips too.
+    """
     if "action" not in correction_log.columns:
         return correction_log
-    return correction_log.filter(pl.col("action") != Action.ACCEPT)
+    applied = correction_log.filter(pl.col("action") != Action.ACCEPT)
+    if "status" in applied.columns:
+        applied = applied.filter(pl.col("status").fill_null("") != "Failed")
+    return applied
 
 
 def _blank_reviewer_names(correction_log: pl.DataFrame) -> pl.DataFrame:
@@ -125,6 +169,8 @@ def _select_import_script(
     project_name: str,
     survey_name: str,
     datasure_version: str,
+    columns: list[str] | None = None,
+    name_map: Mapping[str, str] | None = None,
 ) -> str:
     if form_def is not None:
         return generate_scto_import_script(
@@ -133,12 +179,87 @@ def _select_import_script(
             form_title=form_def.get("title", survey_name),
             survey_name=survey_name,
             datasure_version=datasure_version,
+            columns=columns or [],
+            name_map=name_map,
         )
     return generate_import_script(
         project_name=project_name,
         survey_name=survey_name,
         datasure_version=datasure_version,
+        columns=columns or [],
+        name_map=name_map,
     )
+
+
+def _to_parquet_bytes(df: pl.DataFrame) -> bytes:
+    """Serialize a DataFrame to Parquet bytes.
+
+    A DataFrame with columns but zero rows still has a schema and is written
+    as a valid (empty) Parquet file, so downstream `pl.read_parquet()` calls
+    in the generated scripts succeed. Only a DataFrame with no columns at all
+    (e.g. a table that failed to load) has no schema to serialize, so that
+    case alone returns ``b""``.
+    """
+    if not df.columns:
+        return b""
+    buf = io.BytesIO()
+    df.write_parquet(buf)
+    return buf.getvalue()
+
+
+def _with_stata_names(df: pl.DataFrame, name_map: Mapping[str, str]) -> pl.DataFrame:
+    """``df`` with each mapped column renamed to its Stata name."""
+    return df.rename({col: name_map[col] for col in df.columns if col in name_map})
+
+
+def _codebook_files(
+    dictionary: DataDictionary | None,
+    corrected_df: pl.DataFrame,
+    name_map: Mapping[str, str],
+    safe_survey: str,
+) -> dict[str, str | bytes]:
+    """Return the package's one codebook, by file name in ``1_docs/2_codebooks``.
+
+    With a data dictionary (any mode but None, template values applied), its
+    workbook carries codebook.csv's final-data columns (Stata name, missing
+    rate, distinct values; no sample values) and there is no CSV. Other
+    datasets get the CSV.
+    """
+    if dictionary is not None:
+        final = final_columns(corrected_df, name_map)
+        return {
+            f"{safe_survey}_dictionary.xlsx": dictionary_workbook(dictionary, final)
+        }
+    return {
+        "codebook.csv": generate_codebook(_with_stata_names(corrected_df, name_map))
+    }
+
+
+def _dictionary(
+    project_id: str,
+    alias: str,
+    raw_df: pl.DataFrame,
+    form_id: str,
+    on_warning: Callable[[str], None] | None,
+) -> DataDictionary | None:
+    """Return an alias's data dictionary in its mode, or ``None`` with a note why.
+
+    The dictionary is optional: a form it cannot read leaves it out of the
+    package instead of stopping the build. Datasets that are not SurveyCTO
+    imports (no ``form_id``) get no note.
+    """
+    try:
+        dictionary = dataset_dictionary(
+            project_id, alias, raw_df, load_missing_codes_from_db(project_id)
+        )
+    except (ValueError, KeyError, pa.ArrowException) as e:
+        logger.exception("Could not build the data dictionary for %s", alias)
+        if on_warning is not None:
+            on_warning(f"{NO_FORM_DICTIONARY_BUILD} ({e})")
+        return None
+    if dictionary is None and form_id and on_warning is not None:
+        on_warning(NO_FORM_DICTIONARY)
+    return dictionary
 
 
 def _serialize_prep_args(x: object) -> str | None:
@@ -162,6 +283,8 @@ def build_replication_package(
     on_progress: Callable[[str], None] | None = None,
     exclude_reviewer_names: bool = False,
     on_warning: Callable[[str], None] | None = None,
+    stata_name_edits: Mapping[str, str] | None = None,
+    include_data_dict: bool = False,
 ) -> bytes:
     """Build the Stata replication package and return it as zip bytes.
 
@@ -198,6 +321,15 @@ def build_replication_package(
         Optional callback invoked with a message for each problem that does
         not stop the build, such as a prep step that could not be translated
         to Stata. Callers can pass ``st.warning``.
+    stata_name_edits : Mapping[str, str] | None
+        Stata names people chose for column names Stata can't use, from
+        ``stata_names.load_stata_name_edits``. Every other such name gets
+        its proposed Stata name (``stata_names.package_name_map``), and the
+        scripts and codebook use the Stata names.
+    include_data_dict : bool
+        When ``True``, add ``1_docs/2_codebooks/data-dict.yaml``, built from
+        the same data dictionary as the codebook (``data_dict``), and list it
+        in the README. Off by default.
 
     Returns
     -------
@@ -212,7 +344,7 @@ def build_replication_package(
 
     datasure_version = _get_version()
     safe_project = project_name.lower().replace(" ", "_")
-    safe_survey = survey_name.lower().replace(" ", "_")
+    safe_survey = name_id(survey_name)
     root = f"replication_{safe_project}_{safe_survey}"
 
     logger.info(
@@ -241,9 +373,19 @@ def build_replication_package(
 
     n_by_action = _action_summary(correction_log)
 
+    name_map = package_name_map(raw_df.columns, prep_log, stata_name_edits)
+    if name_map:
+        _step(f"{len(name_map):,} column names mapped to Stata names")
+
     # Generate scripts
     import_script = _select_import_script(
-        form_def, form_id, project_name, survey_name, datasure_version
+        form_def,
+        form_id,
+        project_name,
+        survey_name,
+        datasure_version,
+        columns=raw_df.columns,
+        name_map=name_map,
     )
     _step(
         "`import_data.do` generated (SurveyCTO — with labels & value labels)"
@@ -257,6 +399,7 @@ def build_replication_package(
         survey_name=survey_name,
         datasure_version=datasure_version,
         on_warning=on_warning,
+        name_map=name_map,
     )
     _step("`prepare_data.do` generated")
 
@@ -273,6 +416,7 @@ def build_replication_package(
         project_name=project_name,
         survey_name=survey_name,
         datasure_version=datasure_version,
+        name_map=name_map,
     )
     _step("`corrections.do` generated")
 
@@ -282,6 +426,31 @@ def build_replication_package(
         datasure_version=datasure_version,
     )
     _step("`0_main.do` generated")
+
+    prepare_data_script_py = generate_prepare_data_script_py(
+        prep_log=prep_log,
+        project_name=project_name,
+        survey_name=survey_name,
+        datasure_version=datasure_version,
+        on_warning=on_warning,
+    )
+    corrections_script_py = generate_corrections_script_py(
+        correction_log=correction_log,
+        key_col=key_col,
+        project_name=project_name,
+        survey_name=survey_name,
+        datasure_version=datasure_version,
+    )
+    master_script_py = generate_master_script_py(
+        project_name=project_name,
+        survey_name=survey_name,
+        datasure_version=datasure_version,
+    )
+    _step("Python replication scripts generated (`uv run`-ready)")
+
+    dictionary = _dictionary(project_id, alias, raw_df, form_id, on_warning)
+    if dictionary is not None:
+        _step("Data dictionary generated")
 
     readme = generate_readme(
         project_name=project_name,
@@ -294,14 +463,39 @@ def build_replication_package(
         corrected_rows=corrected_df.height if not corrected_df.is_empty() else 0,
         n_corrections_by_action=n_by_action,
         include_scto_form=scto_form_xlsx is not None,
+        include_form_dictionary=dictionary is not None,
+        include_data_dict=include_data_dict,
     )
     _step("README generated")
 
-    codebook_csv = generate_codebook(corrected_df)
+    codebooks = _codebook_files(dictionary, corrected_df, name_map, safe_survey)
     _step("Codebook generated")
+
+    if include_data_dict:
+        codebooks["data-dict.yaml"] = generate_data_dict(
+            corrected_df,
+            dictionary,
+            table_name=safe_survey,
+            label=survey_name,
+            description=(
+                f"Corrected dataset for {survey_name}, generated by DataSure "
+                f"{datasure_version}."
+            ),
+            key_col=key_col,
+            parquet_path=f"../../3_data/3_final/{safe_survey}_corrected.parquet",
+            source_names=prep_log_source_names(prep_log),
+            datasure_version=datasure_version,
+        )
+        _step("`data-dict.yaml` generated")
 
     # Raw CSV (input for import_data.do)
     raw_csv = raw_df.write_csv() if not raw_df.is_empty() else ""
+
+    # Parquet exports (usable without Stata)
+    raw_parquet = _to_parquet_bytes(raw_df)
+    prepped_parquet = _to_parquet_bytes(prepped_df)
+    corrected_parquet = _to_parquet_bytes(corrected_df)
+    _step("Parquet exports generated")
 
     # Audit logs as CSV
     exported_log = correction_log
@@ -328,7 +522,7 @@ def build_replication_package(
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         # README
-        zf.writestr(f"{root}/0_README.txt", readme)
+        zf.writestr(f"{root}/README.md", readme)
 
         # 1_docs/
         if scto_form_xlsx is not None:
@@ -338,7 +532,8 @@ def build_replication_package(
             )
         else:
             zf.writestr(f"{root}/1_docs/1_surveys/.gitkeep", "")
-        zf.writestr(f"{root}/1_docs/2_codebooks/codebook.csv", codebook_csv)
+        for name, content in codebooks.items():
+            zf.writestr(f"{root}/1_docs/2_codebooks/{name}", content)
         zf.writestr(f"{root}/1_docs/3_notes/.gitkeep", "")
 
         # 2_scripts/
@@ -351,11 +546,32 @@ def build_replication_package(
             f"{root}/2_scripts/3_prepare_data.{SCRIPT_EXT}", prepare_data_script
         )
         zf.writestr(f"{root}/2_scripts/4_corrections.{SCRIPT_EXT}", corrections_script)
+        zf.writestr(f"{root}/2_scripts/0_main.{SCRIPT_EXT_PY}", master_script_py)
+        zf.writestr(
+            f"{root}/2_scripts/3_prepare_data.{SCRIPT_EXT_PY}", prepare_data_script_py
+        )
+        zf.writestr(
+            f"{root}/2_scripts/4_corrections.{SCRIPT_EXT_PY}", corrections_script_py
+        )
 
         # 3_data/
         zf.writestr(f"{root}/3_data/1_raw/{safe_survey}_raw.csv", raw_csv)
-        zf.writestr(f"{root}/3_data/2_intermediate/.gitkeep", "")
-        zf.writestr(f"{root}/3_data/3_final/.gitkeep", "")
+        if raw_parquet:
+            zf.writestr(f"{root}/3_data/1_raw/{safe_survey}_raw.parquet", raw_parquet)
+        if prepped_parquet:
+            zf.writestr(
+                f"{root}/3_data/2_intermediate/{safe_survey}_prepped.parquet",
+                prepped_parquet,
+            )
+        else:
+            zf.writestr(f"{root}/3_data/2_intermediate/.gitkeep", "")
+        if corrected_parquet:
+            zf.writestr(
+                f"{root}/3_data/3_final/{safe_survey}_corrected.parquet",
+                corrected_parquet,
+            )
+        else:
+            zf.writestr(f"{root}/3_data/3_final/.gitkeep", "")
 
         # 4_output/
         zf.writestr(f"{root}/4_output/1_tables/.gitkeep", "")

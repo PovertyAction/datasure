@@ -22,6 +22,7 @@ from datasure.checks.health import (
     health_rows,
     render_comparison_period,
     render_health_rows,
+    saved_comparison_period,
     status_only_headline,
 )
 from datasure.checks.health_period import ComparisonPeriod, DeltaWindow
@@ -364,6 +365,76 @@ class TestComparisonPeriodBox:
         assert "view_state" in saved
 
 
+class TestSavedComparisonPeriod:
+    """Project Overview reads Summary's choice without drawing the box."""
+
+    def test_reads_the_period_summary_saved(self, tmp_path, monkeypatch):
+        view_file = tmp_path / "project_view.json"
+        st = _widget_st(monkeypatch)
+        render_comparison_period(view_file, PROJECT_ID)
+        for call_, value in (
+            (st.radio.call_args, "30 days"),
+            (st.selectbox.call_args, "Friday"),
+        ):
+            st.session_state[call_.kwargs["key"]] = value
+            call_.kwargs["on_change"]()
+
+        assert saved_comparison_period(view_file, PROJECT_ID) == (
+            ComparisonPeriod.THIRTY_DAYS,
+            "Friday",
+        )
+
+    def test_defaults_without_a_saved_choice(self, tmp_path):
+        assert saved_comparison_period(tmp_path / "none.json", PROJECT_ID) == (
+            ComparisonPeriod.DAY,
+            "Sunday",
+        )
+
+    def test_an_unknown_saved_value_gives_the_default(self, tmp_path):
+        view_file = tmp_path / "project_view.json"
+        view_file.write_text(
+            json.dumps(
+                {
+                    "view_state": {
+                        "scopes": {
+                            "check_health": {
+                                f"health_period__{PROJECT_ID}": "Fortnight",
+                                f"health_week_start__{PROJECT_ID}": "Monday",
+                            }
+                        }
+                    }
+                }
+            )
+        )
+
+        assert saved_comparison_period(view_file, PROJECT_ID) == (
+            ComparisonPeriod.DAY,
+            "Monday",
+        )
+
+    def test_a_saved_value_of_another_json_type_gives_the_default(self, tmp_path):
+        view_file = tmp_path / "project_view.json"
+        view_file.write_text(
+            json.dumps(
+                {
+                    "view_state": {
+                        "scopes": {
+                            "check_health": {
+                                f"health_period__{PROJECT_ID}": ["7 days"],
+                                f"health_week_start__{PROJECT_ID}": {"day": 1},
+                            }
+                        }
+                    }
+                }
+            )
+        )
+
+        assert saved_comparison_period(view_file, PROJECT_ID) == (
+            ComparisonPeriod.DAY,
+            "Sunday",
+        )
+
+
 class TestHeadlineCache:
     def test_headlines_are_cached_for_the_same_data_and_settings(self, tmp_path):
         config = _config(tmp_path)
@@ -382,6 +453,25 @@ class TestHeadlineCache:
         _rows(_ctx(config, DATA), [DUPLICATES], {"duplicates": headline})
         changed = DATA.with_columns(pl.Series("age", [30, 41]))
         _rows(_ctx(config, changed), [DUPLICATES], {"duplicates": headline})
+
+        assert headline.call_count == 2
+
+    def test_recomputed_when_the_tracking_data_changes(self, tmp_path):
+        # Progress takes its target from the tracking dataset
+        config = _config(tmp_path)
+        headline = MagicMock(return_value=PROGRESS)
+
+        def rows(tracking):
+            ctx = CheckContext(
+                PROJECT_ID,
+                config,
+                CheckData(DATA, tracking_data=tracking),
+                get_df_columns(DATA),
+            )
+            _rows(ctx, [DUPLICATES], {"duplicates": headline})
+
+        rows(pl.DataFrame({"unit": ["v1"], "target": [4]}))
+        rows(pl.DataFrame({"unit": ["v1", "v2"], "target": [4, 6]}))
 
         assert headline.call_count == 2
 
@@ -652,16 +742,16 @@ class TestDeltaText:
                 "No change since yesterday",
             ),
             (
-                CheckDelta(outstanding=12, kind=DeltaKind.SUBMISSIONS),
-                "▲ 12 new submissions since yesterday",
+                CheckDelta(outstanding=12, kind=DeltaKind.COMPLETIONS),
+                "▲ 12 new completions since yesterday",
             ),
             (
-                CheckDelta(outstanding=1, kind=DeltaKind.SUBMISSIONS),
-                "▲ 1 new submission since yesterday",
+                CheckDelta(outstanding=1, kind=DeltaKind.COMPLETIONS),
+                "▲ 1 new completion since yesterday",
             ),
             (
-                CheckDelta(outstanding=0, kind=DeltaKind.SUBMISSIONS),
-                "No new submissions since yesterday",
+                CheckDelta(outstanding=0, kind=DeltaKind.COMPLETIONS),
+                "No new completions since yesterday",
             ),
             (
                 CheckDelta(outstanding=2, kind=DeltaKind.ACTIVE),

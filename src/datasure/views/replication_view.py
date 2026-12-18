@@ -4,13 +4,26 @@ Exports a self-contained Stata replication package (raw CSV, do-files,
 audit logs, README) as a zip file for download to the local drive.
 """
 
+import logging
+
 import polars as pl
 import streamlit as st
 
+from datasure.processing.column_names import stata_name_edit_errors, stata_name_map
+from datasure.processing.data_dictionary import NONE, dataset_mode
 from datasure.replication.package_builder import build_replication_package
+from datasure.replication.stata_names import (
+    PACKAGE_VARIABLES,
+    load_stata_name_edits,
+    package_column_names,
+    save_stata_name_edits,
+    updated_stata_name_edits,
+)
 from datasure.utils.cache_utils import get_cache_path
 from datasure.utils.config_utils import ConfigurationService
-from datasure.utils.duckdb_utils import duckdb_get_table
+from datasure.utils.dataset_list import SURVEYCTO_SOURCE
+from datasure.utils.duckdb_utils import duckdb_get_columns, duckdb_get_table
+from datasure.utils.names import name_id
 from datasure.utils.navigations_utils import (
     add_demo_navigation,
     demo_sidebar_help,
@@ -26,6 +39,8 @@ from datasure.utils.secure_credentials import retrieve_scto_credentials
 from datasure.utils.ui_utils import page_header, section_header
 
 _PROJECTS_FILE = "projects.json"
+
+logger = logging.getLogger(__name__)
 
 
 # ── Data access ───────────────────────────────────────────────────────────────
@@ -48,6 +63,17 @@ def _get_import_log_row(project_id: str, alias: str) -> dict | None:
         return row_df.row(0, named=True)
     except Exception:
         return None
+
+
+def _get_package_column_names(project_id: str, alias: str) -> list[str]:
+    """Return every column name the package for *alias* uses.
+
+    Not cached: the build reads the names fresh, so the names table and its
+    checks must too, or a recent Prep step or re-import would be missing.
+    """
+    raw_columns = duckdb_get_columns(project_id, alias, "raw")
+    prep_log = duckdb_get_table(project_id, f"prep_log_{alias}", "logs")
+    return package_column_names(raw_columns, prep_log)
 
 
 # ── Configuration helpers (pure) ──────────────────────────────────────────────
@@ -79,34 +105,68 @@ def _zip_filename(project_name: str, page_name: str) -> str:
     Example: ``replication_ors_zinc_community_hfc.zip``
     """
     safe_p = project_name.lower().replace(" ", "_")
-    safe_pg = page_name.lower().replace(" ", "_")
-    return f"replication_{safe_p}_{safe_pg}.zip"
+    return f"replication_{safe_p}_{name_id(page_name)}.zip"
 
 
-def _package_tree(safe_project: str, safe_page: str, is_scto: bool) -> str:
+def _has_dictionary_mode(import_row: dict | None) -> bool:
+    """Whether the dataset's dictionary mode asks for a data dictionary.
+
+    Read from the import log so the preview does not build the dictionary on
+    every rerun; an auto mode whose form cannot be read still ships
+    codebook.csv, which the preview says.
+    """
+    if import_row is None:
+        return False
+    mode = dataset_mode(
+        import_row.get("source") or SURVEYCTO_SOURCE,
+        import_row.get("dictionary"),
+        import_row.get("filename"),
+    )
+    return mode != NONE
+
+
+def _package_tree(
+    safe_project: str,
+    safe_page: str,
+    is_scto: bool,
+    include_data_dict: bool = False,
+    has_dictionary: bool = False,
+) -> str:
     """Return the zip contents as a plain-text directory tree."""
+    codebook_line = (
+        f"│   │   ├── {safe_page}_dictionary.xlsx"
+        "  (codebook.csv if it cannot be built)\n"
+        if has_dictionary
+        else "│   │   ├── codebook.csv\n"
+    )
     surveys_line = (
         f"│   ├── 1_surveys/{safe_page}_questionnaire.xlsx\n"
         if is_scto
         else "│   ├── 1_surveys/\n"
     )
+    data_dict_line = "│   │   ├── data-dict.yaml\n" if include_data_dict else ""
     return (
         f"replication_{safe_project}_{safe_page}/\n"
-        f"├── 0_README.txt\n"
+        f"├── README.md\n"
         f"├── 1_docs/\n"
         f"{surveys_line}"
         f"│   ├── 2_codebooks/\n"
+        f"{codebook_line}"
+        f"{data_dict_line}"
+        f"│   │   └── codebook.xlsx      (generated when scripts are run)\n"
         f"│   └── 3_notes/\n"
         f"├── 2_scripts/\n"
-        f"│   ├── 0_main.do\n"
+        f"│   ├── 0_main.do / 0_main.py\n"
         f"│   ├── 1_install_packages.do\n"
-        f"│   ├── 2_import_data.do\n"
-        f"│   ├── 3_prepare_data.do\n"
-        f"│   └── 4_corrections.do\n"
+        f"│   ├── 2_import_data.do       (Stata only)\n"
+        f"│   ├── 3_prepare_data.do / .py\n"
+        f"│   └── 4_corrections.do / .py\n"
         f"├── 3_data/\n"
-        f"│   ├── 1_raw/{safe_page}_raw.csv\n"
-        f"│   ├── 2_intermediate/        (generated when scripts are run)\n"
-        f"│   └── 3_final/               (generated when scripts are run)\n"
+        f"│   ├── 1_raw/{safe_page}_raw.csv, {safe_page}_raw.parquet\n"
+        f"│   ├── 2_intermediate/{safe_page}_prepped.parquet\n"
+        f"│   │                  (+ .dta when scripts are run)\n"
+        f"│   └── 3_final/{safe_page}_corrected.parquet\n"
+        f"│                      (+ .dta when scripts are run)\n"
         f"└── 4_output/\n"
         f"    ├── 1_tables/\n"
         f"    ├── 2_figures/\n"
@@ -202,6 +262,17 @@ def _fetch_scto_assets(
 # ── UI helpers ────────────────────────────────────────────────────────────────
 
 
+def _questionnaire_status(form_def: dict | None) -> str:
+    """Return the build step's line for a fetched questionnaire."""
+    if form_def and form_def.get("rebuilt_from_xml"):
+        return (
+            "Questionnaire rebuilt from the compiled form, as SurveyCTO has not "
+            "optimized the form's design. It lists every field, but only the "
+            "default language, and each select gets a choice list named after it"
+        )
+    return "Questionnaire downloaded"
+
+
 def _on_progress(msg: str) -> None:
     st.write(f":material/check_circle: {msg}")
 
@@ -232,10 +303,96 @@ def _render_config_details(page_configs: pl.DataFrame) -> None:
         )
 
 
-def _render_package_preview(safe_project: str, safe_page: str, is_scto: bool) -> None:
+def _render_stata_names(project_id: str, alias: str) -> bool:
+    """List the column names that change in Stata and let people edit them.
+
+    Valid edits are saved with the project at once; the build uses them.
+    Shows nothing when every name works in Stata.
+
+    Returns
+    -------
+    bool
+        True when an edited name can't be used, so the build must wait.
+    """
+    # UI boundary: the build must not go ahead with names nobody has seen.
+    try:
+        names = _get_package_column_names(project_id, alias)
+    except Exception:
+        logger.exception("Could not list the column names of %s", alias)
+        st.error(
+            "Could not read this dataset's column names to check them against "
+            "Stata's rules. Try reloading the page.",
+            icon=":material/error:",
+        )
+        return True
+    proposals = stata_name_map(names, reserved=PACKAGE_VARIABLES)
+    if not proposals:
+        return False
+    saved = load_stata_name_edits(project_id, alias)
+    shown = stata_name_map(names, saved, PACKAGE_VARIABLES)
+
+    section_header("Stata variable names", icon=":material/edit_note:")
+    st.caption(
+        "Stata can't use these column names, so the package renames them "
+        "right after import and uses the new names in every script and the "
+        "codebook. Each variable keeps its DataSure name as its label. Edit a "
+        "Stata name to choose your own; it is saved with the project."
+    )
+    edited = st.data_editor(
+        pl.DataFrame(
+            {"datasure_name": list(shown), "stata_name": list(shown.values())}
+        ).to_pandas(),
+        key=f"_replication_stata_names_{alias}",
+        disabled=["datasure_name"],
+        hide_index=True,
+        width="stretch",
+        num_rows="fixed",
+        column_config={
+            "datasure_name": "DataSure name",
+            "stata_name": st.column_config.TextColumn("Stata name", required=True),
+        },
+    )
+    # A saved name can stop working, for example when a re-import adds a
+    # column with that name; say so before it is replaced.
+    for name, error in stata_name_edit_errors(names, saved, PACKAGE_VARIABLES).items():
+        st.warning(
+            f"The saved Stata name for **{name}** can't be used any more: "
+            f"{error} The proposed name is used instead.",
+            icon=":material/warning:",
+        )
+
+    typed = dict(zip(edited["datasure_name"], edited["stata_name"], strict=True))
+    edits = updated_stata_name_edits(typed, shown, names, saved, PACKAGE_VARIABLES)
+    errors = stata_name_edit_errors(names, edits, PACKAGE_VARIABLES)
+    for name, error in errors.items():
+        st.error(f"**{name}**: {error}", icon=":material/error:")
+    # Saved names stay as they are until every edit can be used.
+    if not errors and edits != saved:
+        save_stata_name_edits(project_id, alias, edits)
+        # A package built before the edit used the old names.
+        st.session_state.pop("_replication_zip", None)
+    return bool(errors)
+
+
+def _render_package_preview(
+    safe_project: str,
+    safe_page: str,
+    is_scto: bool,
+    include_data_dict: bool = False,
+    has_dictionary: bool = False,
+) -> None:
     """Render the collapsible zip-contents preview."""
     with st.expander("What's inside the zip?", expanded=False):
-        st.code(_package_tree(safe_project, safe_page, is_scto), language="text")
+        st.code(
+            _package_tree(
+                safe_project,
+                safe_page,
+                is_scto,
+                include_data_dict=include_data_dict,
+                has_dictionary=has_dictionary,
+            ),
+            language="text",
+        )
 
 
 # ── Page ──────────────────────────────────────────────────────────────────────
@@ -284,8 +441,11 @@ page_name_col, _ = st.columns(2)
 with page_name_col:
     selected_page: str | None = st.selectbox(
         "Page Name",
-        options=[None] + configs["page_name"].unique().to_list(),
+        # Keep the order stable: if the options reorder between reruns,
+        # Streamlit treats the selectbox as new and the choice resets.
+        options=[None] + configs["page_name"].unique(maintain_order=True).to_list(),
         index=0,
+        key="_replication_selected_page",
         help=(
             "Select the check configuration to export. "
             "The associated dataset will be included as raw data in the package."
@@ -303,12 +463,25 @@ with page_name_col:
         "name, or the computer login if no name was set. Check this to leave "
         "that column blank in the package. The project's own log is not changed."
     )
+    include_data_dict = bool(
+        st.checkbox(
+            "Include data-dict.yaml",
+            value=False,
+            key="_replication_include_data_dict",
+        )
+    )
+    st.caption(
+        "Adds a machine-readable data dictionary (data-dict.yaml) for the "
+        "Python route, built from this dataset's dictionary. It has labels, "
+        "choice lists and PII flags only when the dataset has a dictionary "
+        "(Import page); otherwise it lists each column's type."
+    )
 
 alias: str = ""
 key_col: str = ""
 
 # Clear any previously built zip when the page or export options change.
-build_settings = (selected_page, exclude_reviewer_names)
+build_settings = (selected_page, exclude_reviewer_names, include_data_dict)
 if st.session_state.get("_replication_build_settings") != build_settings:
     st.session_state.pop("_replication_zip", None)
     st.session_state.pop("_replication_filename", None)
@@ -328,6 +501,10 @@ if selected_page:
 else:
     st.info("Select a page to see its details here.")
 
+stata_name_errors = False
+if selected_page and alias:
+    stata_name_errors = _render_stata_names(project_id, alias)
+
 # ── Build ─────────────────────────────────────────────────────────────────────
 
 st.divider()
@@ -338,7 +515,8 @@ safe_project = project_name.lower().replace(" ", "_")
 if st.button(
     "Build Replication Package",
     type="primary",
-    disabled=not selected_page or not alias,
+    disabled=not selected_page or not alias or stata_name_errors,
+    help="Fix the Stata names above first." if stata_name_errors else None,
 ):
     build_warnings: list[str] = []
     with st.status("Building replication package…", expanded=True) as build_status:
@@ -349,7 +527,7 @@ if st.button(
         if scto_error:
             st.warning(f"Questionnaire not included: {scto_error}")
         elif scto_xlsx:
-            st.write(":material/check_circle: Questionnaire downloaded")
+            st.write(f":material/check_circle: {_questionnaire_status(scto_form_def)}")
 
         zip_bytes = build_replication_package(
             project_id=project_id,
@@ -363,6 +541,8 @@ if st.button(
             on_progress=_on_progress,
             exclude_reviewer_names=exclude_reviewer_names,
             on_warning=build_warnings.append,
+            stata_name_edits=load_stata_name_edits(project_id, alias),
+            include_data_dict=include_data_dict,
         )
         build_status.update(label="Package ready!", state="complete", expanded=False)
 
@@ -405,6 +585,8 @@ if selected_page and alias:
     is_scto = import_row is not None and import_row.get("source") == "SurveyCTO"
     _render_package_preview(
         safe_project,
-        selected_page.lower().replace(" ", "_"),
+        name_id(selected_page),
         is_scto,
+        include_data_dict,
+        has_dictionary=_has_dictionary_mode(import_row),
     )
