@@ -377,7 +377,9 @@ class Settings:
         ):
             return saved
         if not reviewer.strip():
-            raise ValueError("Set your Reviewer name to accept the remaining risk.")
+            raise ValueError(
+                "Type your name under Reviewer in the sidebar to accept the remaining risk."
+            )
         return replace(self, accepted_by=reviewer.strip(), accepted_at=now)
 
 
@@ -421,6 +423,13 @@ def load_settings(project_id: str, alias: str) -> Settings:
     if saved is None:
         return Settings()
     return Settings(**{**saved, "qis": tuple(saved.get("qis", ()))})
+
+
+def reviewed(project_id: str, alias: str) -> bool:
+    """Return whether settings were ever saved for the dataset, even empty
+    ones: no quasi-identifiers is a valid answer.
+    """
+    return load_json(project_id, SETTINGS_TABLE, alias) is not None
 
 
 def save_settings(project_id: str, alias: str, settings: Settings) -> None:

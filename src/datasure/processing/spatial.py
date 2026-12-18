@@ -133,7 +133,7 @@ def check_settings(settings: SpatialSettings) -> None:
     if not 0 <= settings.min_km < min(distances):
         raise ValueError("The minimum distance must be below every maximum.")
     if not 0 <= settings.rural_far_share <= 1:
-        raise ValueError("The share of rural points moved further is 0 to 1.")
+        raise ValueError("The share of rural points moved further must be 0% to 100%.")
     if settings.boundaries:
         _polygons(settings.boundaries)
 

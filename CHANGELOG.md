@@ -823,6 +823,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **PII review says where a dataset stands** (#233): the dialog and the
+  Replication page list what a de-identified package does today: flagged
+  columns masked by default, indirect identifiers reviewed or not, GPS
+  displaced or masked (`pii_ui.readiness`). **Save** on a tab confirms and
+  keeps the dialog open. The Indirect identifiers tab warns that suggested
+  columns are not checked until saved. **ID group** is a list of the
+  project's groups, not free text, and an action chosen outright is no
+  longer replaced by a group left in the row. The study ID crosswalk can be
+  backed up and restored before the first build, not only after one.
+
 - **ID-like columns get study IDs, not a mask** (#233): a column flagged as
   an identifier with no action chosen is now replaced by study IDs in a
   de-identified package, and such a package leaves the reviewer names out

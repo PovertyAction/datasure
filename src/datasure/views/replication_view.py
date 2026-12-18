@@ -36,6 +36,7 @@ from datasure.utils.navigations_utils import (
     demo_sidebar_help,
     show_demo_completion_message,
 )
+from datasure.utils.pii_ui import render_readiness
 from datasure.utils.project_registry import read_registry
 from datasure.utils.scto_api import (
     SurveyCTOAPIClient,
@@ -43,7 +44,12 @@ from datasure.utils.scto_api import (
     SurveyCTOAPIError,
 )
 from datasure.utils.secure_credentials import retrieve_scto_credentials
-from datasure.utils.ui_utils import page_header, section_header
+from datasure.utils.ui_utils import (
+    page_header,
+    queue_notice,
+    section_header,
+    show_queued_notices,
+)
 
 _PROJECTS_FILE = "projects.json"
 
@@ -409,25 +415,52 @@ def _render_package_preview(
         )
 
 
-def _render_crosswalk_download(project_id: str, safe_project: str) -> None:
-    """Offer the link between the original identifiers and the study IDs."""
-    with st.expander("Study ID crosswalk", expanded=False):
-        st.warning(
-            "Identifier columns in the package hold new random study IDs. The "
-            "crosswalk links them to the original identifiers, for every "
-            "dataset of the project, so it re-identifies the package. It is "
-            "not in the zip. Download a copy to keep with the project's PII, "
-            "encrypted, never with the de-identified data: without it, a "
-            "project set up again would give the same records new study IDs.",
-            icon=":material/lock:",
+_CROSSWALK_SCOPE = "replication_crosswalk"
+_RESTORES = "_replication_crosswalk_restores"
+_BUILT_KEYS = ("_replication_zip", "_replication_filename", "_replication_warnings")
+
+
+def _render_crosswalk(project_id: str, safe_project: str) -> None:
+    """Offer the link between the original identifiers and the study IDs,
+    to back up and to restore. Shown before a build: a restore must come
+    before the build draws new study IDs.
+    """
+    crosswalk = study_id_crosswalk(project_id)
+    state = st.session_state
+    # A new key after each restore empties the uploader, so the file just
+    # restored is not left on offer.
+    upload_key = f"_replication_crosswalk_upload_{state.get(_RESTORES, 0)}"
+    # Outside the expander, which closes once the uploader is emptied.
+    show_queued_notices(_CROSSWALK_SCOPE)
+    with st.expander(
+        "Study ID crosswalk: back up or restore",
+        # Stay open while in use: a rerun would otherwise close it.
+        expanded=bool(state.get("_replication_crosswalk_confirmed"))
+        or state.get(upload_key) is not None,
+    ):
+        st.markdown(
+            "Identifier columns in a de-identified package hold random study "
+            "IDs. The crosswalk links them to the original identifiers, for "
+            "every dataset of the project.\n"
+            "- It re-identifies the package and is never in the zip.\n"
+            "- **Back it up** once you share a package. Keep it encrypted "
+            "with the project's PII, never with the de-identified data.\n"
+            "- **Restore it before the first build** in a project set up "
+            "again. Otherwise the same records get new study IDs and stop "
+            "linking to packages already shared."
         )
-        if st.checkbox(
+        if crosswalk.is_empty():
+            st.caption(
+                "This project has no study IDs yet. The first de-identified "
+                "build draws them."
+            )
+        elif st.checkbox(
             "I will store the crosswalk encrypted, apart from the de-identified data.",
             key="_replication_crosswalk_confirmed",
         ):
             st.download_button(
-                label="Download study ID crosswalk (.csv)",
-                data=study_id_crosswalk(project_id).write_csv().encode("utf-8"),
+                label=f"Download study ID crosswalk ({crosswalk.height:,} IDs, .csv)",
+                data=crosswalk.write_csv().encode("utf-8"),
                 file_name=f"study_id_crosswalk_{safe_project}.csv",
                 mime="text/csv",
                 icon=":material/key:",
@@ -435,7 +468,7 @@ def _render_crosswalk_download(project_id: str, safe_project: str) -> None:
         uploaded = st.file_uploader(
             "Restore a saved crosswalk",
             type=["csv"],
-            key="_replication_crosswalk_upload",
+            key=upload_key,
             help=(
                 "Adds a crosswalk downloaded earlier, so records keep the "
                 "study IDs already shared. Refused if it disagrees with the "
@@ -451,9 +484,24 @@ def _render_crosswalk_download(project_id: str, safe_project: str) -> None:
                 )
                 count = import_study_ids(project_id, saved)
             except (StudyIdError, pl.exceptions.PolarsError, TypeError) as error:
-                st.error(f"Not restored: {error}")
+                st.error(
+                    f"Not restored: {error} Nothing was changed. A crosswalk "
+                    "can only be restored into a project whose study IDs "
+                    "agree with it."
+                )
             else:
-                st.success(f"Crosswalk restored: {count:,} study IDs.")
+                # A package built before the restore may hold other study
+                # IDs, and the download above was drawn before it.
+                for stale in _BUILT_KEYS:
+                    st.session_state.pop(stale, None)
+                state[_RESTORES] = state.get(_RESTORES, 0) + 1
+                queue_notice(
+                    _CROSSWALK_SCOPE,
+                    "success",
+                    f"Crosswalk restored: {count:,} study IDs added. Build "
+                    "the package again.",
+                )
+                st.rerun()
 
 
 # ── Page ──────────────────────────────────────────────────────────────────────
@@ -593,12 +641,26 @@ stata_name_errors = False
 if selected_page and alias:
     stata_name_errors = _render_stata_names(project_id, alias)
 
+project_name = _get_project_name(project_id)
+safe_project = project_name.lower().replace(" ", "_")
+
+if selected_page and alias and not include_pii:
+    section_header("De-identification")
+    st.caption(
+        f"What this package does with `{alias}`. Change it in **Prepare Data "
+        "> PII review**."
+    )
+    try:
+        render_readiness(project_id, alias, duckdb_get_table(project_id, alias, "prep"))
+    except Exception:
+        # UI boundary: the status is a summary; the build runs its own checks.
+        logger.exception("PII review status failed for %s", alias)
+        st.caption("The status could not be read. The build still applies it.")
+    _render_crosswalk(project_id, safe_project)
+
 # ── Build ─────────────────────────────────────────────────────────────────────
 
 st.divider()
-
-project_name = _get_project_name(project_id)
-safe_project = project_name.lower().replace(" ", "_")
 
 if st.button(
     "Build Replication Package",
@@ -637,11 +699,7 @@ if st.button(
         except (DisclosureRiskError, StudyIdError) as risk:
             zip_bytes = None
             # A package built before the refusal must not stay on offer.
-            for stale in (
-                "_replication_zip",
-                "_replication_filename",
-                "_replication_warnings",
-            ):
+            for stale in _BUILT_KEYS:
                 st.session_state.pop(stale, None)
             build_status.update(label="Not built", state="error", expanded=True)
             st.error(str(risk), icon=":material/shield_person:")
@@ -670,9 +728,11 @@ if "_replication_zip" in st.session_state:
             key="_replication_pii_confirmed",
         )
     else:
-        st.success("De-identified package ready.")
+        st.success(
+            "De-identified package ready. Before you share it, back up the "
+            "study ID crosswalk under **De-identification** above."
+        )
         pii_confirmed = True
-        _render_crosswalk_download(project_id, safe_project)
     st.download_button(
         label="Download replication package (.zip)",
         data=st.session_state["_replication_zip"],
