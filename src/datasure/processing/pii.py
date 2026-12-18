@@ -269,6 +269,16 @@ MODEL_LABELS: dict[str, str] = {
 # The model tags roles and relatives ("farmer", "esposo") as person. Asking for
 # these labels too lets it claim such words; a span overlapping one is dropped.
 DECOY_LABELS: tuple[str, ...] = ("occupation", "family_relationship")
+# Indirect identifiers in text: context that narrows down who is meant
+# without naming them (Otto et al. 2026). The ``text`` action replaces such
+# a span with its label, which keeps what kind of thing was said.
+INDIRECT_LABELS: dict[str, str] = {
+    "occupation": "OCCUPATION",
+    "family_relationship": "FAMILY_RELATIONSHIP",
+    "organization": "ORGANIZATION",
+    "health_facility": "HEALTH_FACILITY",
+    "event": "EVENT",
+}
 MODEL_SCORE_THRESHOLD = 0.5
 MODEL_MAX_CHARS = 500  # what the model reads at once
 MODEL_OVERLAP = 50  # shared by neighbouring pieces of a longer text
@@ -356,9 +366,22 @@ def _is_identifier(text: str, entity: str, found: dict, offset: int, decoys) -> 
     return entity not in (PERSON, LOCATION) or _identifies(text[start:end])
 
 
-def _entity_spans(text: str, entities: dict, offset: int) -> list[Span]:
-    """Return one model result as spans of ``text``, decoys left out."""
-    decoys = [(e["start"], e["end"]) for d in DECOY_LABELS for e in entities.get(d, [])]
+def _entity_spans(
+    text: str, entities: dict, offset: int, indirect: bool = False
+) -> list[Span]:
+    """Return one model result as spans of ``text``.
+
+    A person or place that overlaps an indirect label is left out; with
+    ``indirect`` the indirect span is returned in its place.
+    """
+    others = INDIRECT_LABELS if indirect else dict.fromkeys(DECOY_LABELS, "")
+    kept = [
+        (e["start"], e["end"], entity)
+        for label, entity in others.items()
+        for e in entities.get(label, [])
+        if e["start"] >= offset
+    ]
+    decoys = [(start, end) for start, end, _ in kept]
     candidates = [
         (entity, e)
         for label, entity in MODEL_LABELS.items()
@@ -368,17 +391,25 @@ def _entity_spans(text: str, entities: dict, offset: int) -> list[Span]:
         Span(e["start"] - offset, e["end"] - offset, entity)
         for entity, e in candidates
         if _is_identifier(text, entity, e, offset, decoys)
+    ] + [
+        Span(start - offset, end - offset, entity)
+        for start, end, entity in kept
+        if entity
     ]
 
 
-def model_spans(texts: list[str], model, context: str = "") -> list[list[Span]]:
+def model_spans(
+    texts: list[str], model, context: str = "", indirect: bool = False
+) -> list[list[Span]]:
     """Return the identifiers the model finds in each text.
 
     ``context`` (a column name) is put before each text, since "village:
     Kpandai" reads as a place and a bare "Kpandai" as a person. A text longer
     than the model reads at once is read in overlapping pieces, so all of it
-    is covered. Offsets are those of the text itself.
+    is covered. Offsets are those of the text itself. ``indirect`` also
+    returns the indirect identifiers (``INDIRECT_LABELS``).
     """
+    others = INDIRECT_LABELS if indirect else DECOY_LABELS
     prefix = f"{context}: " if context else ""
     pieces = [
         (index, at, piece)
@@ -387,7 +418,7 @@ def model_spans(texts: list[str], model, context: str = "") -> list[list[Span]]:
     ]
     results = model.batch_extract_entities(
         [prefix + piece for _, _, piece in pieces],
-        [*MODEL_LABELS, *DECOY_LABELS],
+        [*MODEL_LABELS, *others],
         batch_size=MODEL_BATCH_SIZE,
         threshold=MODEL_SCORE_THRESHOLD,
         include_confidence=True,
@@ -395,7 +426,8 @@ def model_spans(texts: list[str], model, context: str = "") -> list[list[Span]]:
     )
     found: list[list[Span]] = [[] for _ in texts]
     for (index, at, piece), result in zip(pieces, results, strict=True):
-        for span in _entity_spans(piece, result.get("entities", {}), len(prefix)):
+        entities = result.get("entities", {})
+        for span in _entity_spans(piece, entities, len(prefix), indirect):
             found[index].append(Span(span.start + at, span.end + at, span.label))
     return found
 
@@ -858,8 +890,10 @@ def build_code_maps(
 class Redactor:
     """Applies decisions to a dataset's tables and logs, the same way to each.
 
-    ``model`` (``load_model()``) adds names and places to what ``text``
-    finds; without it ``text`` replaces only what the patterns find.
+    ``model`` (``load_model()``) adds names, places and indirect
+    identifiers (occupation, family relationship, organization, health
+    facility, event) to what ``text`` finds; without it ``text`` replaces
+    only what the patterns find.
     """
 
     decisions: Mapping[str, Decision]
@@ -870,7 +904,7 @@ class Redactor:
     def _text(self, column: str, values: list[str]) -> dict[str, str]:
         found = [find_patterns(value) for value in values]
         if self.model is not None and values:
-            named = model_spans(values, self.model, context=column)
+            named = model_spans(values, self.model, context=column, indirect=True)
             found = [a + b for a, b in zip(found, named, strict=True)]
         return {
             value: redact_text(value, spans)

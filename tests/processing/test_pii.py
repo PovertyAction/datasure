@@ -11,6 +11,7 @@ import pytest
 
 from datasure.connectors.local import FileConfig, import_local_file
 from datasure.processing import data_dictionary as dd
+from datasure.processing import disclosure as dc
 from datasure.processing import pii
 from datasure.processing.pii import Decision, Detection, Redactor, Review, Span
 from datasure.replication.package_builder import (
@@ -140,6 +141,15 @@ class TestModelSpans:
     def test_decoys_and_lowercase_words_are_not_names(self):
         model = _FakeModel(people=["husband"], decoys=["Farmer"])
         assert pii.model_spans(["her husband is a Farmer"], model) == [[]]
+
+    def test_indirect_identifiers_are_returned_when_asked(self):
+        model = _FakeModel(people=["Amina"], decoys=["nurse"])
+        text = "Amina is the only nurse here"
+        (spans,) = pii.model_spans([text], model, "notes", indirect=True)
+        assert sorted(spans) == [Span(0, 5, pii.PERSON), Span(18, 23, "OCCUPATION")]
+        redactor = Redactor({"notes": Decision(pii.TEXT)}, model=model)
+        out = redactor.frame(pl.DataFrame({"notes": [text]}))
+        assert out["notes"].to_list() == ["[PERSON] is the only [OCCUPATION] here"]
 
     def test_long_text_is_read_to_the_end(self):
         text = "x" * (pii.MODEL_MAX_CHARS * 2) + " Amina"
@@ -302,8 +312,27 @@ class TestDecisions:
         from datasure.utils.import_log import remove_dataset
 
         pii.save_review(PROJECT, upload, {"age": Review(action=pii.DROP)})
+        dc.save_settings(PROJECT, upload, dc.Settings(qis=("age",)))
         remove_dataset(PROJECT, upload)
         assert pii.load_review(PROJECT, upload) == {}
+        assert dc.load_settings(PROJECT, upload) == dc.Settings()
+
+    def test_rules_from_the_editor_rows(self):
+        from datasure.utils import pii_ui
+
+        rules, errors = pii_ui.rules_from_rows(
+            [
+                {"column": "age", "rule": dc.BINS, "value": 10.0},
+                {"column": "dob", "rule": dc.YEAR, "value": None},
+                {"column": "sex", "rule": "", "value": None},
+                {"column": "income", "rule": dc.TOP, "value": None},
+            ]
+        )
+        assert rules == {
+            "age": {"kind": dc.BINS, "value": 10.0},
+            "dob": {"kind": dc.YEAR},
+        }
+        assert errors == ["`income`: top-code needs a value above 0."]
 
     def test_a_renamed_column_shares_its_source_decision(self, upload):
         pii.save_review(PROJECT, upload, {"respondent": Review(action=pii.DROP)})
@@ -507,6 +536,35 @@ class TestPackageGate:
         assert "- `resp_name`: mask" in readme
         assert any("Preparation steps 1" in w for w in warnings)
         assert not any(n.endswith("pii_decisions.csv") for n in package.namelist())
+
+    def test_records_below_k_stop_the_package_until_accepted(self, project):
+        dc.save_settings(PROJECT, project, dc.Settings(qis=("age",), k=2))
+        with pytest.raises(dc.DisclosureRiskError, match="3 of 3 records"):
+            _package(project)
+        _package(project, include_pii=True)  # not a de-identified package
+
+        accepted = dc.Settings(
+            qis=("age",), k=2, accepted_by="A. Reviewer", accepted_at="2026-12-17"
+        )
+        dc.save_settings(PROJECT, project, accepted)
+        _, warnings = _package(project)
+        assert any("Accepted by A. Reviewer" in w for w in warnings)
+
+    def test_grouped_values_go_out_in_every_file(self, project):
+        dc.save_settings(
+            PROJECT,
+            project,
+            dc.Settings(
+                qis=("age",), k=2, rules={"age": {"kind": dc.BINS, "value": 100}}
+            ),
+        )
+        package, _ = _package(project)
+        text = _everything(package)
+        assert "0-99" in text
+        for age in ("34", "51", "28"):
+            assert f",{age}\n" not in text and f",{age}," not in text, age
+        readme = package.read("replication_p_s/README.md").decode()
+        assert "- `age`: grouped into bands of 100" in readme
 
     def test_salt_is_not_made_or_exported_without_a_hash(self, project):
         package, _ = _package(project)
