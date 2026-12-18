@@ -17,6 +17,7 @@ from datasure.utils.ui_utils import (
     row_styler,
     section_header,
     show_queued_notices,
+    stat_list,
     styled_dataframe,
 )
 
@@ -72,13 +73,62 @@ class TestSectionHeader:
         """Plain text label renders as a subheader without an icon."""
         section_header("Change Log")
 
-        mock_st.subheader.assert_called_once_with("Change Log")
+        mock_st.subheader.assert_called_once_with("Change Log", anchor=None)
 
     def test_icon_prefixed_label(self, mock_st):
         """Icon shortcode is prefixed to the label."""
         section_header("Manage Credentials", icon=":material/key:")
 
-        mock_st.subheader.assert_called_once_with(":material/key: Manage Credentials")
+        mock_st.subheader.assert_called_once_with(
+            ":material/key: Manage Credentials", anchor=None
+        )
+
+    def test_fixed_anchor(self, mock_st):
+        """A fixed anchor keeps links working when the label changes."""
+        section_header("Follow-up :orange-badge[3]", anchor="follow-up")
+
+        mock_st.subheader.assert_called_once_with(
+            "Follow-up :orange-badge[3]", anchor="follow-up"
+        )
+
+
+class TestStatList:
+    """Test the stat_list function: label-value lines for narrow places."""
+
+    def _markdown(self, mock_st) -> list[tuple]:
+        return [
+            (c.args[0], c.kwargs.get("help")) for c in mock_st.markdown.call_args_list
+        ]
+
+    def test_one_line_per_stat_spread_across_the_width(self, mock_st):
+        stat_list([("Latest submission", "14 Dec"), ("Issues resolved", "30")])
+
+        assert mock_st.container.call_count == 2
+        mock_st.container.assert_called_with(
+            horizontal=True,
+            horizontal_alignment="distribute",
+            vertical_alignment="center",
+            gap="small",
+        )
+        assert self._markdown(mock_st) == [
+            (":gray[Latest submission]", None),
+            ("**14 Dec**", None),
+            (":gray[Issues resolved]", None),
+            ("**30**", None),
+        ]
+
+    def test_help_on_the_label_and_the_note_in_grey_after_the_value(self, mock_st):
+        stat_list([("Issues still open", "14", "Not yet resolved.", "+2")])
+
+        assert self._markdown(mock_st) == [
+            (":gray[Issues still open]", "Not yet resolved."),
+            ("**14** :gray[+2]", None),
+        ]
+
+    def test_an_empty_note_shows_only_the_value(self, mock_st):
+        stat_list([("Issues still open", "14", None, "")])
+
+        assert self._markdown(mock_st)[1] == ("**14**", None)
 
 
 class TestMetricRow:
@@ -102,6 +152,22 @@ class TestMetricRow:
 
         cols[0].metric.assert_called_once_with("Rows", 100, help=None)
         cols[1].metric.assert_called_once_with("Missing", 3, help="Missing cells")
+
+    def test_note_renders_as_a_neutral_delta(self, mock_st):
+        """A fourth item shows under the value as grey text without an arrow."""
+        cols = [MagicMock()]
+        mock_st.columns.return_value = cols
+
+        metric_row([("Mean", "4.70", None, "Rest of team: 11.69")])
+
+        cols[0].metric.assert_called_once_with(
+            "Mean",
+            "4.70",
+            help=None,
+            delta="Rest of team: 11.69",
+            delta_color="off",
+            delta_arrow="off",
+        )
 
 
 class TestConfirmDialog:

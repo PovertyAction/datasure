@@ -6,11 +6,13 @@ tables, missing codes, and corrections - into a single portable JSON file,
 and applies that bundle to a new or existing project. See issues #251 and
 #354.
 
-Credentials, machine-specific file paths, and survey data never travel in
-the bundle. Applying a bundle assumes any required SurveyCTO credentials
+Credentials, private keys, machine-specific file paths, and survey data never
+travel in the bundle; a dataset imported with a key is only flagged
+``encrypted``. Applying a bundle assumes any required SurveyCTO credentials
 have already been stored for the target project (via the normal
-``SurveyCTOUI.render_login_form`` flow) and that a file path has been
-supplied for every "local storage" dataset.
+``SurveyCTOUI.render_login_form`` flow), that a file path has been supplied
+for every "local storage" dataset, and takes the private keys and save-to
+paths entered during setup, testing each key before writing anything.
 """
 
 import ast
@@ -25,12 +27,26 @@ import polars as pl
 from pydantic import ValidationError
 
 from datasure.connectors.local import FileConfig, load_local_data
-from datasure.connectors.scto import FormConfig, SurveyCTOUI, download_forms
+from datasure.connectors.scto import (
+    FormConfig,
+    SurveyCTOUI,
+    download_forms,
+    list_saved_server_forms,
+    saved_api_client,
+)
+from datasure.connectors.scto_key_check import KeyCheck, check_private_key
 from datasure.models.schemas import (
     CheckConfiguration,
     ImportSourceEntry,
     ProjectConfigBundle,
     ProjectPageBundle,
+)
+from datasure.overview.settings import (
+    SUMMARY_REPORT_FILE,
+    SummaryReportSettings,
+    load_summary_report,
+    merge_summary_report,
+    save_summary_report,
 )
 from datasure.processing.correction_log import ensure_log_columns
 from datasure.processing.corrections import CorrectionProcessor
@@ -43,15 +59,22 @@ from datasure.utils.duckdb_utils import (
     DESCRIPTIVE_COLUMNS_TABLE,
     LEGACY_DESCRIPTIVE_SELECTION_TABLE,
     OUTLIERS_TABLE,
+    alias_clash,
     check_table_name,
     duckdb_get_table,
     duckdb_save_table,
     duckdb_table_exists,
     missing_codes_table_name,
+)
+from datasure.utils.names import (
+    NAME_MAX_LENGTH,
+    STORED_NAME,
     name_id,
+    validation_message,
 )
 from datasure.utils.onboarding_utils import DEMO_DATA_SOURCE, build_demo_datasets
 from datasure.utils.reapply_utils import ReapplyFailure, warn_reapply_failures
+from datasure.utils.scto_api import SurveyCTOAPIError
 from datasure.utils.secure_credentials import list_stored_credentials
 from datasure.utils.view_state import (
     VIEW_STATE_KEY,
@@ -297,6 +320,8 @@ def export_project_config(
                 filename=row.get("filename") or None,
                 sheet_name=row.get("sheet_name") or None,
                 attachments=bool(row.get("attachments")),
+                # Only whether a key was used travels, never the key's path.
+                encrypted=bool(row.get("private_key")),
             )
         )
 
@@ -323,6 +348,13 @@ def export_project_config(
         )
     )
 
+    summary_report_file = get_cache_path(project_id, "settings") / SUMMARY_REPORT_FILE
+    summary_report = (
+        load_summary_report(summary_report_file).model_dump()
+        if summary_report_file.exists()
+        else {}
+    )
+
     return ProjectConfigBundle(
         bundle_version=BUNDLE_VERSION,
         exported_from_project=project_name,
@@ -332,6 +364,7 @@ def export_project_config(
         pages=pages,
         missing_codes=missing_codes,
         corrections=corrections,
+        summary_report=summary_report,
     )
 
 
@@ -387,6 +420,35 @@ def missing_local_files(bundle: ProjectConfigBundle) -> list[ImportSourceEntry]:
     return [d for d in bundle.datasets if d.source == "local storage"]
 
 
+def _existing_aliases(project_id: str) -> list[str]:
+    """Aliases of the datasets the project already imports."""
+    import_log = duckdb_get_table(project_id, alias="import_log", db_name="logs")
+    return import_log["alias"].to_list() if "alias" in import_log.columns else []
+
+
+def datasets_to_add(
+    project_id: str, bundle: ProjectConfigBundle
+) -> list[ImportSourceEntry]:
+    """The bundle's datasets whose alias the project doesn't use yet.
+
+    The others are skipped when the bundle is applied, so "Update from
+    configuration" only asks about the datasets it adds.
+    """
+    existing = _existing_aliases(project_id)
+    return [ds for ds in bundle.datasets if not alias_clash(ds.alias.strip(), existing)]
+
+
+def servers_to_sign_in(project_id: str, bundle: ProjectConfigBundle) -> list[str]:
+    """Servers still needing a sign-in, for the datasets the bundle will add."""
+    adding = bundle.model_copy(update={"datasets": datasets_to_add(project_id, bundle)})
+    return missing_credentials(project_id, adding)
+
+
+def _username_for(project_id: str, ds: ImportSourceEntry) -> str | None:
+    """The username to sign in with for a SurveyCTO dataset's server."""
+    return _stored_username_for_server(project_id, ds.server or "") or ds.username
+
+
 def _stored_username_for_server(project_id: str, server: str) -> str | None:
     """Look up the username a credential was stored under for a server."""
     stored = list_stored_credentials(project_id).get("credentials", {})
@@ -402,9 +464,24 @@ def _stored_username_for_server(project_id: str, server: str) -> str | None:
 
 
 @dataclass
-class ConfigApplyResult:
-    """Outcome of applying a project configuration bundle."""
+class DatasetSetup:
+    """What the person entered during setup for one SurveyCTO dataset."""
 
+    private_key: str = ""
+    save_to: str = ""
+
+
+@dataclass
+class ConfigApplyResult:
+    """Outcome of applying a project configuration bundle.
+
+    ``key_failures`` lists datasets whose private key did not decrypt their
+    form. When it has any, nothing else was applied. ``key_notes`` lists keys
+    that could not be tested because their form has no submissions yet.
+    """
+
+    key_failures: list[ReapplyFailure] = field(default_factory=list)
+    key_notes: list[ReapplyFailure] = field(default_factory=list)
     datasets_imported: list[str] = field(default_factory=list)
     datasets_skipped: list[ReapplyFailure] = field(default_factory=list)
     prep_failures: list[ReapplyFailure] = field(default_factory=list)
@@ -504,14 +581,15 @@ def _write_page_settings(project_id: str, page_name: str, settings: dict) -> Non
         write_settings(settings_file, settings)
 
 
-def _write_check_tables(project_id: str, page: ProjectPageBundle) -> None:
+def _write_check_tables(
+    project_id: str, page_name: str, page: ProjectPageBundle
+) -> None:
     """Write a newly created page's bundled check tables to ``logs``.
 
     Only registered prefixes are written; empty tables are skipped. A page
     bundled without a descriptive column selection gets an empty one, so it
     does not start from this project's old project-wide selection.
     """
-    page_name = page.config.get("page_name", "")
     for prefix, rows in page.check_tables.items():
         if prefix not in CHECK_TABLE_PREFIXES or not rows:
             continue
@@ -526,6 +604,27 @@ def _write_check_tables(project_id: str, page: ProjectPageBundle) -> None:
             alias=check_table_name(DESCRIPTIVE_COLUMNS_TABLE, page_name),
             db_name="logs",
         )
+
+
+def _apply_summary_report(project_id: str, bundled: dict) -> None:
+    """Merge a bundle's Summary Report settings into the project's.
+
+    A project with saved settings keeps its own title, description and
+    enable toggle; one with none saved takes the bundle's. The bundle's
+    included pages are added to the project's own (see
+    `merge_summary_report`). A bundle without them, or with settings that
+    no longer fit the model, changes nothing.
+    """
+    if not bundled:
+        return
+    try:
+        incoming = SummaryReportSettings.model_validate(bundled)
+    except ValidationError:
+        logger.warning("Ignoring Summary Report settings that do not fit the model")
+        return
+    path = get_cache_path(project_id, "settings") / SUMMARY_REPORT_FILE
+    local = load_summary_report(path) if path.exists() else None
+    save_summary_report(path, merge_summary_report(local, incoming))
 
 
 def _merge_missing_codes(project_id: str, rows: list[dict]) -> None:
@@ -561,7 +660,7 @@ def _import_local_dataset(
             alias=ds.alias, filename=path, sheet_name=ds.sheet_name
         )
     except ValidationError as e:
-        return False, str(e)
+        return False, validation_message(e)
     _append_import_log_row(
         project_id,
         {
@@ -586,19 +685,28 @@ def _import_local_dataset(
 
 
 def _import_surveycto_dataset(
-    project_id: str, ds: ImportSourceEntry
+    project_id: str, ds: ImportSourceEntry, setup: DatasetSetup
 ) -> tuple[bool, str | None]:
     """Download a SurveyCTO dataset with the project's stored credentials."""
-    username = _stored_username_for_server(project_id, ds.server or "") or ds.username
+    username = _username_for(project_id, ds)
     if not ds.server or not username:
         return False, "No SurveyCTO credentials were provided for this server"
-    form_config = FormConfig(
-        alias=ds.alias,
-        form_id=ds.form_id or "",
-        server=ds.server,
-        username=username,
-        attachments=ds.attachments,
-    )
+    try:
+        form_config = FormConfig.model_validate(
+            {
+                "alias": ds.alias.strip(),
+                "form_id": ds.form_id or "",
+                "server": ds.server,
+                "username": username,
+                "private_key": setup.private_key or None,
+                "save_to": setup.save_to or None,
+                "attachments": ds.attachments,
+            },
+            # SurveyCTO aliases were once allowed up to 64 characters
+            context=STORED_NAME if len(ds.alias.strip()) > NAME_MAX_LENGTH else None,
+        )
+    except ValidationError as e:
+        return False, validation_message(e)
     _append_import_log_row(
         project_id,
         {
@@ -611,8 +719,8 @@ def _import_surveycto_dataset(
             "server": form_config.server,
             "username": form_config.username or "",
             "form_id": form_config.form_id,
-            "private_key": "",
-            "save_to": "",
+            "private_key": form_config.private_key or "",
+            "save_to": form_config.save_to or "",
             "attachments": form_config.attachments,
         },
     )
@@ -657,7 +765,10 @@ def _import_demo_dataset(
 
 
 def _import_dataset(
-    project_id: str, ds: ImportSourceEntry, local_file_paths: dict[str, str]
+    project_id: str,
+    ds: ImportSourceEntry,
+    local_file_paths: dict[str, str],
+    setup: DatasetSetup,
 ) -> tuple[bool, str | None]:
     """Import one dataset from the bundle.
 
@@ -669,16 +780,75 @@ def _import_dataset(
     if ds.source == "local storage":
         return _import_local_dataset(project_id, ds, local_file_paths)
     if ds.source == "SurveyCTO":
-        return _import_surveycto_dataset(project_id, ds)
+        return _import_surveycto_dataset(project_id, ds, setup)
     if ds.source == DEMO_DATA_SOURCE:
         return _import_demo_dataset(project_id, ds)
     return False, f"Unknown import source: {ds.source}"
+
+
+def _read_private_key(path: str) -> str:
+    """Read a key file as the import reads it: its text, trimmed."""
+    with open(path) as f:
+        return f.read().strip()
+
+
+def _check_keys(
+    project_id: str,
+    datasets: list[ImportSourceEntry],
+    setups: dict[str, DatasetSetup],
+    result: ConfigApplyResult,
+) -> None:
+    """Test each entered private key on its form's recent submissions.
+
+    A dataset the bundle flags as encrypted must come with a key: without one
+    it would import only its published fields.
+    """
+    for ds in datasets:
+        if ds.source != "SurveyCTO":
+            continue
+        setup = setups.get(ds.alias)
+        if not setup or not setup.private_key:
+            if ds.encrypted:
+                result.key_failures.append(
+                    ReapplyFailure(
+                        ds.alias, "This form is encrypted and needs its private key."
+                    )
+                )
+            continue
+        username = _username_for(project_id, ds) or ""
+        try:
+            with saved_api_client(project_id, ds.server or "", username) as client:
+                outcome = check_private_key(
+                    client, ds.form_id or "", _read_private_key(setup.private_key)
+                )
+        except Exception as e:
+            # UI boundary, deferred display: the failure stops apply like a
+            # wrong key, and render_config_resolution_and_apply shows each
+            # key_failures entry with st.error above the key inputs.
+            logger.exception("Could not test the private key for %s", ds.alias)
+            result.key_failures.append(
+                ReapplyFailure(ds.alias, f"The private key could not be tested: {e}")
+            )
+            continue
+        if outcome == KeyCheck.WRONG_KEY:
+            result.key_failures.append(
+                ReapplyFailure(ds.alias, "This private key doesn't decrypt the form.")
+            )
+        elif outcome == KeyCheck.UNTESTED:
+            result.key_notes.append(
+                ReapplyFailure(
+                    ds.alias,
+                    "The form has no submissions yet, so its private key "
+                    "couldn't be tested. It was saved and will be used.",
+                )
+            )
 
 
 def apply_project_config(
     project_id: str,
     bundle: ProjectConfigBundle,
     local_file_paths: dict[str, str],
+    dataset_setups: dict[str, DatasetSetup] | None = None,
 ) -> ConfigApplyResult:
     """Apply a parsed configuration bundle to a new or existing project.
 
@@ -697,6 +867,11 @@ def apply_project_config(
         Alias -> file path, for every "local storage" dataset in the bundle.
         SurveyCTO credentials are looked up from the project's stored
         credentials instead, and must already be saved before calling this.
+    dataset_setups : dict[str, DatasetSetup], optional
+        Alias -> the private key and save-to paths entered for a SurveyCTO
+        dataset. Every entered key is tested first; if any doesn't decrypt
+        its form, or a dataset flagged as encrypted has no key, nothing is
+        applied and ``key_failures`` says why.
 
     Returns
     -------
@@ -705,10 +880,24 @@ def apply_project_config(
     """
     result = ConfigApplyResult()
     imported_aliases: set[str] = set()
+    existing_aliases = _existing_aliases(project_id)
+
+    setups = dataset_setups or {}
+    _check_keys(project_id, datasets_to_add(project_id, bundle), setups, result)
+    if result.key_failures:
+        return result
 
     for ds in bundle.datasets:
-        ok, reason = _import_dataset(project_id, ds, local_file_paths)
+        # The importers trim the alias; ds.alias stays the bundle's lookup key
+        clash = alias_clash(ds.alias.strip(), existing_aliases)
+        if clash:
+            result.datasets_skipped.append(ReapplyFailure(ds.alias, clash))
+            continue
+        ok, reason = _import_dataset(
+            project_id, ds, local_file_paths, setups.get(ds.alias, DatasetSetup())
+        )
         if ok:
+            existing_aliases.append(ds.alias.strip())
             imported_aliases.add(ds.alias)
             result.datasets_imported.append(ds.alias)
         else:
@@ -727,10 +916,9 @@ def apply_project_config(
     config_service = ConfigurationService(project_id)
     for page in bundle.pages:
         page_name = page.config.get("page_name", "")
-        if config_service.page_name_exists(page_name):
-            result.pages_skipped.append(
-                ReapplyFailure(page_name, "A page with this name already exists")
-            )
+        clash = config_service.page_name_clash(page_name)
+        if clash:
+            result.pages_skipped.append(ReapplyFailure(page_name, clash))
             continue
         survey_data_name = page.config.get("survey_data_name")
         if survey_data_name not in imported_aliases:
@@ -743,14 +931,19 @@ def apply_project_config(
         try:
             check_config = CheckConfiguration(**page.config)
         except ValidationError as e:
-            result.pages_skipped.append(ReapplyFailure(page_name, str(e)))
+            result.pages_skipped.append(
+                ReapplyFailure(page_name, validation_message(e))
+            )
             continue
+        # Write settings under the trimmed name the page is saved with
+        page_name = check_config.page_name
         config_service.add_configuration(check_config, rerun=False)
         _write_page_settings(project_id, page_name, page.settings)
-        _write_check_tables(project_id, page)
+        _write_check_tables(project_id, page_name, page)
         result.pages_created.append(page_name)
 
     _merge_missing_codes(project_id, bundle.missing_codes)
+    _apply_summary_report(project_id, bundle.summary_report)
 
     result.correction_failures.extend(
         _apply_corrections(project_id, bundle, imported_aliases, prepped_aliases)
@@ -820,10 +1013,10 @@ def _render_config_resolution(
     """
     import streamlit as st
 
-    for server in missing_credentials(project_id, bundle):
+    for server in servers_to_sign_in(project_id, bundle):
         with st.container(border=True):
             st.markdown(f'**SurveyCTO &middot; server "{server}"**')
-            SurveyCTOUI(project_id).render_login_form()
+            SurveyCTOUI(project_id).render_login_form(expected_server=server)
 
     local_paths: dict[str, str] = {}
     for ds in missing_local_files(bundle):
@@ -839,6 +1032,93 @@ def _render_config_resolution(
     return local_paths
 
 
+@dataclass
+class _SetupInputs:
+    """The SurveyCTO inputs entered so far, and what still blocks Import."""
+
+    datasets: dict[str, DatasetSetup] = field(default_factory=dict)
+    keys_needed: list[str] = field(default_factory=list)
+    keys_invalid: list[str] = field(default_factory=list)
+    save_to_invalid: list[str] = field(default_factory=list)
+
+
+def _encrypted_form_ids(project_id: str, server: str) -> set[str]:
+    """IDs of the server's encrypted forms, asked once per session.
+
+    An empty set, with a warning, when the server can't be asked, so a
+    dataset the bundle doesn't flag gets no key input.
+    """
+    import streamlit as st
+
+    cache = st.session_state.setdefault(f"cfg_encrypted_forms_{project_id}", {})
+    if server not in cache:
+        username = _stored_username_for_server(project_id, server) or ""
+        try:
+            forms = list_saved_server_forms(project_id, server, username)
+        except SurveyCTOAPIError as e:
+            # Not cached, so the next rerun asks the server again.
+            logger.exception("Could not list the forms on %s", server)
+            st.warning(
+                f"Couldn't check which forms on {server} are encrypted: {e}. "
+                "Forms the configuration file doesn't mark as encrypted get no "
+                "private key input."
+            )
+            return set()
+        cache[server] = {form_id for form_id, _, encrypted in forms if encrypted}
+    return cache[server]
+
+
+def _render_surveycto_inputs(
+    project_id: str, bundle: ProjectConfigBundle
+) -> _SetupInputs:
+    """Render each SurveyCTO dataset's inputs once its server is signed in."""
+    import streamlit as st
+
+    from datasure.utils.import_ui import private_key_problem, save_to_problem
+
+    inputs = _SetupInputs()
+    waiting = set(servers_to_sign_in(project_id, bundle))
+    for ds in datasets_to_add(project_id, bundle):
+        if ds.source != "SurveyCTO" or not ds.server or ds.server in waiting:
+            continue
+        setup = DatasetSetup()
+        with st.container(border=True):
+            st.markdown(f'**{ds.alias}** &middot; form "{ds.form_id}"')
+            encrypted_on_server = not ds.encrypted and (
+                ds.form_id in _encrypted_form_ids(project_id, ds.server)
+            )
+            if ds.encrypted or encrypted_on_server:
+                setup.private_key = st.text_input(
+                    "Private key file" + (" (optional)" if encrypted_on_server else ""),
+                    placeholder="C:/keys/form_PRIVATEKEY.pem",
+                    help="This form is encrypted. Its private key decrypts it.",
+                    key=f"cfg_private_key_{ds.alias}",
+                ).strip()
+                if encrypted_on_server and not setup.private_key:
+                    st.warning(
+                        "This form is encrypted. Without its private key, only "
+                        "published fields are downloaded."
+                    )
+                problem = private_key_problem(True, setup.private_key)
+                if problem:
+                    st.error(problem)
+                if problem:
+                    inputs.keys_invalid.append(ds.alias)
+                elif ds.encrypted and not setup.private_key:
+                    inputs.keys_needed.append(ds.alias)
+            setup.save_to = st.text_input(
+                "Also save a copy to (optional)",
+                placeholder="C:/data/survey.csv",
+                key=f"cfg_save_to_{ds.alias}",
+            ).strip()
+            save_problem = save_to_problem(setup.save_to)
+            if save_problem:
+                st.error(save_problem)
+                inputs.save_to_invalid.append(ds.alias)
+        inputs.datasets[ds.alias] = setup
+    return inputs
+
+
 def _render_config_apply_result(result: ConfigApplyResult) -> None:
     """Render a summary of what applying a configuration did."""
     import streamlit as st
@@ -851,6 +1131,8 @@ def _render_config_apply_result(result: ConfigApplyResult) -> None:
         st.success(summary)
     else:
         st.error(f"{summary} Nothing was set up; the reasons are listed below.")
+    for note in result.key_notes:
+        st.info(f"**{note.step}**: {note.reason}", icon=":material/key:")
     warn_reapply_failures(
         result.datasets_skipped, "Some datasets could not be imported"
     )
@@ -905,18 +1187,39 @@ def render_config_resolution_and_apply(
     st.divider()
 
     local_paths = _render_config_resolution(project_id, bundle)
+    inputs = _render_surveycto_inputs(project_id, bundle)
 
-    servers_needed = missing_credentials(project_id, bundle)
+    servers_needed = servers_to_sign_in(project_id, bundle)
     files_needed = [
         ds.alias for ds in missing_local_files(bundle) if ds.alias not in local_paths
     ]
-    ready = not servers_needed and not files_needed
+    ready = (
+        not servers_needed
+        and not files_needed
+        and not inputs.keys_needed
+        and not inputs.keys_invalid
+        and not inputs.save_to_invalid
+    )
 
     if not ready:
         st.caption(
             f"Resolve the items above before continuing "
             f"({len(servers_needed)} credential(s), "
             f"{len(files_needed)} file(s) remaining)."
+        )
+    if inputs.keys_needed:
+        st.caption(f"A private key is needed for: {', '.join(inputs.keys_needed)}.")
+    if inputs.keys_invalid:
+        st.caption(f"Fix the private key file for: {', '.join(inputs.keys_invalid)}.")
+    if inputs.save_to_invalid:
+        st.caption(f"Fix the save-to path for: {', '.join(inputs.save_to_invalid)}.")
+
+    key_failures_key = f"cfg_key_failures_{project_id}"
+    for failure in st.session_state.get(key_failures_key, []):
+        st.error(
+            f"**{failure.step}**: {failure.reason} Nothing was imported; fix "
+            "this and click the button again.",
+            icon=":material/key_off:",
         )
 
     if st.button(
@@ -926,9 +1229,16 @@ def render_config_resolution_and_apply(
         disabled=not ready,
         key=f"apply_config_{project_id}",
     ):
-        with st.spinner("Setting up your project..."):
-            result = apply_project_config(project_id, bundle, local_paths)
-        st.session_state[result_key] = result
+        with st.spinner("Testing private keys and setting up your project..."):
+            result = apply_project_config(
+                project_id, bundle, local_paths, inputs.datasets
+            )
+        if result.key_failures:
+            # Nothing was applied: back to the key inputs, with the reasons.
+            st.session_state[key_failures_key] = result.key_failures
+        else:
+            st.session_state.pop(key_failures_key, None)
+            st.session_state[result_key] = result
         # scope="fragment": a dialog is implemented as a fragment, and a
         # plain (app-scoped) rerun exits that fragment, closing the dialog
         # instead of just refreshing its content to show the result.

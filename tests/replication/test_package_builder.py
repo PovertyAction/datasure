@@ -8,15 +8,19 @@ from unittest.mock import patch
 
 import polars as pl
 import pytest
+import yaml
 
 from datasure.processing.correction_log import CORRECTION_LOG_SCHEMA
 from datasure.replication.package_builder import (
+    NO_FORM_DICTIONARY,
+    NO_FORM_DICTIONARY_BUILD,
     _action_summary,
     _load_corrected,
     _load_correction_log,
     _load_dataset,
     _load_prep_log,
     _serialize_prep_args,
+    _to_parquet_bytes,
     build_replication_package,
 )
 
@@ -61,6 +65,22 @@ def _mock_loader(project_id, alias, db_name):
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def no_form_dictionary():
+    """Aliases here have no stored SurveyCTO form, unless a test says so."""
+    with (
+        patch(
+            "datasure.replication.package_builder.load_missing_codes_from_db",
+            return_value=pl.DataFrame(),
+        ),
+        patch(
+            "datasure.replication.package_builder.dataset_dictionary",
+            return_value=None,
+        ) as build,
+    ):
+        yield build
+
+
 class TestLoadDataset:
     def test_returns_dataframe_on_success(self):
         with patch(
@@ -90,7 +110,24 @@ class TestLoadCorrected:
         assert applied is True
         assert df.height == 1
 
-    def test_falls_back_to_prep_when_corrected_empty(self):
+    def test_keeps_corrected_table_with_no_rows(self):
+        """Corrections that removed every record do not ship the prepped data."""
+        corrected = pl.DataFrame(schema={"key": pl.String, "age": pl.String})
+        prep = pl.DataFrame({"key": ["k1", "k2"], "age": ["25", "30"]})
+
+        def _side_effect(project_id, alias, db_name):
+            return corrected if db_name == "corrected" else prep
+
+        with patch(
+            "datasure.replication.package_builder.duckdb_get_table",
+            side_effect=_side_effect,
+        ):
+            df, applied = _load_corrected("proj", "alias")
+        assert applied is True
+        assert df.height == 0
+        assert df.columns == ["key", "age"]
+
+    def test_falls_back_to_prep_when_corrected_table_missing(self):
         prep = pl.DataFrame({"key": ["k1", "k2"], "age": ["25", "30"]})
 
         def _side_effect(project_id, alias, db_name):
@@ -148,6 +185,35 @@ class TestActionSummary:
         result = _action_summary(log)
         assert result["modify value"] == 2
         assert result["remove row"] == 1
+
+    def test_corrections_that_failed_in_datasure_are_not_counted(self):
+        """The README counts only corrections the package applies (#480)."""
+        log = pl.DataFrame(
+            {
+                "action": ["modify value", "modify value", "accept"],
+                "status": ["Failed", "Successful", "Successful"],
+            }
+        )
+        assert _action_summary(log) == {"modify value": 1}
+
+
+class TestToParquetBytes:
+    def test_columnless_dataframe_returns_empty_bytes(self):
+        assert _to_parquet_bytes(pl.DataFrame()) == b""
+
+    def test_empty_but_schema_dataframe_returns_valid_parquet(self):
+        df = pl.DataFrame(schema={"key": pl.String, "age": pl.Int64})
+        result = _to_parquet_bytes(df)
+        assert result != b""
+        read_back = pl.read_parquet(BytesIO(result))
+        assert read_back.schema == df.schema
+        assert read_back.height == 0
+
+    def test_non_empty_dataframe_round_trips(self):
+        df = pl.DataFrame({"key": ["k1", "k2"], "age": [25, 30]})
+        result = _to_parquet_bytes(df)
+        read_back = pl.read_parquet(BytesIO(result))
+        assert read_back.equals(df)
 
 
 class TestSerializePrepArgs:
@@ -209,7 +275,7 @@ class TestBuildReplicationPackage:
     def test_zip_contains_readme(self, zip_bytes):
         with zipfile.ZipFile(BytesIO(zip_bytes)) as zf:
             names = zf.namelist()
-        assert any("0_README.txt" in n for n in names)
+        assert any("README.md" in n for n in names)
 
     def test_zip_contains_all_scripts(self, zip_bytes):
         with zipfile.ZipFile(BytesIO(zip_bytes)) as zf:
@@ -232,6 +298,35 @@ class TestBuildReplicationPackage:
         with zipfile.ZipFile(BytesIO(zip_bytes)) as zf:
             names = zf.namelist()
         assert any("codebook.csv" in n for n in names)
+
+    def test_zip_leaves_out_data_dict_yaml_by_default(self, zip_bytes):
+        with zipfile.ZipFile(BytesIO(zip_bytes)) as zf:
+            names = zf.namelist()
+            readme = zf.read(next(n for n in names if n.endswith("README.md")))
+        assert not any("data-dict" in n for n in names)
+        assert b"data-dict" not in readme
+
+    def test_zip_contains_raw_parquet(self, zip_bytes):
+        with zipfile.ZipFile(BytesIO(zip_bytes)) as zf:
+            names = zf.namelist()
+        assert any("_raw.parquet" in n for n in names)
+
+    def test_zip_contains_python_scripts(self, zip_bytes):
+        with zipfile.ZipFile(BytesIO(zip_bytes)) as zf:
+            names = zf.namelist()
+        for script in [
+            "0_main.py",
+            "3_prepare_data.py",
+            "4_corrections.py",
+        ]:
+            assert any(script in n for n in names), f"{script} missing from zip"
+
+    def test_zip_has_no_python_import_script(self, zip_bytes):
+        # Unlike Stata, the Python pipeline reads the already-bundled,
+        # correctly-typed raw Parquet directly — no import step needed.
+        with zipfile.ZipFile(BytesIO(zip_bytes)) as zf:
+            names = zf.namelist()
+        assert not any("2_import_data.py" in n for n in names)
 
     def test_zip_contains_audit_logs(self, zip_bytes):
         with zipfile.ZipFile(BytesIO(zip_bytes)) as zf:
@@ -276,15 +371,22 @@ class TestBuildReplicationPackage:
         assert len(progress_messages) > 0
 
     @pytest.mark.parametrize(
-        ("action", "prep_args"),
+        ("action", "prep_args", "languages"),
         [
-            # Emitter raises on a bad value
-            ("remove row(s)", '{"method": "by row index", "value": ["abc"]}'),
-            # Emitter has no Stata translation and raises no error
-            ("add new column", '{"column_names": "uid", "method": "uuid"}'),
+            # Neither generator can read the value
+            (
+                "remove row(s)",
+                '{"method": "by row index", "value": ["abc"]}',
+                ["Stata", "Python"],
+            ),
+            # No Stata translation; the Python script translates it
+            ("add new column", '{"column_names": "uid", "method": "uuid"}', ["Stata"]),
         ],
     )
-    def test_untranslatable_prep_step_warns_and_still_builds(self, action, prep_args):
+    def test_untranslatable_prep_step_warns_and_still_builds(
+        self, action, prep_args, languages
+    ):
+        """One warning per script that has a NOTE in the step's place."""
         warnings: list[str] = []
         bad_log = pl.DataFrame(
             {
@@ -317,8 +419,19 @@ class TestBuildReplicationPackage:
         with zipfile.ZipFile(BytesIO(zip_bytes)) as zf:
             name = next(n for n in zf.namelist() if n.endswith("prepare_data.do"))
             prepare_do = zf.read(name).decode()
+            name = next(n for n in zf.namelist() if n.endswith("prepare_data.py"))
+            prepare_py = zf.read(name).decode()
         assert "* NOTE: step 1 could not be translated" in prepare_do
-        assert len(warnings) == 1
+        assert ("# NOTE: step 1 could not be translated" in prepare_py) == (
+            "Python" in languages
+        )
+        untranslated = [w for w in warnings if "could not be translated" in w]
+        assert len(untranslated) == len(languages)
+        for language, warning in zip(languages, untranslated, strict=True):
+            assert f"could not be translated to {language}" in warning
+        # The Python uuid translation also says its values will differ
+        uuid_warnings = [w for w in warnings if "adds a UUID column" in w]
+        assert len(uuid_warnings) == ('"uuid"' in prep_args)
 
 
 class TestPackageKeepsAcceptancesInAuditLog:
@@ -437,7 +550,7 @@ class TestPackageCountsAndLegacyLogs:
         )
 
         with self._build(corr_log) as zf:
-            readme = zf.read("replication_p_s/0_README.txt").decode()
+            readme = zf.read("replication_p_s/README.md").decode()
 
         assert "Corrections applied          |       1 |" in readme
         assert "accept" not in readme
@@ -552,3 +665,269 @@ class TestExcludeReviewerNames:
         save.assert_not_called()
         remove.assert_not_called()
         delete.assert_not_called()
+
+
+class TestBuildReplicationPackageNoRawData:
+    """Regression test: a truly columnless raw table must not produce an
+    invalid 0-byte "_raw.parquet" entry (see _to_parquet_bytes).
+    """
+
+    @pytest.fixture()
+    def zip_bytes(self):
+        def _duckdb_get(project_id, table, db_name):
+            return pl.DataFrame()
+
+        with patch(
+            "datasure.replication.package_builder.duckdb_get_table",
+            side_effect=_duckdb_get,
+        ):
+            return build_replication_package(
+                project_id="test-proj",
+                project_name="Test Project",
+                survey_name="Baseline Survey",
+                alias="baseline",
+                key_col="key",
+            )
+
+    def test_is_valid_zip(self, zip_bytes):
+        with zipfile.ZipFile(BytesIO(zip_bytes)) as zf:
+            assert zf.testzip() is None
+
+    def test_no_raw_parquet_written(self, zip_bytes):
+        with zipfile.ZipFile(BytesIO(zip_bytes)) as zf:
+            names = zf.namelist()
+        assert not any("_raw.parquet" in n for n in names)
+        assert any("_raw.csv" in n for n in names)
+
+
+class TestPackageUsesStataNames:
+    """Names Stata can't use are mapped once and used across the package (#449)."""
+
+    _RAW = pl.DataFrame(
+        {
+            "key": ["k1"],
+            "visit date": ["2026-01-01"],
+            "2nd_visit": ["no"],
+            "âge": ["30"],
+            "in": ["1"],
+        }
+    )
+    _PREP = pl.DataFrame(
+        {
+            "action": ["add new column"],
+            "description": ["copy"],
+            "prep_args": [
+                '{"column_names": "age copy", "method": "copy of column",'
+                ' "source_columns": ["\u00e2ge"]}'
+            ],
+            "action_index": [1],
+        }
+    )
+    _CORR = pl.DataFrame(
+        {
+            "action": ["modify value"],
+            "KEY": ["k1"],
+            "column": ["visit date"],
+            "new_value": ["2026-01-02"],
+            "reason": [""],
+        }
+    )
+
+    def _build(self, edits=None) -> dict[str, str]:
+        def _get(project_id, table, db_name):
+            if "prep_log" in table:
+                return self._PREP
+            if "corr_log" in table:
+                return self._CORR
+            return self._RAW if db_name in ("raw", "prep") else pl.DataFrame()
+
+        warnings: list[str] = []
+        with patch(
+            "datasure.replication.package_builder.duckdb_get_table", side_effect=_get
+        ):
+            zip_bytes = build_replication_package(
+                project_id="p",
+                project_name="P",
+                survey_name="S",
+                alias="s",
+                key_col="key",
+                on_warning=warnings.append,
+                stata_name_edits=edits,
+            )
+        assert warnings == []
+        with zipfile.ZipFile(BytesIO(zip_bytes)) as zf:
+            return {
+                n.rsplit("/", 1)[-1]: zf.read(n).decode("utf-8")
+                for n in zf.namelist()
+                if n.endswith((".do", ".csv"))
+            }
+
+    def test_every_script_and_the_codebook_use_the_stata_names(self):
+        files = self._build()
+        assert (
+            "local ds_names key visit_date _2nd_visit age in_"
+            in files["2_import_data.do"]
+        )
+        assert 'label variable age "âge"' in files["2_import_data.do"]
+        assert "clonevar age_copy = age" in files["3_prepare_data.do"]
+        assert 'label variable age_copy "age copy"' in files["3_prepare_data.do"]
+        assert 'replace visit_date = "2026-01-02"' in files["4_corrections.do"]
+        codebook = files["codebook.csv"].splitlines()
+        variables = [line.split(",")[0] for line in codebook[1:]]
+        assert variables == ["key", "visit_date", "_2nd_visit", "age", "in_"]
+
+    def test_saved_edits_are_used(self):
+        files = self._build(edits={"visit date": "vdate"})
+        assert (
+            "local ds_names key vdate _2nd_visit age in_" in files["2_import_data.do"]
+        )
+        assert "replace vdate =" in files["4_corrections.do"]
+
+
+class TestFormDictionary:
+    """A SurveyCTO alias's data dictionary goes into 1_docs/2_codebooks."""
+
+    def _build(
+        self, form_id: str = "", warnings: list[str] | None = None
+    ) -> zipfile.ZipFile:
+        with patch(
+            "datasure.replication.package_builder.duckdb_get_table",
+            side_effect=_mock_loader,
+        ):
+            zip_bytes = build_replication_package(
+                project_id="p",
+                project_name="P",
+                survey_name="S",
+                alias="s",
+                key_col="key",
+                form_id=form_id,
+                on_warning=None if warnings is None else warnings.append,
+            )
+        return zipfile.ZipFile(BytesIO(zip_bytes))
+
+    def test_included_with_its_readme_line(self, no_form_dictionary):
+        no_form_dictionary.return_value = object()
+        with patch(
+            "datasure.replication.package_builder.dictionary_workbook",
+            return_value=b"xlsx",
+        ):
+            zf = self._build()
+        names = zf.namelist()
+        path = next(n for n in names if n.endswith("2_codebooks/s_dictionary.xlsx"))
+        assert zf.read(path) == b"xlsx"
+        readme = zf.read(next(n for n in names if n.endswith("README.md")))
+        assert b"s_dictionary.xlsx" in readme
+
+    def test_it_replaces_codebook_csv(self, no_form_dictionary):
+        """One codebook: the workbook gets the final data's Stata names and counts."""
+        no_form_dictionary.return_value = object()
+        with patch(
+            "datasure.replication.package_builder.dictionary_workbook",
+            return_value=b"xlsx",
+        ) as write:
+            names = self._build().namelist()
+        assert not any(n.endswith("codebook.csv") for n in names)
+        final = write.call_args[0][1]
+        assert set(final) == set(_RAW.columns)  # no corrections: the prep data
+        assert all(
+            set(f) == {"stata_name", "final_missing_rate", "final_unique"}
+            for f in final.values()
+        )
+
+    def test_left_out_without_a_form_definition(self):
+        names = self._build().namelist()
+        assert not any(n.endswith("_dictionary.xlsx") for n in names)
+        assert any(n.endswith("codebook.csv") for n in names)
+
+    def test_a_surveycto_dataset_without_one_gets_a_note(self):
+        warnings: list[str] = []
+        self._build(form_id="farm", warnings=warnings)
+        assert NO_FORM_DICTIONARY in warnings
+
+    def test_no_note_for_a_dataset_not_from_surveycto(self):
+        warnings: list[str] = []
+        self._build(warnings=warnings)
+        assert NO_FORM_DICTIONARY not in warnings
+
+    def test_a_form_it_cannot_read_leaves_it_out_with_a_note(self, no_form_dictionary):
+        """One unreadable form does not stop the package (it used to abort it)."""
+        no_form_dictionary.side_effect = ValueError("node 'x': no XLSForm type")
+        warnings: list[str] = []
+        names = self._build(form_id="farm", warnings=warnings).namelist()
+        assert not any(n.endswith("_dictionary.xlsx") for n in names)
+        assert any(n.endswith("codebook.csv") for n in names)
+        assert warnings == [f"{NO_FORM_DICTIONARY_BUILD} (node 'x': no XLSForm type)"]
+
+    def test_no_note_when_the_dictionary_is_built(self, no_form_dictionary):
+        no_form_dictionary.return_value = object()
+        warnings: list[str] = []
+        with patch(
+            "datasure.replication.package_builder.dictionary_workbook",
+            return_value=b"xlsx",
+        ):
+            self._build(form_id="farm", warnings=warnings)
+        assert NO_FORM_DICTIONARY not in warnings
+
+
+class TestDataDictOption:
+    """``include_data_dict`` adds data-dict.yaml and its README lines only (#506)."""
+
+    def _build(self, include_data_dict: bool) -> dict[str, bytes]:
+        with patch(
+            "datasure.replication.package_builder.duckdb_get_table",
+            side_effect=_mock_loader,
+        ):
+            data = build_replication_package(
+                project_id="p",
+                project_name="P",
+                survey_name="S",
+                alias="s",
+                key_col="key",
+                include_data_dict=include_data_dict,
+            )
+        with zipfile.ZipFile(BytesIO(data)) as zf:
+            return {n: zf.read(n) for n in zf.namelist()}
+
+    def test_on_adds_the_yaml_next_to_the_codebook(self):
+        files = self._build(include_data_dict=True)
+        path = next(n for n in files if n.endswith("data-dict.yaml"))
+        assert path.endswith("/1_docs/2_codebooks/data-dict.yaml")
+        doc = yaml.safe_load(files[path])
+        assert doc["$version"] == "0.1.0"
+        table = doc["tables"][0]
+        assert table["source"] == {
+            "parquet": "../../3_data/3_final/s_corrected.parquet"
+        }
+        assert [c["name"] for c in table["columns"]] == _RAW.columns
+
+    def test_on_lists_it_in_the_readme(self):
+        files = self._build(include_data_dict=True)
+        readme = next(v for n, v in files.items() if n.endswith("README.md"))
+        assert b"1_docs/2_codebooks/data-dict.yaml" in readme
+
+    def test_only_the_yaml_and_readme_differ(self):
+        """Off, the package is what it was before the option, apart from dates."""
+        off = self._build(include_data_dict=False)
+        on = self._build(include_data_dict=True)
+        added = set(on) - set(off)
+        assert len(added) == 1 and next(iter(added)).endswith("data-dict.yaml")
+        assert set(off) <= set(on)
+        changed = {n for n in off if off[n] != on[n]}
+        assert all(n.endswith("README.md") for n in changed), changed
+
+    def test_it_is_built_from_the_package_dictionary(self, no_form_dictionary):
+        dictionary = object()
+        no_form_dictionary.return_value = dictionary
+        with (
+            patch(
+                "datasure.replication.package_builder.dictionary_workbook",
+                return_value=b"xlsx",
+            ),
+            patch(
+                "datasure.replication.package_builder.generate_data_dict",
+                return_value="yaml",
+            ) as generate,
+        ):
+            files = self._build(include_data_dict=True)
+        assert generate.call_args[0][1] is dictionary
+        assert any(n.endswith("s_dictionary.xlsx") for n in files)

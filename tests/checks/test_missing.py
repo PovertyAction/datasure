@@ -13,7 +13,6 @@ from datasure.checks.missing import (
     _compute_missing_data_paired,
     _create_binary_missing_indicator,
     _get_all_missing_codes,
-    _get_missing_code_pairs,
     _safe_percentage,
     _try_convert_code_to_column_type,
     compute_filtered_missing_columns,
@@ -25,6 +24,7 @@ from datasure.checks.missing import (
     compute_missing_summary,
     get_null_list,
     mask_missing_codes,
+    mask_text_missing_codes,
     missing_columns,
     missing_compare,
     missing_correlation,
@@ -34,6 +34,7 @@ from datasure.checks.missing import (
     missing_summary,
     render_missing_codes_table,
 )
+from datasure.utils.missing_codes import codes_by_label
 
 # ==============================================================================
 # Mock Streamlit Helper
@@ -514,6 +515,35 @@ def test_mask_missing_codes_leaves_text_columns_alone(land_area_missing_codes):
     assert result["name"].to_list() == ["-99", "Ama"]
 
 
+def test_mask_text_missing_codes_nulls_every_code_in_text_columns(
+    land_area_missing_codes,
+):
+    """Text and number codes alike match the text exactly; numbers are left."""
+    data = pl.DataFrame(
+        {
+            "answer": ["-99", ".d", "-88", "-99.0", "Ama"],
+            "choice": pl.Series(
+                ["yes", ".d", "no", "-88", "yes"], dtype=pl.Categorical
+            ),
+            "level": pl.Series(
+                ["low", "high", ".d", "low", "high"],
+                dtype=pl.Enum(["low", "high", ".d"]),
+            ),
+            "count": [-99, 1, 2, 3, 4],
+        }
+    )
+
+    result = mask_text_missing_codes(
+        data, ["answer", "choice", "level", "count"], land_area_missing_codes
+    )
+
+    assert result["answer"].to_list() == [None, None, None, "-99.0", "Ama"]
+    assert result["choice"].to_list() == ["yes", None, "no", None, "yes"]
+    assert result["level"].to_list() == ["low", "high", None, "low", "high"]
+    assert result["count"].to_list() == [-99, 1, 2, 3, 4]
+    assert result.schema == data.schema
+
+
 def test_mask_missing_codes_without_codes(land_area_data):
     """No configured codes leaves the data unchanged."""
     no_codes = pl.DataFrame(schema={"label": pl.Utf8, "codes": pl.Utf8})
@@ -523,7 +553,7 @@ def test_mask_missing_codes_without_codes(land_area_data):
     assert result.equals(land_area_data)
 
 
-def test_get_missing_code_pairs():
+def test_codes_by_label():
     """Test _get_missing_code_pairs creates correct mapping."""
     missing_codes_df = pl.DataFrame(
         {
@@ -532,7 +562,7 @@ def test_get_missing_code_pairs():
         }
     )
 
-    result = _get_missing_code_pairs(missing_codes_df)
+    result = codes_by_label(missing_codes_df)
 
     assert len(result) == 2
     assert result["DontKnow"] == ["-999", "-998"]
@@ -1270,10 +1300,10 @@ def test_compute_missing_data_paired_temporal_types():
     assert result["value"][1] == 2
 
 
-def test_get_missing_code_pairs_empty():
-    """_get_missing_code_pairs returns empty dict for empty DataFrame."""
+def test_codes_by_label_empty():
+    """codes_by_label returns empty dict for empty DataFrame."""
     empty_df = pl.DataFrame(schema={"label": pl.Utf8, "codes": pl.Utf8})
-    result = _get_missing_code_pairs(empty_df)
+    result = codes_by_label(empty_df)
     assert result == {}
 
 

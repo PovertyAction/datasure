@@ -15,6 +15,7 @@ class PrepActions(Enum):
     transform_column: str = "transform column(s)"
     remove_column: str = "remove column(s)"
     remove_row: str = "remove row(s)"
+    rename_column: str = "rename column(s)"
 
 
 class PrepMethods(Enum):
@@ -22,6 +23,8 @@ class PrepMethods(Enum):
 
     row_index: str = "by row index"
     condition: str = "by condition"
+    by_name: str = "by name"
+    by_pattern: str = "by pattern"
 
 
 class PrepFunctions(Enum):
@@ -47,6 +50,7 @@ class PrepFunctions(Enum):
     uuid: str = "uuid"
     random: str = "random"
     constant: str = "constant"
+    copy: str = "copy of column"
 
 
 class PrepOperations(Enum):
@@ -232,3 +236,74 @@ DEL_ROW_COND_SAME_TYPE = (
     PrepRowConditions.between.value,
     PrepRowConditions.not_between.value,
 )
+
+
+# Datetime formats the "string to date"/"string to datetime" transforms try, in
+# order. The Python replication script embeds this list, so the two cannot drift.
+DATETIME_FORMATS: list[dict[str, str]] = [
+    {
+        "format": "%d%b%Y %H:%M:%S",
+        "validator": r"^\d{1,2}[a-zA-Z]{3}\d{4} \d{2}:\d{2}:\d{2}$",
+        "example": "18aug2025 19:49:00",
+    },
+    {
+        "format": "%d%b%Y %H:%M",
+        "validator": r"^\d{1,2}[a-zA-Z]{3}\d{4} \d{1,2}:\d{2}$",
+        "example": "18aug2025 19:49",
+    },
+    {
+        "format": "%d-%b-%Y %H:%M:%S",
+        "validator": r"^\d{1,2}-[a-zA-Z]{3}-\d{4} \d{2}:\d{2}:\d{2}$",
+        "example": "18-aug-2025 19:49:00",
+    },
+    {
+        "format": "%d-%b-%Y %H:%M",
+        "validator": r"^\d{1,2}-[a-zA-Z]{3}-\d{4} \d{1,2}:\d{2}$",
+        "example": "18-aug-2025 19:49",
+    },
+    {
+        "format": "%Y-%m-%d %H:%M:%S",
+        "validator": r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$",
+        "example": "2025-08-18 19:49:00",
+    },
+    {
+        "format": "%Y-%m-%d %H:%M",
+        "validator": r"^\d{4}-\d{2}-\d{2} \d{1,2}:\d{2}$",
+        "example": "2025-08-18 19:49",
+    },
+    {
+        "format": "%m/%d/%Y %H:%M:%S",
+        "validator": r"^\d{1,2}/\d{1,2}/\d{4} \d{2}:\d{2}:\d{2}$",
+        "example": "08/18/2025 19:49:00",
+    },
+    {
+        "format": "%m/%d/%Y %H:%M",
+        "validator": r"^\d{1,2}/\d{1,2}/\d{4} \d{1,2}:\d{2}$",
+        "example": "3/15/2026 17:28",
+    },
+    {
+        "format": "%d/%m/%Y %H:%M:%S",
+        "validator": r"^\d{1,2}/\d{1,2}/\d{4} \d{2}:\d{2}:\d{2}$",
+        "example": "18/08/2025 19:49:00",
+    },
+    {
+        "format": "%d/%m/%Y %H:%M",
+        "validator": r"^\d{1,2}/\d{1,2}/\d{4} \d{1,2}:\d{2}$",
+        "example": "18/08/2025 19:49",
+    },
+    {
+        "format": "%Y-%m-%d",
+        "validator": r"^\d{4}-\d{2}-\d{2}$",
+        "example": "2025-08-18",
+    },
+    {
+        "format": "%m/%d/%Y",
+        "validator": r"^\d{1,2}/\d{1,2}/\d{4}$",
+        "example": "08/18/2025",
+    },
+    {
+        "format": "%d-%m-%Y",
+        "validator": r"^\d{1,2}-\d{1,2}-\d{4}$",
+        "example": "18-08-2025",
+    },
+]

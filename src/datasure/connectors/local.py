@@ -8,10 +8,27 @@ import polars as pl
 import streamlit as st
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
-from polars_readstat import scan_readstat
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from polars_readstat import ScanReadstat, scan_readstat
+from pydantic import (
+    BaseModel,
+    Field,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+)
 
-from datasure.utils.duckdb_utils import duckdb_get_table, duckdb_save_table
+from datasure.utils.duckdb_utils import (
+    alias_clash,
+    duckdb_get_table,
+    duckdb_save_table,
+    save_stata_labels,
+)
+from datasure.utils.names import (
+    NAME_MAX_LENGTH,
+    NAME_RULE_HELP,
+    STORED_NAME,
+    validate_name,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -30,19 +47,16 @@ XLS_NOT_SUPPORTED_MESSAGE = (
 class FileConfig(BaseModel):
     """Configuration for file import with validation."""
 
-    alias: str = Field(
-        ..., min_length=1, max_length=20, description="Unique alias for the file"
-    )
+    alias: str = Field(..., min_length=1, description="Unique alias for the file")
     filename: str = Field(..., description="Full path to the file")
     sheet_name: str | None = Field(None, description="Sheet name for Excel files")
     source: str = Field(default="local storage", description="Source of the file")
 
     @field_validator("alias")
-    def validate_alias(cls, v):
-        """Validate alias to ensure it's non-empty and trimmed."""
-        if not v or not v.strip():
-            raise ValueError("Alias cannot be empty")
-        return v.strip()
+    @classmethod
+    def validate_alias(cls, v: str, info: ValidationInfo) -> str:
+        """Trim the alias and check it against the shared name rule."""
+        return validate_name(v, info, "Alias")
 
     @field_validator("filename")
     def validate_filename(cls, v):
@@ -108,8 +122,89 @@ def get_excel_sheet_names(file_path: str) -> list[str]:
         return []
 
 
+class LocalImportError(Exception):
+    """A local file couldn't be read into the project; the message says why."""
+
+
+def read_data_file(filename: str, sheet_name: str | None = None) -> pl.DataFrame:
+    """Read a local data file with Polars.
+
+    Raises
+    ------
+    OSError, ValueError, pl.exceptions.PolarsError
+        When the file can't be read or its type isn't supported.
+    """
+    file_ext = Path(filename).suffix.lower()
+    if file_ext == ".csv":
+        # Polars CSV reader is much faster than pandas
+        return pl.read_csv(
+            filename,
+            encoding="utf8-lossy",  # More robust encoding handling
+            ignore_errors=True,  # Continue reading despite minor errors
+            infer_schema_length=10000,  # Better type inference
+        )
+    if file_ext == ".xlsx":
+        return pl.read_excel(filename, sheet_name=sheet_name, engine="openpyxl")
+    if file_ext == ".json":
+        return pl.read_json(filename)
+    if file_ext == ".dta":
+        return scan_readstat(filename).collect()
+    if file_ext == ".parquet":
+        return pl.read_parquet(filename)
+    raise ValueError(f"Unsupported file format: {file_ext}")
+
+
+# Rows a sample reads: the CSV import infers its types from as many.
+SAMPLE_ROWS = 10_000
+
+
+def read_data_sample(filename: str, sheet_name: str | None = None) -> pl.DataFrame:
+    """Read a local data file's columns and up to :data:`SAMPLE_ROWS` rows.
+
+    Enough to name and type the columns without reading a large file whole.
+    Excel and JSON files are read whole: their readers can't stop early.
+
+    Raises
+    ------
+    OSError, ValueError, pl.exceptions.PolarsError
+        When the file can't be read or its type isn't supported.
+    """
+    file_ext = Path(filename).suffix.lower()
+    if file_ext == ".csv":
+        return pl.read_csv(
+            filename,
+            encoding="utf8-lossy",
+            ignore_errors=True,
+            infer_schema_length=SAMPLE_ROWS,
+            n_rows=SAMPLE_ROWS,
+        )
+    if file_ext == ".dta":
+        return scan_readstat(filename).head(SAMPLE_ROWS).collect()
+    if file_ext == ".parquet":
+        return pl.scan_parquet(filename).head(SAMPLE_ROWS).collect()
+    return read_data_file(filename, sheet_name)
+
+
+def read_stata_labels(filename: str) -> dict:
+    """Return a .dta file's labels by column, from the Stata reader's metadata.
+
+    Each column maps to its variable ``label``, its value-label ``list``
+    name and the list's ``values`` (code to label); missing ones are
+    ``None`` or empty.
+    """
+    labels = {}
+    for variable in ScanReadstat(filename).metadata.get("variables", []):
+        values = variable.get("value_labels") or {}
+        labels[variable["name"]] = {
+            "label": variable.get("label") or None,
+            "list": (variable.get("value_label_name") or None) if values else None,
+            "values": {str(code): str(label) for code, label in values.items()},
+        }
+    return labels
+
+
 def load_data_efficiently(filename: str, sheet_name: str | None = None) -> pl.DataFrame:
-    """Load data efficiently using Polars.
+    """Load data efficiently using Polars, showing an error if it fails.
 
     Args:
         filename: Path to the file
@@ -117,41 +212,43 @@ def load_data_efficiently(filename: str, sheet_name: str | None = None) -> pl.Da
 
     Returns
     -------
-        Polars DataFrame with the loaded data
+        Polars DataFrame with the loaded data, empty when it couldn't be read
     """
-    file_path = Path(filename)
-    file_ext = file_path.suffix.lower()
-
     try:
-        if file_ext == ".csv":
-            # Polars CSV reader is much faster than pandas
-            return pl.read_csv(
-                filename,
-                encoding="utf8-lossy",  # More robust encoding handling
-                ignore_errors=True,  # Continue reading despite minor errors
-                infer_schema_length=10000,  # Better type inference
-            )
-
-        elif file_ext == ".xlsx":
-            return pl.read_excel(filename, sheet_name=sheet_name, engine="openpyxl")
-
-        elif file_ext == ".json":
-            # Polars has efficient JSON reading
-            return pl.read_json(filename)
-
-        elif file_ext == ".dta":
-            return scan_readstat(filename).collect()
-
-        elif file_ext == ".parquet":
-            return pl.read_parquet(filename)
-
-        else:
-            raise ValueError(f"Unsupported file format: {file_ext}")  # noqa: TRY301
-
+        return read_data_file(filename, sheet_name)
     except (OSError, ValueError, pl.exceptions.PolarsError) as e:
         logger.warning("Failed to load file %s: %s", filename, e)
         st.error(f"Error loading file {filename}: {e}")
         return pl.DataFrame()
+
+
+def import_local_file(
+    project_id: str, alias: str, filename: str, sheet_name: str | None = None
+) -> int:
+    """Read a local file into the project's raw data and return its row count.
+
+    A file that can't be read, or has no data, leaves the imported copy as it
+    was.
+
+    Raises
+    ------
+    LocalImportError
+        When the file can't be read or has no data.
+    """
+    try:
+        data = read_data_file(filename, sheet_name)
+    except (OSError, ValueError, pl.exceptions.PolarsError) as e:
+        logger.warning("Failed to load file %s: %s", filename, e)
+        raise LocalImportError(f"couldn't read {filename}: {e}") from e
+    if data.is_empty():
+        raise LocalImportError(f"{filename} has no data")
+    duckdb_save_table(project_id, data, alias=alias, db_name="raw")
+    # Kept for the dictionary's pre-filled template; another file type has none.
+    is_stata = Path(filename).suffix.lower() == ".dta"
+    save_stata_labels(
+        project_id, alias, read_stata_labels(filename) if is_stata else None
+    )
+    return data.height
 
 
 # --- Streamlit Form with Enhanced Validation ---
@@ -190,9 +287,9 @@ def render_local_file_form(
         alias = st.text_input(
             label="Alias*",
             value=defaults.get("alias", ""),
-            help="Enter a unique, short, descriptive name for the file (max 20 characters)",
+            help=f"Unique, short, descriptive name for the file. {NAME_RULE_HELP}",
             disabled=edit_mode,
-            max_chars=20,
+            max_chars=NAME_MAX_LENGTH,
             key=f"alias_input_{mode}",
         )
 
@@ -264,16 +361,20 @@ def _handle_form_submission(
     """Handle form submission with validation."""
     try:
         # Validate using Pydantic
-        file_config = FileConfig(alias=alias, filename=file_path, sheet_name=sheet_name)
+        file_config = FileConfig.model_validate(
+            {"alias": alias, "filename": file_path, "sheet_name": sheet_name},
+            # The alias can't be edited, so a stored one is kept as is.
+            context=STORED_NAME if edit_mode else None,
+        )
 
         # Get existing import log
         import_log = duckdb_get_table(project_id, alias="import_log", db_name="logs")
 
-        # Check alias uniqueness
-        if not import_log.is_empty():
-            existing_aliases = import_log.select("alias").to_series().to_list()
-            if not edit_mode and alias in existing_aliases:
-                st.error("Alias already exists. Please choose a different alias.")
+        # Aliases sharing a storage ID would share one DuckDB table
+        if not edit_mode and not import_log.is_empty():
+            clash = alias_clash(file_config.alias, import_log["alias"].to_list())
+            if clash:
+                st.error(clash)
                 return
 
         if edit_mode:
