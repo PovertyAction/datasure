@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Indirect identifiers** (#233, `processing/disclosure.py`,
+  `utils/pii_ui.py`): the PII review gains an **Indirect identifiers** tab
+  to choose a dataset's quasi-identifiers and k, see how many records are
+  below k (counts only), group values (bins, top- and bottom-coding, date to
+  month or year) and blank values in the records still too few alike.
+  Settings are stored per dataset in `disclosure_settings` (`logs.duckdb`).
+  A de-identified replication package applies them and raises
+  `DisclosureRiskError` while records remain below k, unless the remaining
+  risk was accepted (reviewer and time recorded). With the `pii` extra, the
+  `text` action also replaces indirect identifiers in free text
+  (occupation, family relationship, organization, health facility, event)
+  with their label.
+
 - **PII review and de-identified replication packages** (#233,
   `processing/pii.py`, `utils/pii_ui.py`, `replication/package_builder.py`):
   Prepare Data gains a **PII review** dialog that lists each column with

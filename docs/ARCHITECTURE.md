@@ -261,6 +261,22 @@ preview's Dictionary tab and the replication package all go through it.
   `4_output/3_logs/pii_decisions.csv` instead. Review rows and code maps
   don't travel in project bundles and are deleted with the dataset
   (`import_log.remove_dataset`).
+- **Indirect identifiers.** `processing/disclosure.py` (no Streamlit)
+  measures k-anonymity over a dataset's quasi-identifiers: `risk(df, qis,
+  k)` returns counts only (records below k, uniques, each column's
+  contribution). `generalize` recodes (bins, top- and bottom-coding, date
+  to month or year) and `suppress` blanks cells greedily, a blank being a
+  value of its own. One `Settings` per dataset (quasi-identifiers, k, rules,
+  suppression, who accepted remaining risk and when) is a JSON row in
+  `disclosure_settings` (`logs.duckdb`), edited on the PII review's second
+  tab, deleted with the dataset and not in project bundles.
+  `package_builder._limit_disclosure` applies it after the `Redactor` to
+  the raw, prepped and corrected frames (`Settings.for_columns` follows
+  renames back to the raw names), raises `DisclosureRiskError` when the
+  final data still has records below k and nobody accepted that, and leaves
+  out correction-log entries on changed columns. In text, `model_spans(...,
+  indirect=True)` also returns `INDIRECT_LABELS` spans, which the `text`
+  action replaces with their label.
 - **Stata labels.** `connectors/local.import_local_file` keeps a `.dta`
   file's variable and value labels, read with `polars_readstat.ScanReadstat`,
   in `stata_labels` (`logs.duckdb`, one JSON row per alias); importing

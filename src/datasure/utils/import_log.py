@@ -19,6 +19,7 @@ from datasure.processing.data_dictionary import (
     modes_for,
     save_overlay,
 )
+from datasure.processing.disclosure import delete_settings
 from datasure.processing.pii import delete_review
 from datasure.utils.dataset_list import SURVEYCTO_SOURCE, LoadInfo
 from datasure.utils.duckdb_utils import (
@@ -230,6 +231,7 @@ def remove_dataset(project_id: str, alias: str) -> None:
     delete_overlay(project_id, alias)
     delete_stata_labels(project_id, alias)
     delete_review(project_id, alias)
+    delete_settings(project_id, alias)
     for db_name in ("prep", "corrected"):
         if duckdb_table_exists(project_id, alias=alias, db_name=db_name):
             duckdb_remove_table(project_id, alias=alias, db_name=db_name)

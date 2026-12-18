@@ -11,6 +11,7 @@ from collections.abc import Callable, Mapping
 import polars as pl
 import pyarrow as pa
 
+from datasure.processing import disclosure
 from datasure.processing.correction_log import (
     CORRECTION_LOG_SCHEMA,
     Action,
@@ -325,6 +326,58 @@ def _redact_prep_log(
     return pl.DataFrame(rows, schema=schema), touched
 
 
+def _limit_disclosure(
+    settings: disclosure.Settings,
+    frames: list[pl.DataFrame],
+    correction_log: pl.DataFrame,
+    sources: Mapping[str, str | None],
+    warn: Callable[[str], None],
+) -> tuple[list[pl.DataFrame], pl.DataFrame, dict[str, str]]:
+    """Apply a dataset's indirect-identifier settings to its tables.
+
+    Returns the tables (the last is the final data), the correction log
+    without the entries on changed columns (a correction would write an
+    exact value back) and what was done to each column, for the README.
+    Raises ``DisclosureRiskError`` when records of the final data are still
+    below ``k`` and nobody has accepted that.
+    """
+    changed: set[str] = set()
+    out = []
+    for frame in frames:
+        local = settings.for_columns(frame.columns, sources)
+        changed |= local.changed_columns
+        out.append(disclosure.apply(frame, local)[0])
+    final = settings.for_columns(out[-1].columns, sources)
+    report = disclosure.risk(out[-1], final.qis, settings.k)
+    if report.below_k:
+        message = (
+            f"{report.below_k:,} of {report.rows:,} records share their "
+            f"quasi-identifier values ({', '.join(final.qis)}) with fewer than "
+            f"{settings.k - 1} others, so they could be re-identified."
+        )
+        if not settings.accepted_by:
+            raise disclosure.DisclosureRiskError(
+                message + " Group or suppress values in Prepare Data > PII "
+                "review > Indirect identifiers, or accept the risk there."
+            )
+        warn(f"{message} Accepted by {settings.accepted_by}, {settings.accepted_at}.")
+    if "column" in correction_log.columns:
+        on_changed = pl.col("column").is_in(list(changed)).fill_null(False)
+        left_out = correction_log.filter(on_changed).height
+        correction_log = correction_log.filter(~on_changed)
+        if left_out:
+            warn(
+                f"{left_out:,} correction log entries on generalized or "
+                "suppressed columns were left out of the package."
+            )
+    actions = {c: disclosure.describe_rule(rule) for c, rule in settings.rules.items()}
+    if settings.suppress:
+        for q in settings.qis:
+            note = f"values blanked where fewer than {settings.k} records were alike"
+            actions[q] = f"{actions[q]}; {note}" if q in actions else note
+    return out, correction_log, actions
+
+
 def build_replication_package(
     project_id: str,
     project_name: str,
@@ -433,13 +486,14 @@ def build_replication_package(
     correction_log = _load_correction_log(project_id, alias)
     _step(f"Correction log loaded — {correction_log.height:,} entries")
 
+    sources = prep_log_source_names(prep_log)
     decisions = pii_decisions(
         project_id,
         alias,
         [corrected_df, prepped_df, raw_df],
         protect=(key_col,),
         raw=raw_df,
-        sources=prep_log_source_names(prep_log),
+        sources=sources,
     )
     pii_actions = None
     if not include_pii:
@@ -470,8 +524,23 @@ def build_replication_package(
                 f"{n_left_out:,} correction log entries on dropped columns were "
                 "left out of the package."
             )
-        prep_log, steps = _redact_prep_log(prep_log, set(redactor.redacted_columns))
-        pii_actions = {c: decisions[c].action for c in redactor.redacted_columns}
+        settings = disclosure.load_settings(project_id, alias)
+        generalized: dict[str, str] = {}
+        if settings.qis:
+            frames, correction_log, generalized = _limit_disclosure(
+                settings,
+                [raw_df, prepped_df, corrected_df],
+                correction_log,
+                sources,
+                on_warning or (lambda _message: None),
+            )
+            raw_df, prepped_df, corrected_df = frames
+        prep_log, steps = _redact_prep_log(
+            prep_log, {*redactor.redacted_columns, *generalized}
+        )
+        pii_actions = generalized | {
+            c: decisions[c].action for c in redactor.redacted_columns
+        }
         _step(f"De-identified — {len(pii_actions):,} columns redacted")
         if steps and on_warning is not None:
             on_warning(

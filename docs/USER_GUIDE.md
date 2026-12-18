@@ -736,9 +736,53 @@ with the `pii` extra (`uv tool install "datasure[pii]"`), then click
 **Download model** in the dialog (about 1.2 GB, once, from Hugging Face).
 The model runs on your computer; no data leaves it.
 
-**De-identified is not anonymous.** The review covers direct identifiers. A
-combination of the remaining columns, such as age, village and occupation,
-can still identify someone, so review the data before you share it.
+##### Indirect identifiers
+
+Some columns identify nobody on their own and somebody together. A dataset
+that says someone is a pediatric nurse, aged 30 to 39, living in a named
+county says little, until one of the three such nurses in that county was
+born abroad: her record is now the only one of its kind. Columns like these
+are **quasi-identifiers**.
+
+On the **Indirect identifiers** tab:
+
+1. Choose the **Quasi-identifiers**. DataSure suggests columns by name (age,
+   sex, occupation, village, district...); add and remove as you know the
+   data.
+2. Set **k**, the fewest records that must share a combination of values
+   (5 by default). DataSure shows how many records are below k and how many
+   of them each quasi-identifier accounts for. Only counts are shown.
+3. Reduce the risk:
+
+   | Group values | What it does |
+   | --- | --- |
+   | `bins` | Bands of the width you give: with 10, age 34 becomes `30-39` |
+   | `top-code` | Everything at or above the value becomes one group: `80+` |
+   | `bottom-code` | Everything at or below the value becomes one group: `<=18` |
+   | `month`, `year` | A date keeps only its month (`2026-01`) or year |
+
+   **Blank values in the records that are still too few alike** then blanks
+   quasi-identifier values in the records below k, and in enough similar
+   records that a blank does not single anyone out. It can blank more than
+   strictly needed, so group values first.
+4. Click **Save**.
+
+A de-identified replication package applies these settings to the raw,
+prepared and corrected data. It is **not built while records remain below
+k** in the final data, unless you tick **Export anyway** on this tab, which
+records your Reviewer name and the time and repeats them in a warning on
+every build. The figures on the tab are for the prepared data; the package
+checks the corrected data.
+
+With the `pii` extra's model installed, the `text` action also replaces
+indirect identifiers written in free text (occupation, family relationship,
+organization, health facility, event) with their label, such as
+`[OCCUPATION]`, which keeps what kind of thing was said. The model was not
+trained for this task, so read a sample of the result.
+
+**De-identified is not anonymous.** k-anonymity protects against singling a
+record out by the columns you chose, not against every inference, and GPS
+coordinates are not yet displaced. Review the data before you share it.
 
 #### Change Log
 
@@ -1411,6 +1455,11 @@ file name ends `_deidentified`, and the README lists what was done to each
 column. The scripts run on the de-identified raw data; a preparation step
 that reads a redacted column is listed in a warning after the build, because
 it may not give the same result.
+
+The package is not built while records are too few alike on the
+quasi-identifiers you chose (see
+[Indirect identifiers](#indirect-identifiers)); corrections on a grouped or
+blanked column are left out.
 
 With **Include personal data (PII)** ticked the data goes out as it is,
 `4_output/3_logs/pii_decisions.csv` lists each column's action, and you must

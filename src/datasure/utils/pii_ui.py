@@ -7,12 +7,15 @@ changes the project's data: actions apply when data leaves DataSure.
 
 import logging
 from collections.abc import Iterable
+from dataclasses import replace
+from datetime import datetime
 
 import polars as pl
 import streamlit as st
 
-from datasure.processing import pii
+from datasure.processing import disclosure, pii
 from datasure.utils.config_utils import ConfigurationService
+from datasure.utils.reviewer import get_reviewer_name
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +27,7 @@ COLUMN, FLAGGED_BY, ENTITY, ACTION, EXPORT = (
     "action",
     "export does",
 )
+RULE, VALUE = "rule", "value"
 _ACTION_HELP = (
     "What a de-identified export does with the column. **keep**: nothing. "
     "**drop**: removes it. **mask**: replaces every value with a label. "
@@ -118,9 +122,7 @@ def _scan(project_id: str, alias: str, data: pl.DataFrame, use_model: bool) -> i
     return len(found)
 
 
-@st.dialog("PII review", width="large")
-def pii_review_dialog(project_id: str, alias: str, data: pl.DataFrame) -> None:
-    """Review which columns of ``alias`` hold personal data and what to do."""
+def _direct_tab(project_id: str, alias: str, data: pl.DataFrame) -> None:
     key = f"pii_review_{alias}"
     st.caption(
         "Choose what happens to each column when data leaves DataSure in a "
@@ -170,3 +172,152 @@ def pii_review_dialog(project_id: str, alias: str, data: pl.DataFrame) -> None:
         rows = pl.DataFrame(edited).select(COLUMN, ACTION).iter_rows()
         save_actions(project_id, alias, dict(rows))
         st.rerun()
+
+
+def rules_from_rows(rows: Iterable[dict]) -> tuple[dict[str, dict], list[str]]:
+    """Return the rules of the editor's rows, and what is wrong with them."""
+    rules, errors = {}, []
+    for row in rows:
+        kind, value = row.get(RULE) or "", row.get(VALUE)
+        if not kind:
+            continue
+        if kind in disclosure.NUMBER_RULES and not (value and value > 0):
+            errors.append(f"`{row[COLUMN]}`: {kind} needs a value above 0.")
+        else:
+            rules[row[COLUMN]] = {"kind": kind} | (
+                {"value": value} if kind in disclosure.NUMBER_RULES else {}
+            )
+    return rules, errors
+
+
+def _rules_editor(qis: list[str], saved: dict[str, dict], key: str):
+    rows = pl.DataFrame(
+        [
+            {
+                COLUMN: q,
+                RULE: saved.get(q, {}).get("kind", ""),
+                VALUE: saved.get(q, {}).get("value"),
+            }
+            for q in qis
+        ],
+        schema={COLUMN: pl.String, RULE: pl.String, VALUE: pl.Float64},
+    )
+    edited = st.data_editor(
+        rows,
+        column_config={
+            COLUMN: st.column_config.TextColumn("Quasi-identifier"),
+            RULE: st.column_config.SelectboxColumn(
+                "Group values",
+                options=["", *disclosure.RULES],
+                help=(
+                    "**bins**: bands of the width given (age 34 becomes 30-39). "
+                    "**top-code** / **bottom-code**: everything at or beyond the "
+                    "value becomes one group (80+). **month** / **year**: a date "
+                    "keeps only its month or year."
+                ),
+            ),
+            VALUE: st.column_config.NumberColumn(
+                "Value", help="Band width, or the top or bottom bound", min_value=0
+            ),
+        },
+        disabled=[COLUMN],
+        hide_index=True,
+        width="stretch",
+        key=f"{key}_rules_{'_'.join(qis)}",
+    )
+    return rules_from_rows(pl.DataFrame(edited).iter_rows(named=True))
+
+
+def _indirect_tab(project_id: str, alias: str, data: pl.DataFrame) -> None:
+    key = f"pii_indirect_{alias}"
+    st.caption(
+        "Quasi-identifiers are columns that identify someone only together: "
+        "a village, an age and an occupation can single out one person. "
+        "DataSure counts the records that share their combination with fewer "
+        "than k - 1 others, and a de-identified package is not built while "
+        "any remain, unless you accept that. Only counts are shown."
+    )
+    saved = disclosure.load_settings(project_id, alias)
+    keys = key_columns(project_id, alias)
+    options = [c for c in data.columns if c not in keys]
+    qis = st.multiselect(
+        "Quasi-identifiers",
+        options,
+        default=[q for q in saved.qis if q in options]
+        or disclosure.suggest_quasi_identifiers(data, exclude=keys),
+        key=f"{key}_qis",
+        help="Suggested from the column names. Add or remove as you know the data.",
+    )
+    k = int(
+        st.number_input(
+            "k: the fewest records that must share a combination",
+            min_value=2,
+            value=saved.k,
+            step=1,
+            key=f"{key}_k",
+        )
+    )
+    if not qis:
+        st.info("Choose the quasi-identifiers to see the risk.")
+        rules, errors, suppress = {}, [], False
+    else:
+        rules, errors = _rules_editor(qis, saved.rules, key)
+        suppress = st.checkbox(
+            "Blank values in the records that are still too few alike",
+            value=saved.suppress,
+            key=f"{key}_suppress",
+            help=(
+                "Local suppression: after grouping, quasi-identifier values "
+                "are blanked in the records below k, and in enough similar "
+                "records that a blank does not single anyone out."
+            ),
+        )
+    for error in errors:
+        st.error(error)
+    settings = disclosure.Settings(tuple(qis), k, rules, suppress)
+    accept = False
+    if qis and not errors:
+        before = disclosure.risk(data, qis, k)
+        after_data, cells = disclosure.apply(data, settings)
+        after = disclosure.risk(after_data, qis, k)
+        c1, c2, c3 = st.columns(3)
+        c1.metric(f"Records below k={k}", f"{before.below_k:,}")
+        c2.metric("After grouping and blanking", f"{after.below_k:,}")
+        c3.metric("Values blanked", f"{cells:,}")
+        st.dataframe(
+            pl.DataFrame(
+                {
+                    "Quasi-identifier": list(before.contribution),
+                    "Records below k because of it": list(before.contribution.values()),
+                }
+            ),
+            hide_index=True,
+            width="stretch",
+        )
+        if after.below_k:
+            accept = st.checkbox(
+                f"Export anyway: I accept that {after.below_k:,} records could "
+                "be re-identified",
+                value=bool(saved.accepted_by),
+                key=f"{key}_accept",
+            )
+    if st.button("Save", type="primary", key=f"{key}_save", disabled=bool(errors)):
+        if accept:
+            settings = replace(
+                settings,
+                accepted_by=saved.accepted_by or get_reviewer_name(),
+                accepted_at=saved.accepted_at
+                or datetime.now().isoformat(timespec="seconds"),
+            )
+        disclosure.save_settings(project_id, alias, settings)
+        st.rerun()
+
+
+@st.dialog("PII review", width="large")
+def pii_review_dialog(project_id: str, alias: str, data: pl.DataFrame) -> None:
+    """Review which columns of ``alias`` hold personal data and what to do."""
+    direct, indirect = st.tabs(["Direct identifiers", "Indirect identifiers"])
+    with direct:
+        _direct_tab(project_id, alias, data)
+    with indirect:
+        _indirect_tab(project_id, alias, data)

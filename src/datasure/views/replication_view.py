@@ -11,6 +11,7 @@ import streamlit as st
 
 from datasure.processing.column_names import stata_name_edit_errors, stata_name_map
 from datasure.processing.data_dictionary import NONE, dataset_mode
+from datasure.processing.disclosure import DisclosureRiskError
 from datasure.replication.package_builder import build_replication_package
 from datasure.replication.stata_names import (
     PACKAGE_VARIABLES,
@@ -562,30 +563,38 @@ if st.button(
         elif scto_xlsx:
             st.write(f":material/check_circle: {_questionnaire_status(scto_form_def)}")
 
-        zip_bytes = build_replication_package(
-            project_id=project_id,
-            project_name=project_name,
-            survey_name=selected_page,
-            alias=alias,
-            key_col=key_col,
-            scto_form_xlsx=scto_xlsx,
-            form_def=scto_form_def,
-            form_id=scto_form_id,
-            on_progress=_on_progress,
-            exclude_reviewer_names=exclude_reviewer_names,
-            on_warning=build_warnings.append,
-            stata_name_edits=load_stata_name_edits(project_id, alias),
-            include_data_dict=include_data_dict,
-            include_pii=include_pii,
+        try:
+            zip_bytes = build_replication_package(
+                project_id=project_id,
+                project_name=project_name,
+                survey_name=selected_page,
+                alias=alias,
+                key_col=key_col,
+                scto_form_xlsx=scto_xlsx,
+                form_def=scto_form_def,
+                form_id=scto_form_id,
+                on_progress=_on_progress,
+                exclude_reviewer_names=exclude_reviewer_names,
+                on_warning=build_warnings.append,
+                stata_name_edits=load_stata_name_edits(project_id, alias),
+                include_data_dict=include_data_dict,
+                include_pii=include_pii,
+            )
+        except DisclosureRiskError as risk:
+            zip_bytes = None
+            build_status.update(label="Not built", state="error", expanded=True)
+            st.error(str(risk), icon=":material/shield_person:")
+        else:
+            build_status.update(
+                label="Package ready!", state="complete", expanded=False
+            )
+
+    if zip_bytes is not None:
+        st.session_state["_replication_warnings"] = build_warnings
+        st.session_state["_replication_zip"] = zip_bytes
+        st.session_state["_replication_filename"] = _zip_filename(
+            project_name, selected_page, include_pii
         )
-        build_status.update(label="Package ready!", state="complete", expanded=False)
-
-    st.session_state["_replication_warnings"] = build_warnings
-
-    st.session_state["_replication_zip"] = zip_bytes
-    st.session_state["_replication_filename"] = _zip_filename(
-        project_name, selected_page, include_pii
-    )
 
 # ── Download ──────────────────────────────────────────────────────────────────
 
