@@ -42,6 +42,7 @@ from datasure.processing.pii import (
     pii_decisions,
     save_code_maps,
     save_study_ids,
+    survey_id_columns,
 )
 from datasure.replication.codebook import final_columns, generate_codebook
 from datasure.replication.data_dict import generate_data_dict
@@ -612,7 +613,9 @@ def build_replication_package(
         corrected_df = redactor.frame(corrected_df)
         n_corrections = correction_log.height
         correction_log = redactor.correction_log(correction_log)
-        correction_log = redactor.log_ids(correction_log, key_col)
+        correction_log = redactor.log_ids(
+            correction_log, key_col, survey_id_columns(project_id, alias)
+        )
         n_left_out = n_corrections - correction_log.height
         if n_left_out and on_warning is not None:
             on_warning(

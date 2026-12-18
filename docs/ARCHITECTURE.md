@@ -316,9 +316,12 @@ preview's Dictionary tab and the replication package all go through it.
   `Redactor` maps with `replace_strict` and raises `StudyIdError`, which
   stops the build, when a value has no study ID. The correction log's
   `KEY`, `ID` and corrections of an identifier are mapped by
-  `Redactor.log_ids`. `study_id_crosswalk` and `import_study_ids` back the
+  `Redactor.log_ids`, which looks `ID` up in the dataset's survey ID
+  columns only (`survey_id_columns`) and replaces `status_reason`; a
+  correction's `reason` on a study-ID column is replaced like any other.
+  `study_id_crosswalk` and `import_study_ids` back the
   Replication page's download and restore; no package contains the
-  crosswalk. A de-identified package also blanks the log's `user` column.the log's `user` column.
+  crosswalk. A de-identified package also blanks the log's `user` column.
 - **Stata labels.** `connectors/local.import_local_file` keeps a `.dta`
   file's variable and value labels, read with `polars_readstat.ScanReadstat`,
   in `stata_labels` (`logs.duckdb`, one JSON row per alias); importing

@@ -643,9 +643,12 @@ class TestLinkedDatasets:
         decisions = {
             "KEY": Decision(pii.STUDY_ID, "KEY"),
             "hhid": Decision(pii.STUDY_ID, "hhid"),
+            "member": Decision(pii.STUDY_ID, "member"),
         }
         study_ids = {
             "KEY": {"k1": "S11111111"},
+            # Another group holds the value 101 too, and comes first.
+            "member": {"101": "S44444444"},
             "hhid": {"101": "S22222222", "102": "S33333333"},
         }
         redactor = Redactor(decisions, study_ids=study_ids)
@@ -656,10 +659,11 @@ class TestLinkedDatasets:
                 "column": ["hhid", "age"],
                 "current_value": ["101", "34"],
                 "new_value": ["102", "35"],
-                "reason": ["wrong household", "typo"],
+                "reason": ["hhid 101 should be 102", "typo"],
+                "status_reason": [None, "Key 'gone' not found in current data"],
             }
         )
-        out = redactor.log_ids(redactor.correction_log(log), "KEY")
+        out = redactor.log_ids(redactor.correction_log(log), "KEY", ["hhid"])
         assert out.rows() == [
             (
                 "S11111111",
@@ -667,10 +671,21 @@ class TestLinkedDatasets:
                 "hhid",
                 "S22222222",
                 "S33333333",
-                "wrong household",
+                "[REDACTED]",
+                None,
             ),
-            ("[REDACTED]", None, "age", "34", "35", "typo"),
+            ("[REDACTED]", None, "age", "34", "35", "typo", "[REDACTED]"),
         ]
+
+    def test_a_restored_crosswalk_is_read_as_the_data_is(self):
+        rows = {"id_group": ["hhid"], "original": ["101.0"], "study_id": ["S12345678"]}
+        assert pii.import_study_ids(PROJECT, pl.DataFrame(rows)) == 1
+        assert pii.load_study_ids(PROJECT) == {"hhid": {"101": "S12345678"}}
+        # Restoring what the project already holds adds nothing.
+        assert pii.import_study_ids(PROJECT, pl.DataFrame(rows)) == 0
+        for bad in ({"study_id": ["101"]}, {"original": [" "]}, {"id_group": [""]}):
+            with pytest.raises(pii.StudyIdError, match="row without"):
+                pii.import_study_ids(PROJECT, pl.DataFrame(rows | bad))
 
 
 SECRETS = ["Amina", "Yusuf", "Rosa", "Méndez", "0712345678", "0798765432", "Kpandai"]

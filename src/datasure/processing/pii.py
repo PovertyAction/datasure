@@ -924,6 +924,9 @@ _DEFAULT_GROUPS = {"PARENT_KEY": "KEY"}
 _WHOLE_NUMBER = r"^(-?\d+)\.0+$"
 
 
+_STUDY_ID = re.compile(rf"{STUDY_ID_PREFIX}\d{{{STUDY_ID_DIGITS}}}")
+
+
 class StudyIdError(Exception):
     """An identifier value has no study ID, so a link would break."""
 
@@ -968,6 +971,17 @@ def id_columns(project_id: str, alias: str, key_col: str = "") -> list[str]:
         columns[key_col] = None
     columns.pop("", None)
     return list(columns)
+
+
+def survey_id_columns(project_id: str, alias: str) -> list[str]:
+    """Return the ID column of each check page on ``alias``: the columns a
+    correction log's ``ID`` field is read from.
+    """
+    configs = duckdb_utils.duckdb_get_table(project_id, "check_config", "logs")
+    if not {"survey_data_name", "survey_id"} <= set(configs.columns):
+        return []
+    pages = configs.filter(pl.col("survey_data_name") == alias)
+    return list(dict.fromkeys(c for c in pages["survey_id"].drop_nulls() if c))
 
 
 def load_study_ids(project_id: str) -> dict[str, dict[str, str]]:
@@ -1065,25 +1079,32 @@ def import_study_ids(project_id: str, crosswalk: pl.DataFrame) -> int:
     """Add a saved crosswalk to the project's; return how many IDs it added.
 
     For a project set up again, or a later survey round, so that values
-    keep the study IDs already shared. Raises StudyIdError when the file
-    disagrees with the project: a value with another study ID, or a study
-    ID that stands for another value.
+    keep the study IDs already shared. Original values are read as
+    ``id_text`` reads the data, so "101.0" restores the ID of 101. Raises
+    StudyIdError when a study ID is not one of ours, or the file disagrees
+    with the project: a value with another study ID, or a study ID that
+    stands for another value.
     """
     if not {"id_group", "original", "study_id"} <= set(crosswalk.columns):
         raise StudyIdError("A crosswalk has id_group, original and study_id columns.")
     groups = load_study_ids(project_id)
     added = 0
     for row in crosswalk.iter_rows(named=True):
-        group, value, study_id = (
-            str(row[c]) for c in ("id_group", "original", "study_id")
-        )
-        known = groups.setdefault(group, {}).setdefault(value, study_id)
-        if known != study_id:
+        group, study_id = str(row["id_group"]).strip(), str(row["study_id"]).strip()
+        value = _id_value(row["original"]) if row["original"] is not None else ""
+        if not group or not value or not _STUDY_ID.fullmatch(study_id):
+            raise StudyIdError(
+                "The crosswalk has a row without a group or a value, or with "
+                f"a study ID that is not {STUDY_ID_PREFIX} and {STUDY_ID_DIGITS} "
+                "digits."
+            )
+        mapping = groups.setdefault(group, {})
+        added += value not in mapping
+        if mapping.setdefault(value, study_id) != study_id:
             raise StudyIdError(
                 f"The crosswalk gives a value of {group} another study ID than "
                 "the project has."
             )
-        added += 1
     try:
         save_study_ids(project_id, groups)
     except StudyIdError as e:
@@ -1224,37 +1245,53 @@ class Redactor:
                 result = self._redact(result, column, decision)
         return result
 
-    def _log_id(self, value: object, key_col: str, is_key: bool) -> object:
+    def _log_id(
+        self, value: object, key_col: str, id_cols: Iterable[str] | None
+    ) -> object:
         """Return a log entry's ``KEY`` or ``ID`` under the study IDs.
 
-        ``KEY`` follows the key column. ``ID`` follows whichever other
-        identifier column knows the value; one nobody knows is blanked.
+        ``KEY`` (``id_cols`` is None) follows the key column. ``ID`` follows
+        the first of ``id_cols`` that knows the value; one nobody knows is
+        blanked.
         """
         if value is None:
             return None
-        if is_key:
+        if id_cols is None:
             decision = self.decisions.get(key_col)
             return self.value(key_col, value) if decision is not None else value
-        others = [
-            d
-            for c, d in self.decisions.items()
-            if d.action == STUDY_ID and c != key_col
-        ]
-        found = (self._study_ids(d).get(_id_value(value)) for d in others)
+        decisions = (self.decisions.get(c) for c in id_cols)
+        found = (
+            self._study_ids(d).get(_id_value(value))
+            for d in decisions
+            if d is not None and d.action == STUDY_ID
+        )
         return next((study_id for study_id in found if study_id), None)
 
-    def log_ids(self, log: pl.DataFrame, key_col: str) -> pl.DataFrame:
+    def log_ids(
+        self, log: pl.DataFrame, key_col: str, id_cols: Iterable[str] = ()
+    ) -> pl.DataFrame:
         """Return a correction log with its ``KEY`` and ``ID`` fields under
         the study IDs, so the scripts find each record in the exported data.
+
+        ``id_cols`` are the dataset's survey ID columns
+        (``survey_id_columns``): another group can hold the same original
+        value, so ``ID`` is looked up in theirs only. ``status_reason``,
+        which names the key of a record a correction did not find, is
+        replaced.
         """
         if log.is_empty() or not {"KEY", "ID"} & set(log.columns):
             return log
+        if not any(d.action == STUDY_ID for d in self.decisions.values()):
+            return log
+        id_cols = list(id_cols)
         rows = []
         for row in log.iter_rows(named=True):
             if "KEY" in row:
-                row["KEY"] = self._log_id(row["KEY"], key_col, True)
+                row["KEY"] = self._log_id(row["KEY"], key_col, None)
             if "ID" in row:
-                row["ID"] = self._log_id(row["ID"], key_col, False)
+                row["ID"] = self._log_id(row["ID"], key_col, id_cols)
+            if row.get("status_reason"):
+                row["status_reason"] = REDACTED
             rows.append(row)
         return pl.DataFrame(rows, schema=log.schema)
 
@@ -1277,9 +1314,7 @@ class Redactor:
                 rows.append(row)
             elif decision.action != DROP:
                 row |= {f: self.value(row["column"], row[f]) for f in fields}
-                # A study ID's reason is kept: it would quote the old ID,
-                # which the crosswalk, not the reason, links to anything.
-                if row.get("reason") and decision.action != STUDY_ID:
+                if row.get("reason"):
                     row["reason"] = REDACTED
                 rows.append(row)
         return pl.DataFrame(rows, schema=log.schema)
