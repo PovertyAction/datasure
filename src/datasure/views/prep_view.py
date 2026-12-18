@@ -83,6 +83,7 @@ from datasure.utils.onboarding_utils import (
     demo_expander,
     is_demo_project,
 )
+from datasure.utils.pii_ui import pii_review_dialog
 from datasure.utils.prep_utils import (
     PrepActionResult,
     PrepDescriptions,
@@ -1738,13 +1739,22 @@ def render_dataset(item: NavItem, step_index: int, tables: PrepTables) -> None:
         )
 
     # create for text and form
-    pt1, pt2, _ = st.columns((0.4, 0.3, 0.3))
+    pt1, pt2, pt3 = st.columns((0.4, 0.3, 0.3))
 
     with pt1:
         prep_add_step(prep_data, step_index=step_index, alias=alias)
 
     with pt2:
         prep_remove_step(alias=alias, step_index=step_index)
+
+    with pt3:
+        if st.button(
+            ":material/shield_person: PII review",
+            key=f"st_bt_pii_review{step_index}",
+            width="stretch",
+            help="Choose what a de-identified export does with each column.",
+        ):
+            pii_review_dialog(project_id, alias, prep_data)
 
     with st.container(border=True):
         section_header("Change Log")

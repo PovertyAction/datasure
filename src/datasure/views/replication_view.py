@@ -99,13 +99,14 @@ def _resolve_page_config(
     return alias, key_col
 
 
-def _zip_filename(project_name: str, page_name: str) -> str:
+def _zip_filename(project_name: str, page_name: str, include_pii: bool = True) -> str:
     """Return the download filename for the replication package zip.
 
-    Example: ``replication_ors_zinc_community_hfc.zip``
+    Example: ``replication_ors_zinc_community_hfc_deidentified.zip``
     """
     safe_p = project_name.lower().replace(" ", "_")
-    return f"replication_{safe_p}_{name_id(page_name)}.zip"
+    suffix = "" if include_pii else "_deidentified"
+    return f"replication_{safe_p}_{name_id(page_name)}{suffix}.zip"
 
 
 def _has_dictionary_mode(import_row: dict | None) -> bool:
@@ -131,8 +132,11 @@ def _package_tree(
     is_scto: bool,
     include_data_dict: bool = False,
     has_dictionary: bool = False,
+    include_pii: bool = False,
 ) -> str:
     """Return the zip contents as a plain-text directory tree."""
+    last_log = "├" if include_pii else "└"
+    decisions_line = "\n        └── pii_decisions.csv" if include_pii else ""
     codebook_line = (
         f"│   │   ├── {safe_page}_dictionary.xlsx"
         "  (codebook.csv if it cannot be built)\n"
@@ -175,7 +179,8 @@ def _package_tree(
         f"        │   ├── 0_main.log\n"
         f"        │   └── ...per-script logs\n"
         f"        ├── correction_log.csv\n"
-        f"        └── prep_log.csv"
+        f"        {last_log}── prep_log.csv"
+        f"{decisions_line}"
     )
 
 
@@ -380,6 +385,7 @@ def _render_package_preview(
     is_scto: bool,
     include_data_dict: bool = False,
     has_dictionary: bool = False,
+    include_pii: bool = False,
 ) -> None:
     """Render the collapsible zip-contents preview."""
     with st.expander("What's inside the zip?", expanded=False):
@@ -390,6 +396,7 @@ def _render_package_preview(
                 is_scto,
                 include_data_dict=include_data_dict,
                 has_dictionary=has_dictionary,
+                include_pii=include_pii,
             ),
             language="text",
         )
@@ -422,15 +429,36 @@ page_header(
     "your corrected dataset from the raw source data.",
 )
 
-st.error(
-    "**This package contains personally identifiable information (PII).** "
-    "The zip file includes raw survey data with respondent PII. "
-    "You must download it only to an **encrypted, access-controlled storage location** "
-    "in compliance with IPA data security and confidentiality policies. "
-    "Do not store this package on unencrypted drives, shared folders, or cloud services "
-    "that are not approved for confidential data.",
-    icon=":material/lock:",
+include_pii = bool(
+    st.checkbox(
+        "Include personal data (PII)",
+        value=False,
+        key="_replication_include_pii",
+        help=(
+            "Off: columns flagged as PII are masked, or handled the way you "
+            "chose in Prepare Data > PII review, in every file of the package."
+        ),
+    )
 )
+if include_pii:
+    st.error(
+        "**This package contains personally identifiable information (PII).** "
+        "The zip file includes raw survey data with respondent PII. "
+        "You must download it only to an **encrypted, access-controlled storage location** "
+        "in compliance with IPA data security and confidentiality policies. "
+        "Do not store this package on unencrypted drives, shared folders, or cloud services "
+        "that are not approved for confidential data.",
+        icon=":material/lock:",
+    )
+else:
+    st.info(
+        "**This package is de-identified.** Columns flagged as PII are masked "
+        "unless you chose another action in **Prepare Data > PII review**. "
+        "De-identified is not anonymous: combinations of the remaining "
+        "columns can still identify someone, so review the data before "
+        "sharing it.",
+        icon=":material/shield_person:",
+    )
 st.divider()
 
 # ── Page selector ─────────────────────────────────────────────────────────────
@@ -481,7 +509,12 @@ alias: str = ""
 key_col: str = ""
 
 # Clear any previously built zip when the page or export options change.
-build_settings = (selected_page, exclude_reviewer_names, include_data_dict)
+build_settings = (
+    selected_page,
+    exclude_reviewer_names,
+    include_data_dict,
+    include_pii,
+)
 if st.session_state.get("_replication_build_settings") != build_settings:
     st.session_state.pop("_replication_zip", None)
     st.session_state.pop("_replication_filename", None)
@@ -543,6 +576,7 @@ if st.button(
             on_warning=build_warnings.append,
             stata_name_edits=load_stata_name_edits(project_id, alias),
             include_data_dict=include_data_dict,
+            include_pii=include_pii,
         )
         build_status.update(label="Package ready!", state="complete", expanded=False)
 
@@ -550,20 +584,24 @@ if st.button(
 
     st.session_state["_replication_zip"] = zip_bytes
     st.session_state["_replication_filename"] = _zip_filename(
-        project_name, selected_page
+        project_name, selected_page, include_pii
     )
 
 # ── Download ──────────────────────────────────────────────────────────────────
 
 if "_replication_zip" in st.session_state:
-    st.success("Package ready — confirm the PII notice above, then download.")
     for warning in st.session_state.get("_replication_warnings", []):
         st.warning(warning, icon=":material/warning:")
-    pii_confirmed = st.checkbox(
-        "I confirm I am downloading this package to an encrypted, "
-        "access-controlled storage location.",
-        key="_replication_pii_confirmed",
-    )
+    if include_pii:
+        st.success("Package ready — confirm the PII notice above, then download.")
+        pii_confirmed = st.checkbox(
+            "I confirm I am downloading this package to an encrypted, "
+            "access-controlled storage location.",
+            key="_replication_pii_confirmed",
+        )
+    else:
+        st.success("De-identified package ready.")
+        pii_confirmed = True
     st.download_button(
         label="Download replication package (.zip)",
         data=st.session_state["_replication_zip"],
@@ -589,4 +627,5 @@ if selected_page and alias:
         is_scto,
         include_data_dict,
         has_dictionary=_has_dictionary_mode(import_row),
+        include_pii=include_pii,
     )

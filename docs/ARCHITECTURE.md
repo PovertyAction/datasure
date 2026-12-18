@@ -238,6 +238,29 @@ preview's Dictionary tab and the replication package all go through it.
   columns (and numeric codes, select_multiple, PII numbers and dates) carry
   no `type` and give theirs in `description` (`Type: text.`, plus the
   choices). Without a dictionary (mode None) each column has its type only.
+- **PII decisions.** `processing/pii.py` (no Streamlit) decides what leaves
+  DataSure. `pii_decisions(project_id, alias, frames)` is the one reader,
+  in this order: the key column is kept; an action saved in the PII review
+  (`pii_review` in `logs.duckdb`, one row per alias and column, written by
+  `utils/pii_ui.py` from Prepare Data); the template's `pii_action`
+  (`Variable.pii_action`, stored with the overlay); a column the dictionary
+  flags (`contains_pii`, template `pii: yes`) is masked and one it clears is
+  kept; a column `detect` flags by name (`name_rule`) or value pattern
+  (`find_patterns`: email, phone, card with Luhn, IBAN, SSN, IP, URL) is
+  masked; a form's `may_contain_pii` column is masked until a saved model
+  scan has read it. Actions are `keep`, `drop`, `mask`, `hash` (HMAC-SHA256
+  with the project's `pii_salt`, which never leaves `logs.duckdb`), `code`
+  (`pii_code_map_{alias}`) and `text` (spans replaced by `[LABEL]`; the
+  model reads long values in overlapping windows). The
+  optional `pii` extra (GLiNER2, loaded from the local Hugging Face cache
+  only) adds names and places to the scan and to `text`. UI choices are not
+  kept in the overlay because a template upload replaces it.
+  `build_replication_package(include_pii=False)` applies a `Redactor` to the
+  raw, prepped and corrected frames, the correction log and the prep log
+  before any artifact is generated; with `include_pii=True` it writes
+  `4_output/3_logs/pii_decisions.csv` instead. Review rows and code maps
+  don't travel in project bundles and are deleted with the dataset
+  (`import_log.remove_dataset`).
 - **Stata labels.** `connectors/local.import_local_file` keeps a `.dta`
   file's variable and value labels, read with `polars_readstat.ScanReadstat`,
   in `stata_labels` (`logs.duckdb`, one JSON row per alias); importing

@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **PII review and de-identified replication packages** (#233,
+  `processing/pii.py`, `utils/pii_ui.py`, `replication/package_builder.py`):
+  Prepare Data gains a **PII review** dialog that lists each column with
+  what flagged it (data dictionary, column name, value pattern, optional
+  GLiNER2 scan) and saves an action per column: keep, drop, mask, hash,
+  code or text (in-text redaction). `pii_decisions` is the one reader;
+  review rows live in `pii_review` (`logs.duckdb`), and a dictionary
+  template can set the new `pii_action` column. The `text` action and the
+  value patterns (email, phone, card, IBAN, SSN, IP, URL, with checksums)
+  are new; hash pseudonyms use a per-project salt that is never exported.
+  New optional extra `datasure[pii]` (GLiNER2, local model, no data leaves
+  the computer).
+
 - **Project Overview** (#432, `overview/settings.py`, `overview/builder.py`,
   `views/project_overview_view.py`): an opt-in page, registered first under
   "DQA Reports" in `app.py` when `SummaryReportSettings.shows_overview`
@@ -771,6 +784,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `weekly_corrections` and `PageDetails.target_path` are gone.
 
 ### Changed
+
+- **Replication packages are de-identified by default** (#233):
+  `build_replication_package(include_pii=False)` applies each column's PII
+  decision to the raw, prepped and corrected data, the correction log and
+  the prep log before generating anything, names the zip `_deidentified`
+  and lists the actions in the README. A flagged column with no chosen
+  action is masked. A redacted column's correction reasons are replaced
+  and corrections on a dropped column are left out. Tick **Include personal data (PII)** for the previous
+  behaviour, which now also writes `4_output/3_logs/pii_decisions.csv`.
+  `dictionary_overlays` gains a `pii_action` column (added on first use).
 
 - **Page loading moved out of the view template** (#432,
   `checks/page_loading.py`): `load_data_with_fallback`, `load_page_config`
