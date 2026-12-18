@@ -16,6 +16,14 @@ To check which version you have, run `datasure --version`. Versions with `a`, `b
 
 ## Open issues
 
+### KI-042: On Windows 11, DataSure is blocked from starting
+
+- **Status:** 🔴 Open
+- **Affected versions:** All versions, on Windows 11 with Smart App Control turned on
+- **Symptom:** Running `datasure` in PowerShell works some of the time, and other times fails with `Program 'datasure.exe' failed to run: An Application Control policy has blocked this file`.
+- **Workaround:** In PowerShell, run `Get-MpComputerStatus | Select-Object SmartAppControlState`. If it shows `On`, ask your IT team to turn Smart App Control off in **Windows Security** > **App & browser control** > **Smart App Control settings**. At IPA, contact MIST at <support@poverty-action.org>. If it shows anything other than `On`, something else is blocking DataSure: contact your IT team with the error message.
+- **Issue:** [#535](https://github.com/PovertyAction/datasure/issues/535)
+
 ### KI-041: On the Import page, the dataset to edit resets when the project has more than one dataset
 
 - **Status:** 🟡 Planned for 1.3.0. Fixed in the 1.3.0a7 pre-release

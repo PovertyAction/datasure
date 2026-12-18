@@ -53,6 +53,10 @@ uv tool update-shell
 datasure --version
 ```
 
+On Windows 11, if `datasure` fails with "An Application Control policy has
+blocked this file", see
+[KI-042 in KNOWN_ISSUES.md](KNOWN_ISSUES.md#ki-042-on-windows-11-datasure-is-blocked-from-starting).
+
 ## Getting the Latest Release
 
 ```bash
