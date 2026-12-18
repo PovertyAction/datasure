@@ -280,6 +280,21 @@ preview's Dictionary tab and the replication package all go through it.
   was given for), and leaves out correction-log entries on changed columns. In text, `model_spans(...,
   indirect=True)` also returns `INDIRECT_LABELS` spans, which the `text`
   action replaces with their label.
+- **GPS displacement.** `processing/spatial.py` (no Streamlit, numpy only)
+  moves a dataset's GPS point for de-identified exports. `displace` follows
+  the DHS method (urban up to 2 km, rural up to 5 km, 1% of rural up to
+  10 km; uniform distance and bearing on a sphere); `aggregate` snaps to
+  the centre of a grid cell. Each record's draw comes from
+  HMAC(`pii_salt`, key), so a record moves the same way in every table and
+  on every export, whatever rows come with it. With the optional `spatial`
+  extra (shapely) and a GeoJSON of administrative units, a draw is repeated
+  until the point stays in its unit; one that can't is blanked and counted.
+  One `SpatialSettings` JSON row per dataset lives in `spatial_settings`
+  (`logs.duckdb`), edited on the PII review's GPS tab. `pii_decisions`
+  keeps the two coordinate columns when settings are active (they are
+  masked by the name rule otherwise), and `package_builder._move_gps`
+  applies the settings to the raw, prepped and corrected frames and leaves
+  out correction-log entries on the coordinates.
 - **Stata labels.** `connectors/local.import_local_file` keeps a `.dta`
   file's variable and value labels, read with `polars_readstat.ScanReadstat`,
   in `stata_labels` (`logs.duckdb`, one JSON row per alias); importing

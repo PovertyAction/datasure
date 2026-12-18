@@ -56,6 +56,9 @@ dependencies = [
 # Finds names and places in text for the PII review (processing/pii.py).
 # Optional: it pulls in torch, and the model is a 1.2 GB download.
 pii = ["gliner2[local]>=2.1.0"]
+# Keeps displaced GPS points inside their administrative unit
+# (processing/spatial.py). Optional: displacement itself needs only numpy.
+spatial = ["shapely>=2.0"]
 
 [project.urls]
 Source = "https://github.com/PovertyAction/datasure"

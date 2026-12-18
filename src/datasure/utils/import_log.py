@@ -21,6 +21,7 @@ from datasure.processing.data_dictionary import (
 )
 from datasure.processing.disclosure import delete_settings
 from datasure.processing.pii import delete_review
+from datasure.processing.spatial import delete_settings as delete_spatial_settings
 from datasure.utils.dataset_list import SURVEYCTO_SOURCE, LoadInfo
 from datasure.utils.duckdb_utils import (
     alias_clash,
@@ -232,6 +233,7 @@ def remove_dataset(project_id: str, alias: str) -> None:
     delete_stata_labels(project_id, alias)
     delete_review(project_id, alias)
     delete_settings(project_id, alias)
+    delete_spatial_settings(project_id, alias)
     for db_name in ("prep", "corrected"):
         if duckdb_table_exists(project_id, alias=alias, db_name=db_name):
             duckdb_remove_table(project_id, alias=alias, db_name=db_name)

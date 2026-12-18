@@ -13,6 +13,7 @@ from datasure.connectors.local import FileConfig, import_local_file
 from datasure.processing import data_dictionary as dd
 from datasure.processing import disclosure as dc
 from datasure.processing import pii
+from datasure.processing import spatial as sp
 from datasure.processing.pii import Decision, Detection, Redactor, Review, Span
 from datasure.replication.package_builder import (
     REDACTED,
@@ -313,7 +314,9 @@ class TestDecisions:
 
         pii.save_review(PROJECT, upload, {"age": Review(action=pii.DROP)})
         dc.save_settings(PROJECT, upload, dc.Settings(qis=("age",)))
+        sp.save_settings(PROJECT, upload, sp.SpatialSettings(grid_km=2))
         remove_dataset(PROJECT, upload)
+        assert sp.load_settings(PROJECT, upload) == sp.SpatialSettings()
         assert pii.load_review(PROJECT, upload) == {}
         assert dc.load_settings(PROJECT, upload) == dc.Settings()
 
@@ -565,6 +568,43 @@ class TestPackageGate:
             assert f",{age}\n" not in text and f",{age}," not in text, age
         readme = package.read("replication_p_s/README.md").decode()
         assert "- `age`: grouped into bands of 100" in readme
+
+    def test_gps_points_are_moved_alike_in_every_table(self, tmp_path):
+        data = DATA.with_columns(
+            gps_lat=pl.Series([9.4, 9.41, 9.42]),
+            gps_lon=pl.Series([-0.85, -0.86, -0.87]),
+        )
+        path = tmp_path / "geo.csv"
+        data.write_csv(path)
+        save_local_dataset(PROJECT, FileConfig(alias="geo", filename=str(path)))
+        import_local_file(PROJECT, "geo", str(path))
+        duckdb_save_table(
+            PROJECT, duckdb_get_table(PROJECT, "geo", "raw"), "geo", "prep"
+        )
+        # Coordinates are masked until the GPS settings say to move them.
+        assert pii.pii_decisions(PROJECT, "geo", data)["gps_lat"].action == pii.MASK
+        sp.save_settings(
+            PROJECT, "geo", sp.SpatialSettings("gps_lat", "gps_lon", sp.DISPLACE)
+        )
+        decision = pii.pii_decisions(PROJECT, "geo", data)["gps_lat"]
+        assert (decision.action, decision.reason) == (pii.KEEP, pii.GPS_REASON)
+
+        package, _ = _package("geo")
+        tables = [
+            pl.read_parquet(io.BytesIO(package.read(f"replication_p_s/3_data/{name}")))
+            for name in ("1_raw/s_raw.parquet", "3_final/s_corrected.parquet")
+        ]
+        assert tables[0]["gps_lat"].to_list() == tables[1]["gps_lat"].to_list()
+        for true, lat, lon in zip(
+            data.iter_rows(named=True),
+            tables[1]["gps_lat"],
+            tables[1]["gps_lon"],
+            strict=True,
+        ):
+            km = sp.distance_km(true["gps_lat"], true["gps_lon"], lat, lon)
+            assert 0 < km <= 10.001
+        readme = package.read("replication_p_s/README.md").decode()
+        assert "- `gps_lat`: displaced up to 2 km (urban) or 5 km" in readme
 
     def test_salt_is_not_made_or_exported_without_a_hash(self, project):
         package, _ = _package(project)

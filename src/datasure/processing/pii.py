@@ -653,6 +653,7 @@ class Decision:
 
 
 TEMPLATE_REASON = "data dictionary template"
+GPS_REASON = "GPS settings: moved, not removed"
 
 
 def _dictionary_status(project_id: str, alias: str, raw: pl.DataFrame | None) -> dict:
@@ -732,7 +733,8 @@ def pii_decisions(
 
     The one place every output asks. In order:
 
-    1. ``protect`` columns (the survey key) are kept.
+    1. ``protect`` columns (the survey key) are kept, and so are the GPS
+       coordinates an export displaces or aggregates (``processing.spatial``).
     2. An action saved in the review is used, then the ``pii_action`` of
        the data dictionary template.
     3. A column the data dictionary flags, or clears, follows it.
@@ -752,6 +754,10 @@ def pii_decisions(
     protect = set(protect)
     review = load_review(project_id, alias)
     status = _dictionary_status(project_id, alias, raw)
+    # Imported here: spatial imports disclosure, which nothing here needs.
+    from datasure.processing import spatial
+
+    moved = set(spatial.load_settings(project_id, alias).columns)
     found: dict[str, Detection] = {}
     for frame in frames:
         found = {**detect(frame.select(set(frame.columns) - set(found))), **found}
@@ -765,6 +771,9 @@ def pii_decisions(
     for column in dict.fromkeys(c for frame in frames for c in frame.columns):
         if column in protect:
             decisions[column] = Decision(KEEP, basis=CHOSEN, reason="key column")
+            continue
+        if column in moved or other.get(column) in moved:
+            decisions[column] = Decision(KEEP, basis=CHOSEN, reason=GPS_REASON)
             continue
         decisions[column] = _decide(
             linked(review, column, Review()),

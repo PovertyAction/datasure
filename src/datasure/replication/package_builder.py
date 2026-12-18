@@ -11,7 +11,7 @@ from collections.abc import Callable, Mapping
 import polars as pl
 import pyarrow as pa
 
-from datasure.processing import disclosure
+from datasure.processing import disclosure, spatial
 from datasure.processing.correction_log import (
     CORRECTION_LOG_SCHEMA,
     Action,
@@ -380,6 +380,45 @@ def _limit_disclosure(
     return out, correction_log, actions
 
 
+def _move_gps(
+    settings: spatial.SpatialSettings,
+    frames: list[pl.DataFrame],
+    correction_log: pl.DataFrame,
+    sources: Mapping[str, str | None],
+    seed: str,
+    key_col: str,
+    warn: Callable[[str], None],
+) -> tuple[list[pl.DataFrame], pl.DataFrame, dict[str, str]]:
+    """Displace or aggregate a dataset's GPS point in each of its tables.
+
+    Returns the tables, the correction log without the entries on the
+    coordinate columns (they hold exact coordinates) and what was done, for
+    the README. A record moves the same way in every table.
+    """
+    out, columns, blanked = [], set(), 0
+    for frame in frames:
+        local = settings.for_columns(frame.columns, sources)
+        columns |= set(local.columns)
+        moved, report = spatial.apply(frame, local, seed, key_col)
+        blanked = max(blanked, report.blanked)
+        out.append(moved)
+    if blanked:
+        warn(
+            f"{blanked:,} GPS points could not be moved within their "
+            "administrative unit and were removed from the package."
+        )
+    if "column" in correction_log.columns:
+        on_gps = pl.col("column").is_in(list(columns)).fill_null(False)
+        left_out = correction_log.filter(on_gps).height
+        correction_log = correction_log.filter(~on_gps)
+        if left_out:
+            warn(
+                f"{left_out:,} correction log entries on GPS coordinates were "
+                "left out of the package."
+            )
+    return out, correction_log, dict.fromkeys(settings.columns, settings.describe())
+
+
 def build_replication_package(
     project_id: str,
     project_name: str,
@@ -538,6 +577,19 @@ def build_replication_package(
                 key_col,
             )
             raw_df, prepped_df, corrected_df = frames
+        gps = spatial.load_settings(project_id, alias)
+        if gps.active:
+            frames, correction_log, moved = _move_gps(
+                gps,
+                [raw_df, prepped_df, corrected_df],
+                correction_log,
+                sources,
+                get_or_create_pii_salt(project_id),
+                key_col,
+                on_warning or (lambda _message: None),
+            )
+            raw_df, prepped_df, corrected_df = frames
+            generalized |= moved
         prep_log, steps = _redact_prep_log(
             prep_log, {*redactor.redacted_columns, *generalized}
         )

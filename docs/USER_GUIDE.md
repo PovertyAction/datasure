@@ -783,9 +783,44 @@ organization, health facility, event) with their label, such as
 `[OCCUPATION]`, which keeps what kind of thing was said. The model was not
 trained for this task, so read a sample of the result.
 
+##### GPS
+
+Coordinates identify a household as surely as its address. Until you choose
+otherwise, coordinate columns are masked like any other flagged column. On
+the **GPS** tab, choose the **Latitude column** and **Longitude column** and
+what a de-identified package does with the point:
+
+- **Displace each point**: move it a random distance in a random direction,
+  as the DHS Program displaces its survey clusters. An urban point moves up
+  to 2 km; a rural point up to 5 km, and 1 in 100 rural points up to 10 km.
+  Choose the **Urban or rural column** and the values that mean urban, or
+  say that every point is rural or urban. You can change the distances.
+- **Replace with the centre of a grid cell**: every point in a cell of the
+  size you choose gets the same coordinates.
+
+The tab shows how many points move and, for displacement, the median and
+longest move. A record moves the same way in the raw, prepared and corrected
+data and on every export, so several exports can't be averaged to find the
+true point. Corrections on the coordinate columns are left out of the
+package. Other GPS columns, such as accuracy and altitude, stay under the
+**Direct identifiers** tab.
+
+**Staying inside a district.** Install DataSure with the `spatial` extra
+(`uv tool install "datasure[spatial]"`) to upload **Administrative
+boundaries** as GeoJSON (WGS 84). A displaced point then stays in the unit
+it was in, so it still matches district-level data. A point that can't be
+kept in its unit is removed and counted in a warning; a point outside every
+unit moves freely and is counted on the tab.
+
+Displacement follows the method of the DHS Program and of the World Bank's
+[Spatial-Anonymization](https://github.com/worldbank/Spatial-Anonymization)
+tool. It lowers the precision of every analysis that uses distances, so say
+in your documentation that the coordinates were displaced.
+
 **De-identified is not anonymous.** k-anonymity protects against singling a
-record out by the columns you chose, not against every inference, and GPS
-coordinates are not yet displaced. Review the data before you share it.
+record out by the columns you chose, not against every inference, and a
+displaced point still places a household within a few kilometres. Review
+the data before you share it.
 
 #### Change Log
 

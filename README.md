@@ -49,7 +49,9 @@ uv tool update-shell
 
 To let the PII review find names and places in text, install the optional
 `pii` extra instead (larger install, plus a 1.2 GB model downloaded on
-request): `uv tool install "datasure[pii]"`.
+request): `uv tool install "datasure[pii]"`. To keep displaced GPS points
+inside their administrative unit, add the `spatial` extra:
+`uv tool install "datasure[spatial]"`.
 
 ### Step 3: Verify installation
 
