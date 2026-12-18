@@ -138,6 +138,19 @@ class TestBoundaries:
         assert new_lat[0] is None and new_lat[1] is not None
         assert (report.blanked, report.outside, report.moved) == (1, 1, 1)
 
+    def test_a_point_on_an_edge_belongs_to_a_unit(self):
+        district = json.dumps(_square(-1.0, 9.0, -0.85, 10.0, "west"))
+        settings = SpatialSettings(boundaries=district)
+        _, new_lon, report = sp.displace(
+            [9.4] * 50,
+            [-0.85] * 50,
+            [False] * 50,
+            range(50),
+            seed=SEED,
+            settings=settings,
+        )
+        assert report.outside == 0 and max(new_lon) <= -0.85
+
     def test_boundaries_that_are_not_polygons_are_refused(self):
         with pytest.raises(ValueError, match="GeoJSON"):
             sp.check_settings(SpatialSettings(boundaries="not json"))
@@ -155,6 +168,11 @@ class TestAggregate:
         assert (lat[2], lon[2]) != (lat[0], lon[0])
         assert lat[3] is None and lon[3] is None
         assert sp.distance_km(9.401, -0.851, lat[0], lon[0]) < 5
+
+    def test_cells_stop_at_the_poles_and_the_date_line(self):
+        lat, lon = sp.aggregate([89.99, -89.99, 0.0], [10.0, 10.0, 179.999], 500)
+        assert all(-90 <= value <= 90 for value in lat)
+        assert all(-180 <= value <= 180 for value in lon)
 
 
 class TestTables:
@@ -181,8 +199,11 @@ class TestTables:
         other, _ = sp.apply(later, renamed, SEED, "KEY")
         assert other["gps_lat"][0] == out["lat"][1]
 
-    def test_apply_leaves_a_table_without_the_columns_alone(self):
-        df = self.DATA.drop("lon")
+    def test_apply_blanks_half_a_point_and_leaves_other_tables_alone(self):
+        half, report = sp.apply(self.DATA.drop("lon"), self.SETTINGS, SEED, "KEY")
+        assert half["lat"].to_list() == [None] * 3
+        assert report.moved == 0
+        df = self.DATA.drop("lat", "lon")
         assert sp.apply(df, self.SETTINGS, SEED, "KEY")[0].equals(df)
         assert sp.apply(self.DATA, SpatialSettings(), SEED)[0].equals(self.DATA)
 
@@ -204,6 +225,7 @@ class TestTables:
         for bad, message in [
             (SpatialSettings(method="blur", latitude="a", longitude="b"), "Unknown"),
             (SpatialSettings(method=sp.DISPLACE), "latitude"),
+            (SpatialSettings("gps", "gps", sp.DISPLACE), "two different"),
             (SpatialSettings(urban_km=0), "above 0"),
             (SpatialSettings(min_km=3), "minimum"),
             (SpatialSettings(rural_far_share=2), "share"),

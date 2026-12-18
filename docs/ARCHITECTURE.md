@@ -293,8 +293,13 @@ preview's Dictionary tab and the replication package all go through it.
   (`logs.duckdb`), edited on the PII review's GPS tab. `pii_decisions`
   keeps the two coordinate columns when settings are active (they are
   masked by the name rule otherwise), and `package_builder._move_gps`
-  applies the settings to the raw, prepped and corrected frames and leaves
-  out correction-log entries on the coordinates.
+  applies the settings to the raw, prepped and corrected frames (resolving
+  the key and the coordinates to each frame's own names) and leaves out
+  correction-log entries on the coordinates. Coordinates with GPS settings
+  are taken out of the disclosure settings; a frame with only one of the
+  two columns has it blanked. `_redact_prep_log` follows rename steps
+  (`_aliases`), so a step on an earlier name of a changed column is
+  redacted too.
 - **Stata labels.** `connectors/local.import_local_file` keeps a `.dta`
   file's variable and value labels, read with `polars_readstat.ScanReadstat`,
   in `stata_labels` (`logs.duckdb`, one JSON row per alias); importing

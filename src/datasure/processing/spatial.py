@@ -125,6 +125,8 @@ def check_settings(settings: SpatialSettings) -> None:
         raise ValueError(f"Unknown GPS method: {settings.method}")
     if settings.method and not (settings.latitude and settings.longitude):
         raise ValueError("Choose the latitude and the longitude column.")
+    if settings.method and settings.latitude == settings.longitude:
+        raise ValueError("Latitude and longitude must be two different columns.")
     distances = (settings.urban_km, settings.rural_km, settings.rural_far_km)
     if min(distances) <= 0 or settings.grid_km <= 0:
         raise ValueError("Distances must be above 0.")
@@ -212,11 +214,14 @@ def _polygons(geojson: str) -> list:
 
 
 def _unit_of(polygons: Sequence, lat: float, lon: float):
-    """Return the polygon holding a point, ``None`` when none does."""
+    """Return the polygon holding a point, ``None`` when none does.
+
+    A point on a unit's edge is in it (the first, when two share the edge).
+    """
     from shapely.geometry import Point
 
     point = Point(lon, lat)
-    return next((p for p in polygons if p.contains(point)), None)
+    return next((p for p in polygons if p.covers(point)), None)
 
 
 # --- Displacement ------------------------------------------------------------------
@@ -347,10 +352,12 @@ def aggregate(
             new_lat.append(None)
             new_lon.append(None)
             continue
-        centre = (math.floor(a / step) + 0.5) * step
+        # A cell that runs past a pole or the date line is cut off there.
+        centre = min(max((math.floor(a / step) + 0.5) * step, -90.0), 90.0)
         wide = step / max(math.cos(math.radians(centre)), 0.01)
+        across = min(max((math.floor(b / wide) + 0.5) * wide, -180.0), 180.0)
         new_lat.append(round(centre, COORDINATE_DECIMALS))
-        new_lon.append(round((math.floor(b / wide) + 0.5) * wide, COORDINATE_DECIMALS))
+        new_lon.append(round(across, COORDINATE_DECIMALS))
     return new_lat, new_lon
 
 
@@ -366,11 +373,17 @@ def apply(
 ) -> tuple[pl.DataFrame, DisplacementReport]:
     """Return ``df`` with its GPS point as an export leaves it, and a report.
 
-    A table without both coordinate columns is returned as it is. ``key``
-    names the column that identifies a record; without it a point's move is
-    fixed by its coordinates, so the same point always moves the same way.
+    A table with neither coordinate column is returned as it is; one with
+    only one of them (a prep step removed the other) has it blanked, since
+    half a point can't be moved. ``key`` names the column that identifies a
+    record; without it a point's move is fixed by its coordinates, so the
+    same point always moves the same way.
     """
-    if not settings.active or not {*settings.columns} <= set(df.columns):
+    present = [c for c in settings.columns if c in df.columns]
+    if len(present) == 1:
+        blank = pl.lit(None, dtype=pl.Float64).alias(present[0])
+        return df.with_columns(blank), DisplacementReport(df.height, 0, df.height)
+    if not present:
         return df, DisplacementReport()
     lat, lon = _numbers(df, settings.latitude), _numbers(df, settings.longitude)
     if settings.method == AGGREGATE:

@@ -798,8 +798,10 @@ what a de-identified package does with the point:
 - **Replace with the centre of a grid cell**: every point in a cell of the
   size you choose gets the same coordinates.
 
-The tab shows how many points move and, for displacement, the median and
-longest move. A record moves the same way in the raw, prepared and corrected
+The tab shows an estimate, from the first 2,000 rows, of how many points
+move and, for displacement, the median and longest move. A coordinate
+column chosen here can't also be a quasi-identifier. If a preparation step
+removed one of the two columns, the other is blanked in the package. A record moves the same way in the raw, prepared and corrected
 data and on every export, so several exports can't be averaged to find the
 true point. Corrections on the coordinate columns are left out of the
 package. Other GPS columns, such as accuracy and altitude, stay under the

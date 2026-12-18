@@ -606,6 +606,30 @@ class TestPackageGate:
         readme = package.read("replication_p_s/README.md").decode()
         assert "- `gps_lat`: displaced up to 2 km (urban) or 5 km" in readme
 
+    def test_a_renamed_key_and_coordinate_still_move_alike(self, tmp_path):
+        from datasure.replication.package_builder import _aliases, _move_gps
+
+        raw = pl.DataFrame({"KEY": ["k1", "k2"], "lat": [9.4, 9.4], "lon": [1.0, 1.0]})
+        final = raw.rename({"KEY": "uid", "lat": "y"})
+        settings = sp.SpatialSettings("y", "lon", sp.DISPLACE)
+        sources = {"uid": "KEY", "y": "lat"}
+        (raw_out, final_out), _, _ = _move_gps(
+            settings, [raw, final], pl.DataFrame(), sources, "salt", "uid", print
+        )
+        assert raw_out["lat"].to_list() == final_out["y"].to_list()
+        assert raw_out["lat"][0] != raw_out["lat"][1]  # by key, not by point
+
+        steps = pl.DataFrame(
+            {
+                "action": ["rename column(s)", "rename column(s)"],
+                "prep_args": [
+                    '{"source_columns": ["lat"], "column_names": ["mid"]}',
+                    '{"source_columns": ["mid"], "column_names": ["y"]}',
+                ],
+            }
+        )
+        assert _aliases(steps, {"y"}) == {"y", "mid", "lat"}
+
     def test_salt_is_not_made_or_exported_without_a_hash(self, project):
         package, _ = _package(project)
         assert duckdb_get_table(PROJECT, "pii_salt", "logs").is_empty()

@@ -7,6 +7,7 @@ import json
 import logging
 import zipfile
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 
 import polars as pl
 import pyarrow as pa
@@ -40,6 +41,7 @@ from datasure.processing.pii import (
 from datasure.replication.codebook import final_columns, generate_codebook
 from datasure.replication.data_dict import generate_data_dict
 from datasure.replication.prep_script_generator import (
+    _ACT_RENAME,
     _cols,
     _names,
     _parse_prep_args,
@@ -301,6 +303,22 @@ def _redact_step(row: dict, args: dict) -> dict:
     return row
 
 
+def _aliases(prep_log: pl.DataFrame, columns: set[str]) -> set[str]:
+    """Return ``columns`` with every name a rename step gave them or took
+    from them, so a step on an earlier name of a column counts as on it.
+    """
+    pairs = []
+    for row in prep_log.iter_rows(named=True):
+        args = _parse_prep_args(row.get("prep_args") or "{}")
+        old, new = _cols(args), _names(args.get("column_names"))
+        if row.get("action") == _ACT_RENAME and len(old) == len(new):
+            pairs += zip(old, new, strict=True)
+    names = set(columns)
+    while more := {n for pair in pairs if names & set(pair) for n in pair} - names:
+        names |= more
+    return names
+
+
 def _redact_prep_log(
     prep_log: pl.DataFrame, redacted: set[str]
 ) -> tuple[pl.DataFrame, list[int]]:
@@ -313,6 +331,7 @@ def _redact_prep_log(
     """
     if prep_log.is_empty() or "prep_args" not in prep_log.columns or not redacted:
         return prep_log, []
+    redacted = _aliases(prep_log, redacted)
     rows, touched = [], []
     for number, row in enumerate(prep_log.iter_rows(named=True), start=1):
         args = _parse_prep_args(row.get("prep_args") or "{}")
@@ -399,7 +418,11 @@ def _move_gps(
     for frame in frames:
         local = settings.for_columns(frame.columns, sources)
         columns |= set(local.columns)
-        moved, report = spatial.apply(frame, local, seed, key_col)
+        # The raw data has the key under the name it was imported with.
+        key = key_col
+        if key not in frame.columns and sources.get(key) in frame.columns:
+            key = sources[key]
+        moved, report = spatial.apply(frame, local, seed, key)
         blanked = max(blanked, report.blanked)
         out.append(moved)
     if blanked:
@@ -565,7 +588,20 @@ def build_replication_package(
                 f"{n_left_out:,} correction log entries on dropped columns were "
                 "left out of the package."
             )
+        gps = spatial.load_settings(project_id, alias)
         settings = disclosure.load_settings(project_id, alias)
+        both = set(gps.columns) & (set(settings.qis) | set(settings.rules))
+        if both:
+            # Moved, not grouped: a rule would turn the coordinate into text.
+            settings = replace(
+                settings,
+                qis=tuple(q for q in settings.qis if q not in both),
+                rules={c: r for c, r in settings.rules.items() if c not in both},
+            )
+            (on_warning or (lambda _message: None))(
+                f"{', '.join(sorted(both))}: GPS coordinates are moved by the GPS "
+                "settings, so they were left out of the quasi-identifiers."
+            )
         generalized: dict[str, str] = {}
         if settings.qis:
             frames, correction_log, generalized = _limit_disclosure(
@@ -577,7 +613,6 @@ def build_replication_package(
                 key_col,
             )
             raw_df, prepped_df, corrected_df = frames
-        gps = spatial.load_settings(project_id, alias)
         if gps.active:
             frames, correction_log, moved = _move_gps(
                 gps,

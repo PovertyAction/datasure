@@ -240,7 +240,9 @@ def _indirect_tab(project_id: str, alias: str, data: pl.DataFrame) -> None:
     )
     saved = disclosure.load_settings(project_id, alias)
     keys = key_columns(project_id, alias)
-    options = [c for c in data.columns if c not in keys]
+    # GPS coordinates are moved on the GPS tab, not grouped here.
+    moved = spatial.load_settings(project_id, alias).columns
+    options = [c for c in data.columns if c not in {*keys, *moved}]
     qis = st.multiselect(
         "Quasi-identifiers",
         options,
@@ -320,6 +322,7 @@ def _indirect_tab(project_id: str, alias: str, data: pl.DataFrame) -> None:
 
 
 NO_COLUMN = "(none)"
+PREVIEW_ROWS = 2000  # the GPS tab redraws on every change
 _METHOD_LABELS = {
     "": "Leave as it is",
     spatial.DISPLACE: "Displace each point",
@@ -463,8 +466,14 @@ def _gps_tab(project_id: str, alias: str, data: pl.DataFrame) -> None:
         st.error(str(error))
         return
     if settings.active:
-        # A preview: the export draws from the project's own secret.
-        _, report = spatial.apply(data, settings, seed="preview")
+        # An estimate on a sample: the export draws each record's move from
+        # the project's own secret and the record's key.
+        sample = data.head(PREVIEW_ROWS)
+        _, report = spatial.apply(sample, settings, seed="preview")
+        st.caption(
+            f"Estimate from the first {sample.height:,} of {data.height:,} rows. "
+            "The export draws its own moves, so its figures will differ a little."
+        )
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("Points", f"{report.moved:,}")
         c2.metric("Without coordinates", f"{report.missing:,}")
