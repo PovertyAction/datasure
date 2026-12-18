@@ -91,6 +91,12 @@ def no_form_dictionary():
             "datasure.replication.package_builder.spatial.load_settings",
             return_value=SpatialSettings(),
         ),
+        # Study IDs need the project's logs database (tests/processing/test_pii).
+        patch("datasure.replication.package_builder.id_columns", return_value=[]),
+        patch(
+            "datasure.replication.package_builder.survey_id_columns",
+            return_value=[],
+        ),
     ):
         yield build
 
@@ -483,6 +489,7 @@ class TestPackageKeepsAcceptancesInAuditLog:
                 survey_name="S",
                 alias="s",
                 key_col="key",
+                include_pii=True,
             )
 
         with zipfile.ZipFile(BytesIO(zip_bytes)) as zf:
@@ -642,13 +649,19 @@ class TestExcludeReviewerNames:
         with zipfile.ZipFile(BytesIO(zip_bytes)) as zf:
             return pl.read_csv(BytesIO(zf.read(self._LOG_PATH)), infer_schema_length=0)
 
-    def test_names_kept_by_default(self):
-        audit = self._build(self._corr_log())
+    def test_names_kept_in_a_package_with_pii(self):
+        audit = self._build(self._corr_log(), include_pii=True)
         assert audit["user"].to_list() == ["Ama Mensah", "kofi"]
 
     def test_names_kept_when_option_off(self):
-        audit = self._build(self._corr_log(), exclude_reviewer_names=False)
+        audit = self._build(
+            self._corr_log(), exclude_reviewer_names=False, include_pii=True
+        )
         assert audit["user"].to_list() == ["Ama Mensah", "kofi"]
+
+    def test_a_de_identified_package_names_no_reviewer(self):
+        audit = self._build(self._corr_log())
+        assert audit["user"].to_list() == [None, None]
 
     def test_names_blanked_when_option_on(self):
         audit = self._build(self._corr_log(), exclude_reviewer_names=True)

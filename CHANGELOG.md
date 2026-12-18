@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Study IDs** (#233): a de-identified replication package replaces the
+  values of identifier columns with random study IDs (`S` and eight
+  digits), as IPA's data anonymization protocol and J-PAL's
+  de-identification guide ask. The crosswalk is one `study_ids` table per
+  project, keyed by ID group and original value, so a household survey, its
+  roster and an individual-level dataset keep their links whichever package
+  is built first. The key and ID column of every check page of the project
+  and `PARENT_KEY` always get study IDs; a new `study id` action and an
+  "id group" column in the PII review cover identifiers under another name.
+  A value with no study ID stops the build (`StudyIdError`). The
+  Replication page downloads and restores the crosswalk, which no package
+  contains.
+
 - **GPS displacement** (#233, `processing/spatial.py`, `utils/pii_ui.py`):
   the PII review gains a **GPS** tab to displace a dataset's coordinates in
   de-identified replication packages the way the DHS Program does (urban up
@@ -809,6 +822,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `weekly_corrections` and `PageDetails.target_path` are gone.
 
 ### Changed
+
+- **ID-like columns get study IDs, not a mask** (#233): a column flagged as
+  an identifier with no action chosen is now replaced by study IDs in a
+  de-identified package, and such a package leaves the reviewer names out
+  of the correction log whatever the reviewer-names option says.
 
 - **Replication packages are de-identified by default** (#233):
   `build_replication_package(include_pii=False)` applies each column's PII

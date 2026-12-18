@@ -4,6 +4,7 @@ Exports a self-contained Stata replication package (raw CSV, do-files,
 audit logs, README) as a zip file for download to the local drive.
 """
 
+import io
 import logging
 
 import polars as pl
@@ -12,6 +13,11 @@ import streamlit as st
 from datasure.processing.column_names import stata_name_edit_errors, stata_name_map
 from datasure.processing.data_dictionary import NONE, dataset_mode
 from datasure.processing.disclosure import DisclosureRiskError
+from datasure.processing.pii import (
+    StudyIdError,
+    import_study_ids,
+    study_id_crosswalk,
+)
 from datasure.replication.package_builder import build_replication_package
 from datasure.replication.stata_names import (
     PACKAGE_VARIABLES,
@@ -403,6 +409,53 @@ def _render_package_preview(
         )
 
 
+def _render_crosswalk_download(project_id: str, safe_project: str) -> None:
+    """Offer the link between the original identifiers and the study IDs."""
+    with st.expander("Study ID crosswalk", expanded=False):
+        st.warning(
+            "Identifier columns in the package hold new random study IDs. The "
+            "crosswalk links them to the original identifiers, for every "
+            "dataset of the project, so it re-identifies the package. It is "
+            "not in the zip. Download a copy to keep with the project's PII, "
+            "encrypted, never with the de-identified data: without it, a "
+            "project set up again would give the same records new study IDs.",
+            icon=":material/lock:",
+        )
+        if st.checkbox(
+            "I will store the crosswalk encrypted, apart from the de-identified data.",
+            key="_replication_crosswalk_confirmed",
+        ):
+            st.download_button(
+                label="Download study ID crosswalk (.csv)",
+                data=study_id_crosswalk(project_id).write_csv().encode("utf-8"),
+                file_name=f"study_id_crosswalk_{safe_project}.csv",
+                mime="text/csv",
+                icon=":material/key:",
+            )
+        uploaded = st.file_uploader(
+            "Restore a saved crosswalk",
+            type=["csv"],
+            key="_replication_crosswalk_upload",
+            help=(
+                "Adds a crosswalk downloaded earlier, so records keep the "
+                "study IDs already shared. Refused if it disagrees with the "
+                "project's."
+            ),
+        )
+        if uploaded is not None and st.button(
+            "Restore crosswalk", key="_replication_crosswalk_restore"
+        ):
+            try:
+                saved = pl.read_csv(
+                    io.BytesIO(uploaded.getvalue()), infer_schema_length=0
+                )
+                count = import_study_ids(project_id, saved)
+            except (StudyIdError, pl.exceptions.PolarsError, TypeError) as error:
+                st.error(f"Not restored: {error}")
+            else:
+                st.success(f"Crosswalk restored: {count:,} study IDs.")
+
+
 # ── Page ──────────────────────────────────────────────────────────────────────
 
 project_id: str = st.session_state.get("st_project_id", "")
@@ -490,7 +543,8 @@ with page_name_col:
     st.caption(
         "`correction_log.csv` records who made each correction: the Reviewer "
         "name, or the computer login if no name was set. Check this to leave "
-        "that column blank in the package. The project's own log is not changed."
+        "that column blank in the package. A de-identified package always "
+        "leaves it blank. The project's own log is not changed."
     )
     include_data_dict = bool(
         st.checkbox(
@@ -580,7 +634,7 @@ if st.button(
                 include_data_dict=include_data_dict,
                 include_pii=include_pii,
             )
-        except DisclosureRiskError as risk:
+        except (DisclosureRiskError, StudyIdError) as risk:
             zip_bytes = None
             # A package built before the refusal must not stay on offer.
             for stale in (
@@ -618,6 +672,7 @@ if "_replication_zip" in st.session_state:
     else:
         st.success("De-identified package ready.")
         pii_confirmed = True
+        _render_crosswalk_download(project_id, safe_project)
     st.download_button(
         label="Download replication package (.zip)",
         data=st.session_state["_replication_zip"],

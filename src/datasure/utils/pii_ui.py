@@ -15,7 +15,6 @@ import polars as pl
 import streamlit as st
 
 from datasure.processing import disclosure, pii, spatial
-from datasure.utils.config_utils import ConfigurationService
 from datasure.utils.reviewer import get_reviewer_name
 
 logger = logging.getLogger(__name__)
@@ -29,11 +28,13 @@ COLUMN, FLAGGED_BY, ENTITY, ACTION, EXPORT = (
     "export does",
 )
 RULE, VALUE = "rule", "value"
+GROUP = "id group"
 _ACTION_HELP = (
     "What a de-identified export does with the column. **keep**: nothing. "
     "**drop**: removes it. **mask**: replaces every value with a label. "
     "**hash**: a stable pseudonym per value, so counts and joins still work. "
-    "**code**: a numbered code per value. **text**: replaces the names, phone "
+    "**code**: a numbered code per value. **study id**: a new random ID per "
+    "value, the same in every dataset of the project. **text**: replaces the names, phone "
     "numbers and emails found inside each value and keeps the rest. "
     "**(default)** masks a flagged column and keeps the others."
 )
@@ -67,14 +68,10 @@ def _model_controls(key: str) -> bool:
 
 
 def key_columns(project_id: str, alias: str) -> list[str]:
-    """Return the key column of every check page on ``alias``, which an
-    export always keeps.
+    """Return the key and ID column of every check page on ``alias``, which
+    an export keeps and gives new study IDs.
     """
-    configs = ConfigurationService(project_id).get_all_configurations()
-    if not {"survey_data_name", "survey_key"} <= set(configs.columns):
-        return []
-    keys = configs.filter(pl.col("survey_data_name") == alias)["survey_key"]
-    return keys.drop_nulls().unique(maintain_order=True).to_list()
+    return pii.id_columns(project_id, alias)
 
 
 def review_table(
@@ -92,22 +89,42 @@ def review_table(
                 FLAGGED_BY: "" if d.basis == pii.NOT_FLAGGED else d.reason,
                 ENTITY: d.entity,
                 ACTION: review.get(column, pii.Review()).action or DEFAULT_CHOICE,
+                GROUP: d.label if d.action == pii.STUDY_ID else "",
                 EXPORT: d.action,
             }
             for column, d in decisions.items()
         ],
-        schema=dict.fromkeys([COLUMN, FLAGGED_BY, ENTITY, ACTION, EXPORT], pl.String),
+        schema=dict.fromkeys(
+            [COLUMN, FLAGGED_BY, ENTITY, ACTION, GROUP, EXPORT], pl.String
+        ),
     ).sort(pl.col(EXPORT) == pii.KEEP, maintain_order=True)
 
 
-def save_actions(project_id: str, alias: str, actions: dict[str, str]) -> None:
-    """Save the action chosen for each column, keeping what flagged it."""
+def save_actions(
+    project_id: str,
+    alias: str,
+    actions: dict[str, str],
+    groups: dict[str, str] | None = None,
+) -> None:
+    """Save the action chosen for each column, keeping what flagged it.
+
+    ``groups`` gives the ID group typed for a column. It is saved with the
+    ``study id`` action only when it is not the column's own default, so
+    an identifier of a check page, whose action is not a choice, keeps a
+    group typed for it.
+    """
     review = pii.load_review(project_id, alias)
     for column, action in actions.items():
         old = review.get(column, pii.Review())
         chosen = "" if action == DEFAULT_CHOICE else action
+        label = old.label
+        group = (groups or {}).get(column, "").strip()
+        if group and group != pii.id_group(column):
+            chosen, label = pii.STUDY_ID, group
+        elif chosen == pii.STUDY_ID:
+            label = ""
         review[column] = pii.Review(
-            chosen, old.label, old.source, old.entity, old.hit_rate, old.scanned_at
+            chosen, label, old.source, old.entity, old.hit_rate, old.scanned_at
         )
     pii.save_review(project_id, alias, review)
 
@@ -154,6 +171,16 @@ def _direct_tab(project_id: str, alias: str, data: pl.DataFrame) -> None:
                 required=True,
                 help=_ACTION_HELP,
             ),
+            GROUP: st.column_config.TextColumn(
+                "ID group",
+                help=(
+                    "For **study id**: identifier columns in the same group "
+                    "share study IDs, in every dataset of the project, so "
+                    "datasets still link. By default a column's group is its "
+                    "name. Type another column's group here when the same "
+                    "identifier has a different name in this dataset."
+                ),
+            ),
             EXPORT: st.column_config.TextColumn(
                 "Export does", help="What a de-identified export does today"
             ),
@@ -170,8 +197,13 @@ def _direct_tab(project_id: str, alias: str, data: pl.DataFrame) -> None:
         icon=":material/warning:",
     )
     if st.button("Save", type="primary", key=f"{key}_save"):
-        rows = pl.DataFrame(edited).select(COLUMN, ACTION).iter_rows()
-        save_actions(project_id, alias, dict(rows))
+        saved = pl.DataFrame(edited)
+        save_actions(
+            project_id,
+            alias,
+            dict(saved.select(COLUMN, ACTION).iter_rows()),
+            dict(saved.select(COLUMN, GROUP).fill_null("").iter_rows()),
+        )
         st.rerun()
 
 

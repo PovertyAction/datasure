@@ -300,6 +300,28 @@ preview's Dictionary tab and the replication package all go through it.
   two columns has it blanked. `_redact_prep_log` follows rename steps
   (`_aliases`), so a step on an earlier name of a changed column is
   redacted too.
+- **Study IDs.** A de-identified package replaces identifier values with
+  study IDs (`S` and eight random digits from the system generator). The
+  crosswalk is one `study_ids` table per project in `logs.duckdb`, keyed by
+  (ID group, original value), so a value gets the same study ID in every
+  dataset and on every export, and links between datasets survive. A
+  column's group is `pii.id_group`: the group saved with its `study id`
+  action, else `KEY` for `PARENT_KEY`, else its imported name.
+  `pii.id_columns` lists the `survey_key` and `survey_id` of every check
+  page of the project (not only of the alias); `pii_decisions` forces the
+  `study id` action on those and on `PARENT_KEY`, and defaults to it for
+  columns detected as IDs. `id_text` normalises a value before lookup
+  (`101`, `"101.0"`, `" 101"`). The builder extends and saves the crosswalk
+  (`build_study_ids`, `save_study_ids`) before `Redactor` runs;
+  `Redactor` maps with `replace_strict` and raises `StudyIdError`, which
+  stops the build, when a value has no study ID. The correction log's
+  `KEY`, `ID` and corrections of an identifier are mapped by
+  `Redactor.log_ids`, which looks `ID` up in the dataset's survey ID
+  columns only (`survey_id_columns`) and replaces `status_reason`; a
+  correction's `reason` on a study-ID column is replaced like any other.
+  `study_id_crosswalk` and `import_study_ids` back the
+  Replication page's download and restore; no package contains the
+  crosswalk. A de-identified package also blanks the log's `user` column.
 - **Stata labels.** `connectors/local.import_local_file` keeps a `.dta`
   file's variable and value labels, read with `polars_readstat.ScanReadstat`,
   in `stata_labels` (`logs.duckdb`, one JSON row per alias); importing
