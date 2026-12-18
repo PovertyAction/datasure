@@ -727,8 +727,10 @@ column and click **Save**:
 | `code` | A numbered code per value, named after the column, such as `RESP_NAME_001` |
 | `text` | The value with the names, phone numbers and emails found inside it replaced by labels. For free-text answers |
 
-Missing values stay missing. The key column of each check page is always
-kept.
+| `study id` | A new study ID per value, shared by every dataset of the project (see [Study IDs](#study-ids)). For identifiers |
+
+Missing values stay missing. Identifier columns always get study IDs: this
+is not a choice.
 
 **Names and places in text.** Out of the box, the scan and the `text` action
 find what follows a pattern. To also find names and places, install DataSure
@@ -818,6 +820,108 @@ Displacement follows the method of the DHS Program and of the World Bank's
 [Spatial-Anonymization](https://github.com/worldbank/Spatial-Anonymization)
 tool. It lowers the precision of every analysis that uses distances, so say
 in your documentation that the coordinates were displaced.
+
+##### Study IDs
+
+A de-identified package never holds your original identifiers. Identifier
+columns keep their names and get **new study IDs** in the raw, prepared and
+corrected data, the correction log and the scripts:
+
+- a study ID is `S` and eight random digits, such as `S48392017`. It is
+  always text and always the same length
+- it is random: not derived from the original value and tied to no sort
+  order
+- the same original value gets the same study ID on every export, so
+  packages agree and later survey rounds can be linked
+
+**Links between datasets stay intact.** Study IDs belong to the project, not
+to one dataset. Take a household survey, its household roster and an
+individual-level dataset: household `101` gets one study ID, and every
+dataset that holds household `101` shows that same study ID, whichever
+package you build first. A join that worked on the original IDs gives the
+same rows on the study IDs.
+
+DataSure decides which columns hold the same identifier by their **ID
+group**:
+
+- the key and the ID column set on any check page of the project form a
+  group named after the column. A column of that name in any other dataset
+  joins the group, so the roster's `hhid` follows the household survey's
+  `hhid` with nothing to set
+- `PARENT_KEY`, the link from a repeat group's rows to their submission,
+  always joins the `KEY` group
+- `101`, `"101"`, `101.0` and `101` followed by a space are the same value
+- **a column with another name needs you**: if the individual-level dataset
+  calls the household ID `household`, open its PII review and type `hhid`
+  in the **id group** column of that row. This sets the `study id` action
+- a column whose name marks it as an identifier, such as `nationalid`,
+  gets study IDs of its own group unless you choose another action
+
+If DataSure cannot give a value its study ID, it builds no package and says
+why. It never ships a package with a broken link or a leftover original ID.
+
+Two limits to know:
+
+- a composite ID is one value. Member `101-2` gets a study ID, which no
+  longer shows that the member belongs to household `101`. Keep the
+  household ID as its own column in every dataset that needs it
+- an ID column you kept under another name and did not put in a group is
+  treated as any other column. Check the **id group** column of each
+  dataset before sharing
+
+**The crosswalk.** The link between the original identifiers and the study
+IDs stays in the project and is never put in a package. Under **Study ID
+crosswalk** on the Replication page you can:
+
+- download it, to re-identify a package or to carry the study IDs to
+  another computer. Keep it encrypted with the rest of the project's PII,
+  never with the de-identified data
+- restore a saved one, **before** building packages in a new or re-created
+  project. Without it, the new project draws new study IDs, and its packages
+  no longer link to those you already shared. A restore that disagrees with
+  the project's study IDs is refused
+
+Back the crosswalk up as soon as you have shared a package. Create the final
+package once respondents are matched across survey waves, as IPA's protocol
+asks.
+
+A de-identified package also leaves the reviewer names out of
+`correction_log.csv`.
+
+##### What DataSure covers, and what stays with you
+
+The PII review follows IPA's
+[data anonymization](https://data.poverty-action.org/data-quality/data-anonymization.html)
+protocol ("Use new UID in deidentified dataset") and J-PAL's
+[data de-identification](https://www.povertyactionlab.org/resource/data-de-identification)
+guide:
+
+| Guidance | In DataSure |
+| --- | --- |
+| Replace the original unique identifier with a new one | Study IDs, always, in every de-identified package |
+| Datasets stay linkable after de-identification | One crosswalk per project: the same value gets the same study ID in every dataset |
+| IDs assigned at random, fixed length, not derived from other IDs | Study IDs |
+| Keep the crosswalk encrypted with the PII | Kept in the project, downloaded only on request. **You** store it encrypted |
+| Remove direct identifiers (names, contacts, ID numbers) | Flagged columns are masked unless you choose another action |
+| Search variable names, labels and string values | Column names, the data dictionary and value patterns; names in text with the `pii` extra |
+| Review free text, keep what is useful | The `text` action. **You** read a sample: no scan finds everything |
+| Aggregate or top-code indirect identifiers, dates of birth | Group values: bins, top- and bottom-coding, month or year |
+| Check combinations of variables (k-anonymity) | The Indirect identifiers tab; the package is not built below k |
+| Aggregate or jitter household GPS | The GPS tab: DHS displacement or a grid cell |
+| Document every step | The package README lists what was done to each column |
+| Remove PII from code and logs | Scripts and both logs are redacted with the data |
+
+Not covered, so check these yourself before sharing:
+
+- **The questionnaire and the data dictionary's choice lists** are included
+  as they are. Choice labels that name enumerators, villages or facilities
+  stay in them.
+- **Places with fewer than 20,000 people**: DataSure does not know
+  population sizes. Group or mask small locations yourself.
+- **Columns derived in Prepare Data** from an identifier are not followed:
+  review them like any other column.
+- **A final check**: do a second sweep of the package, and re-run your
+  analysis on it, since grouping and displacement change results.
 
 **De-identified is not anonymous.** k-anonymity protects against singling a
 record out by the columns you chose, not against every inference, and a

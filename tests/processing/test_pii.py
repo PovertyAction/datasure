@@ -239,7 +239,7 @@ class TestDecisions:
         )
         decisions = pii.pii_decisions(PROJECT, upload, DATA, protect=("KEY",))
         assert {c: d.action for c, d in decisions.items()} == {
-            "KEY": pii.KEEP,
+            "KEY": pii.STUDY_ID,  # an identifier of the page
             "resp_name": pii.MASK,  # its name, nobody decided
             "contact": pii.KEEP,  # a pattern, but the reviewer chose
             "village": pii.CODE,
@@ -295,7 +295,8 @@ class TestDecisions:
 
         table = pii_ui.review_table(PROJECT, upload, DATA, ["resp_name"])
         rows = {r["column"]: r for r in table.iter_rows(named=True)}
-        assert rows["resp_name"]["export does"] == pii.KEEP  # a key column
+        assert rows["resp_name"]["export does"] == pii.STUDY_ID  # a key column
+        assert rows["resp_name"]["id group"] == "resp_name"
         assert pii_ui.key_columns(PROJECT, upload) == []
         table = pii_ui.review_table(PROJECT, upload, DATA)
         rows = {r["column"]: r for r in table.iter_rows(named=True)}
@@ -308,6 +309,12 @@ class TestDecisions:
         rows = {r["column"]: r for r in table.iter_rows(named=True)}
         assert rows["resp_name"]["export does"] == pii.HASH
         assert rows["age"]["action"] == pii_ui.DEFAULT_CHOICE
+        # Typing another column's group makes the column a study ID in it.
+        pii_ui.save_actions(
+            PROJECT, upload, {"age": pii_ui.DEFAULT_CHOICE}, {"age": "hhid"}
+        )
+        decision = pii.pii_decisions(PROJECT, upload, DATA)["age"]
+        assert (decision.action, decision.label) == (pii.STUDY_ID, "hhid")
 
     def test_removing_a_dataset_removes_its_review(self, upload):
         from datasure.utils.import_log import remove_dataset
@@ -470,6 +477,202 @@ def _everything(package: zipfile.ZipFile) -> str:
     return "\n".join(parts)
 
 
+def _table(package: zipfile.ZipFile, name: str) -> pl.DataFrame:
+    path = f"replication_p_s/3_data/{name}.parquet"
+    return pl.read_parquet(io.BytesIO(package.read(path)))
+
+
+def _dataset(tmp_path, alias: str, data: pl.DataFrame) -> None:
+    """Import ``data`` as a dataset with no prep steps."""
+    path = tmp_path / f"{alias}.csv"
+    data.write_csv(path)
+    save_local_dataset(PROJECT, FileConfig(alias=alias, filename=str(path)))
+    import_local_file(PROJECT, alias, str(path))
+    duckdb_save_table(PROJECT, duckdb_get_table(PROJECT, alias, "raw"), alias, "prep")
+
+
+class TestLinkedDatasets:
+    """A household survey, its roster and an individual-level dataset refer
+    to each other by identifier. Every link must survive the study IDs.
+    """
+
+    HOUSEHOLDS = pl.DataFrame(
+        {
+            "KEY": ["uuid:a", "uuid:b", "uuid:c"],
+            "hhid": [101, 102, 103],
+            "district": ["north", "north", "south"],
+        }
+    )
+    ROSTER = pl.DataFrame(
+        {
+            "KEY": ["uuid:a/m[1]", "uuid:a/m[2]", "uuid:b/m[1]", "uuid:c/m[1]"],
+            "PARENT_KEY": ["uuid:a", "uuid:a", "uuid:b", "uuid:c"],
+            # The same households, stored another way.
+            "hhid": ["101.0", "101.0", " 102", "103"],
+            "member_id": ["101-1", "101-2", "102-1", "103-1"],
+        }
+    )
+    INDIVIDUALS = pl.DataFrame(
+        {
+            "KEY": ["uuid:x", "uuid:y", "uuid:z"],
+            "household": [103, 101, 101],  # the household ID, named otherwise
+            "member_id": ["103-1", "101-2", "101-1"],
+            "score": [7, 5, 9],
+        }
+    )
+
+    @pytest.fixture
+    def project(self, tmp_path):
+        from datasure.utils import pii_ui
+
+        _dataset(tmp_path, "hh", self.HOUSEHOLDS)
+        _dataset(tmp_path, "roster", self.ROSTER)
+        _dataset(tmp_path, "people", self.INDIVIDUALS)
+        duckdb_save_table(
+            PROJECT,
+            pl.DataFrame(
+                {
+                    "page_name": ["H", "R", "P"],
+                    "survey_data_name": ["hh", "roster", "people"],
+                    "survey_key": ["KEY"] * 3,
+                    "survey_id": ["hhid", "member_id", "member_id"],
+                }
+            ),
+            "check_config",
+            "logs",
+        )
+        # The one thing a person must say: "household" is the household ID.
+        pii_ui.save_actions(
+            PROJECT,
+            "people",
+            {"household": pii_ui.DEFAULT_CHOICE},
+            {"household": "hhid"},
+        )
+
+    @staticmethod
+    def _final(alias: str) -> pl.DataFrame:
+        return _table(_package(alias)[0], "3_final/s_corrected")
+
+    @pytest.mark.parametrize(
+        "order", [("hh", "roster", "people"), ("people", "roster", "hh")]
+    )
+    def test_every_link_survives_in_any_export_order(self, project, order):
+        out = {alias: self._final(alias) for alias in order}
+        hh, roster, people = out["hh"], out["roster"], out["people"]
+        crosswalk = pii.study_id_crosswalk(PROJECT)
+
+        def original(group: str, study_ids: pl.Series) -> list[str]:
+            ids = crosswalk.filter(pl.col("id_group") == group)
+            back = dict(zip(ids["study_id"], ids["original"], strict=True))
+            return [back[s] for s in study_ids]
+
+        # No original identifier is left, and no value went missing.
+        for table, source in zip(
+            (hh, roster, people),
+            (self.HOUSEHOLDS, self.ROSTER, self.INDIVIDUALS),
+            strict=True,
+        ):
+            assert table.null_count().sum_horizontal()[0] == 0
+            for column in set(table.columns) - {"district", "score"}:
+                assert all(v.startswith("S") and len(v) == 9 for v in table[column])
+                assert table[column].n_unique() == source[column].n_unique() or (
+                    column == "hhid"  # "101.0" and " 102" are 101 and 102
+                )
+        # Household ID: three datasets, three spellings, one study ID each.
+        assert original("hhid", hh["hhid"]) == ["101", "102", "103"]
+        assert original("hhid", roster["hhid"]) == ["101", "101", "102", "103"]
+        assert original("hhid", people["household"]) == ["103", "101", "101"]
+        # A repeat group's rows still point at their parent submission.
+        assert (
+            original("KEY", roster["PARENT_KEY"]) == self.ROSTER["PARENT_KEY"].to_list()
+        )
+        assert set(roster["PARENT_KEY"]) == set(hh["KEY"])
+        # Every join gives what it gave on the original data.
+        joined = people.join(roster.drop("KEY"), on="member_id").join(
+            hh.drop("KEY"), on="hhid"
+        )
+        assert joined.height == 3
+        expected = (
+            self.INDIVIDUALS.join(self.ROSTER.drop("KEY", "hhid"), on="member_id")
+            .join(self.HOUSEHOLDS.drop("KEY"), left_on="household", right_on="hhid")
+            .sort("score")
+        )
+        assert expected.height == 3
+        assert joined.sort("score")["district"].to_list() == (
+            expected["district"].to_list()
+        )
+        assert (joined["household"] == joined["hhid"]).all()
+
+    def test_a_value_without_a_study_id_stops_the_export(self):
+        decisions = {"hhid": Decision(pii.STUDY_ID, "hhid")}
+        redactor = Redactor(decisions, study_ids={"hhid": {"101": "S10000001"}})
+        assert redactor.frame(pl.DataFrame({"hhid": [101.0, None]}))[
+            "hhid"
+        ].to_list() == [
+            "S10000001",
+            None,
+        ]
+        with pytest.raises(pii.StudyIdError, match="no study ID"):
+            redactor.frame(pl.DataFrame({"hhid": [101, 102]}))
+
+    def test_study_ids_are_random_fixed_length_unique_and_kept(self):
+        values = [f"hh{i:04d}" for i in range(500)]
+        first = pii.extend_study_ids({}, "hhid", values)
+        ids = [first["hhid"][v] for v in values]
+        assert len(set(ids)) == 500 and {len(i) for i in ids} == {9}
+        assert ids != sorted(ids)  # no sort order to read the originals from
+        more = pii.extend_study_ids(first, "hhid", [*values, "new"])
+        assert {v: more["hhid"][v] for v in values} == first["hhid"]
+        other = pii.extend_study_ids(more, "KEY", values)
+        assert not set(other["KEY"].values()) & set(other["hhid"].values())
+
+    def test_a_saved_crosswalk_restores_the_same_study_ids(self, project):
+        before = self._final("hh")
+        saved = pii.study_id_crosswalk(PROJECT)
+        duckdb_save_table(PROJECT, saved.clear(), pii.STUDY_ID_TABLE, "logs")
+        assert pii.import_study_ids(PROJECT, saved) == saved.height
+        assert self._final("hh").equals(before)
+        clash = saved.head(1).with_columns(study_id=pl.lit("S99999999"))
+        with pytest.raises(pii.StudyIdError, match="another study ID"):
+            pii.import_study_ids(PROJECT, clash)
+        taken = saved.head(1).with_columns(original=pl.lit("someone else"))
+        with pytest.raises(pii.StudyIdError, match="another value"):
+            pii.import_study_ids(PROJECT, taken)
+
+    def test_the_log_finds_records_by_their_study_ids(self):
+        decisions = {
+            "KEY": Decision(pii.STUDY_ID, "KEY"),
+            "hhid": Decision(pii.STUDY_ID, "hhid"),
+        }
+        study_ids = {
+            "KEY": {"k1": "S11111111"},
+            "hhid": {"101": "S22222222", "102": "S33333333"},
+        }
+        redactor = Redactor(decisions, study_ids=study_ids)
+        log = pl.DataFrame(
+            {
+                "KEY": ["k1", "gone"],
+                "ID": ["101", "999"],
+                "column": ["hhid", "age"],
+                "current_value": ["101", "34"],
+                "new_value": ["102", "35"],
+                "reason": ["wrong household", "typo"],
+            }
+        )
+        out = redactor.log_ids(redactor.correction_log(log), "KEY")
+        assert out.rows() == [
+            (
+                "S11111111",
+                "S22222222",
+                "hhid",
+                "S22222222",
+                "S33333333",
+                "wrong household",
+            ),
+            ("[REDACTED]", None, "age", "34", "35", "typo"),
+        ]
+
+
 SECRETS = ["Amina", "Yusuf", "Rosa", "Méndez", "0712345678", "0798765432", "Kpandai"]
 
 
@@ -529,7 +732,8 @@ class TestPackageGate:
                 package.read("replication_p_s/3_data/3_final/s_corrected.parquet")
             )
         )
-        assert final["KEY"].to_list() == ["k1", "k2", "k3"]
+        assert all(k.startswith("S") and len(k) == 9 for k in final["KEY"])
+        assert final["KEY"].n_unique() == 3
         assert final["resp_name"].to_list() == ["[PERSON]", "[PERSON]", None]
         assert final["age"].to_list() == [34, 51, 28]
         assert final["notes"][0] == "call [PHONE_NUMBER] later"
@@ -645,6 +849,50 @@ class TestPackageGate:
         assert len(warnings) == 1 and "`lat` was emptied" in warnings[0]
         assert actions["lat"].startswith("emptied where the other coordinate")
         assert actions["lon"].startswith("displaced")
+
+    def test_study_ids_replace_the_identifiers_everywhere(self, project):
+        duckdb_save_table(
+            PROJECT,
+            pl.DataFrame(
+                {
+                    "page_name": ["S"],
+                    "survey_data_name": [project],
+                    "survey_key": ["KEY"],
+                    "survey_id": ["age"],  # stands in for a respondent ID
+                }
+            ),
+            "check_config",
+            "logs",
+        )
+        first, _ = _package(project)
+        text = _everything(first)
+        for key in ("k1", "k2", "k3"):
+            assert key not in text, key
+        final = _table(first, "3_final/s_corrected")
+        raw = _table(first, "1_raw/s_raw")
+        assert final["KEY"].to_list() == raw["KEY"].to_list()
+        assert all(v.startswith("S") and len(v) == 9 for v in final["age"])
+        # The scripts and the log find a record by its study ID.
+        log = first.read("replication_p_s/4_output/3_logs/correction_log.csv").decode()
+        do = first.read("replication_p_s/2_scripts/4_corrections.do").decode()
+        assert final["KEY"][0] in log and final["KEY"][0] in do
+        readme = first.read("replication_p_s/README.md").decode()
+        assert "- `KEY`: study id" in readme
+
+        # The same record keeps its study ID; the crosswalk stays behind.
+        again, _ = _package(project)
+        assert _table(again, "3_final/s_corrected")["KEY"].to_list() == (
+            final["KEY"].to_list()
+        )
+        crosswalk = pii.study_id_crosswalk(PROJECT)
+        keys = crosswalk.filter(pl.col("id_group") == "KEY")
+        assert dict(zip(keys["original"], keys["study_id"], strict=True)) == dict(
+            zip(["k1", "k2", "k3"], final["KEY"], strict=True)
+        )
+        assert not any("crosswalk" in name for name in again.namelist())
+
+        with_pii, _ = _package(project, include_pii=True)
+        assert "k1" in _everything(with_pii)
 
     def test_salt_is_not_made_or_exported_without_a_hash(self, project):
         package, _ = _package(project)

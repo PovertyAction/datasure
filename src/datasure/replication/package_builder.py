@@ -27,16 +27,21 @@ from datasure.processing.pii import (
     CODE,
     HASH,
     REDACTED,
+    STUDY_ID,
     TEXT,
     Redactor,
     build_code_maps,
+    build_study_ids,
     decisions_table,
     get_or_create_pii_salt,
+    id_columns,
     load_code_maps,
     load_model,
+    load_study_ids,
     model_downloaded,
     pii_decisions,
     save_code_maps,
+    save_study_ids,
 )
 from datasure.replication.codebook import final_columns, generate_codebook
 from datasure.replication.data_dict import generate_data_dict
@@ -565,11 +570,12 @@ def build_replication_package(
     _step(f"Correction log loaded — {correction_log.height:,} entries")
 
     sources = prep_log_source_names(prep_log)
+    identifiers = id_columns(project_id, alias, key_col)
     decisions = pii_decisions(
         project_id,
         alias,
         [corrected_df, prepped_df, raw_df],
-        protect=(key_col,),
+        protect=identifiers,
         raw=raw_df,
         sources=sources,
     )
@@ -590,12 +596,23 @@ def build_replication_package(
         # The installed model lets ``text`` find names and places; without
         # one it replaces only what the patterns find.
         model = load_model() if TEXT in actions and model_downloaded() else None
-        redactor = Redactor(decisions, salt, code_maps, model)
+        study_ids = None
+        if STUDY_ID in actions:
+            # One crosswalk for the project: a value keeps its study ID in
+            # every dataset, so links between datasets survive.
+            study_ids = build_study_ids(
+                [raw_df, prepped_df, corrected_df],
+                decisions,
+                load_study_ids(project_id),
+            )
+            save_study_ids(project_id, study_ids)
+        redactor = Redactor(decisions, salt, code_maps, model, study_ids)
         raw_df = redactor.frame(raw_df)
         prepped_df = redactor.frame(prepped_df)
         corrected_df = redactor.frame(corrected_df)
         n_corrections = correction_log.height
         correction_log = redactor.correction_log(correction_log)
+        correction_log = redactor.log_ids(correction_log, key_col)
         n_left_out = n_corrections - correction_log.height
         if n_left_out and on_warning is not None:
             on_warning(
@@ -785,7 +802,9 @@ def build_replication_package(
 
     # Audit logs as CSV
     exported_log = correction_log
-    if exclude_reviewer_names:
+    # A de-identified package names nobody, the people who corrected it
+    # included.
+    if exclude_reviewer_names or not include_pii:
         exported_log = _blank_reviewer_names(correction_log)
         _step("Reviewer names removed from `correction_log.csv`")
     correction_log_csv = (

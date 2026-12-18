@@ -60,7 +60,8 @@ from datasure.utils import duckdb_utils
 logger = logging.getLogger(__name__)
 
 KEEP, DROP, MASK, HASH, CODE, TEXT = "keep", "drop", "mask", "hash", "code", "text"
-ACTIONS = (KEEP, DROP, MASK, HASH, CODE, TEXT)
+STUDY_ID = "study id"
+ACTIONS = (KEEP, DROP, MASK, HASH, CODE, TEXT, STUDY_ID)
 DEFAULT_MASK = "*****"
 REDACTED = "[REDACTED]"
 HASH_TOKEN_LENGTH = 8
@@ -697,14 +698,26 @@ def _dictionary_status(project_id: str, alias: str, raw: pl.DataFrame | None) ->
 
 
 def _decide(
-    saved: Review, detection: Detection | None, status: tuple[bool | None, str, str]
+    saved: Review,
+    detection: Detection | None,
+    status: tuple[bool | None, str, str],
+    group: str,
 ) -> Decision:
     """Return one column's decision from its review row, detection and
-    dictionary status (see :func:`pii_decisions` for the order).
+    dictionary status (see :func:`pii_decisions` for the order). ``group``
+    is the column's ID group, the label of a ``study id`` decision.
     """
     entity = saved.entity or (detection.entity if detection else "")
     label = saved.label or _ENTITY_MASKS.get(entity, DEFAULT_MASK)
     flagged, reason, chosen = status
+    if STUDY_ID in (saved.action, "" if saved.action else chosen):
+        return Decision(
+            STUDY_ID,
+            group,
+            entity,
+            CHOSEN,
+            "review" if saved.action else TEMPLATE_REASON,
+        )
     if saved.action:
         return Decision(saved.action, label, entity, CHOSEN, "review")
     if chosen:
@@ -718,7 +731,13 @@ def _decide(
     else:
         # What the form leaves open stays masked until a scan has read it.
         why = "" if saved.scanned_at else reason
-    return Decision(MASK, label, entity, UNDECIDED, why) if why else Decision(KEEP)
+    if not why:
+        return Decision(KEEP)
+    if entity == "ID":
+        # An identifier is replaced, not masked: other datasets may refer
+        # to it, and a mask would cut every such link.
+        return Decision(STUDY_ID, group, entity, UNDECIDED, why)
+    return Decision(MASK, label, entity, UNDECIDED, why)
 
 
 def pii_decisions(
@@ -733,7 +752,9 @@ def pii_decisions(
 
     The one place every output asks. In order:
 
-    1. ``protect`` columns (the survey key) are kept, and so are the GPS
+    1. ``protect`` columns (a dataset's identifiers: ``id_columns``) get
+       study IDs, as does any other column that reads as an identifier
+       unless an action was chosen for it. The GPS
        coordinates an export displaces or aggregates (``processing.spatial``).
     2. An action saved in the review is used, then the ``pii_action`` of
        the data dictionary template.
@@ -769,16 +790,24 @@ def pii_decisions(
 
     decisions = {}
     for column in dict.fromkeys(c for frame in frames for c in frame.columns):
-        if column in protect:
-            decisions[column] = Decision(KEEP, basis=CHOSEN, reason="key column")
+        saved = linked(review, column, Review())
+        # By the imported name, so the raw and the prepared data agree.
+        group = id_group(
+            (sources or {}).get(column) or column,
+            saved.label if saved.action == STUDY_ID else "",
+        )
+        source = (sources or {}).get(column) or column
+        if {column, source} & protect or source.upper() in _DEFAULT_GROUPS:
+            decisions[column] = Decision(STUDY_ID, group, "ID", CHOSEN, STUDY_ID_REASON)
             continue
         if column in moved or other.get(column) in moved:
             decisions[column] = Decision(KEEP, basis=CHOSEN, reason=GPS_REASON)
             continue
         decisions[column] = _decide(
-            linked(review, column, Review()),
+            saved,
             linked(found, column),
             linked(status, column, (None, "", "")),
+            group,
         )
     return decisions
 
@@ -868,6 +897,202 @@ def extend_code_map(mapping: Mapping[str, str], values: Iterable[str], prefix: s
     return extended
 
 
+# --- Study IDs -------------------------------------------------------------------
+#
+# A de-identified dataset gets new unique identifiers in place of the
+# originals (IPA's "use new UID in deidentified dataset"; J-PAL's data
+# de-identification guide). A study ID is random, tied to no sort order and
+# derived from nothing, of one length and always text.
+#
+# Datasets of a project refer to each other by identifier: a household
+# survey, its roster and an individual-level dataset share a household ID.
+# So study IDs are not kept per dataset. The project has ONE crosswalk,
+# ``study_ids`` in its logs database, of (id group, original value, study
+# ID). A column's ID group is, by default, the name it was imported under,
+# so same-named identifier columns of different datasets share a group. A
+# value's study ID depends on its group and nothing else: not on the
+# dataset, the table, the export or the order of anything. That is what
+# keeps every link between datasets intact. The crosswalk is never put in a
+# package.
+
+STUDY_ID_TABLE = "study_ids"
+STUDY_ID_PREFIX = "S"
+STUDY_ID_DIGITS = 8
+STUDY_ID_REASON = "identifier of a check page"
+# A SurveyCTO repeat group's rows point at their parent submission's KEY.
+_DEFAULT_GROUPS = {"PARENT_KEY": "KEY"}
+_WHOLE_NUMBER = r"^(-?\d+)\.0+$"
+
+
+class StudyIdError(Exception):
+    """An identifier value has no study ID, so a link would break."""
+
+
+def id_group(column: str, label: str = "") -> str:
+    """Return a column's ID group: the one chosen, else by its name."""
+    return label.strip() or _DEFAULT_GROUPS.get(column.upper(), column)
+
+
+def id_text(column: str | pl.Expr) -> pl.Expr:
+    """Return an identifier column as the text its study ID is looked up by.
+
+    Datasets store the same identifier differently: 101 as a number in
+    one, "101" or "101.0" as text in another, with a space after it in a
+    third. All of them read as "101" here. An empty value is missing.
+    """
+    expr = pl.col(column) if isinstance(column, str) else column
+    text = expr.cast(pl.String).str.strip_chars().str.replace(_WHOLE_NUMBER, "$1")
+    return pl.when(text != "").then(text)
+
+
+def _id_value(value: object) -> str:
+    return pl.select(id_text(pl.lit(str(value))))[0, 0] or ""
+
+
+def id_columns(project_id: str, alias: str, key_col: str = "") -> list[str]:
+    """Return the identifier columns ``alias`` may hold: the key and the ID
+    column of every check page of the project, plus ``key_col``.
+
+    Of the project, not of the dataset: a roster that carries the household
+    ID is no page's own identifier, yet it must get the household survey's
+    study IDs, or the link breaks and the real ID ships. ``alias`` comes
+    first, so its own key leads the list.
+    """
+    columns: dict[str, None] = {}
+    configs = duckdb_utils.duckdb_get_table(project_id, "check_config", "logs")
+    if {"survey_data_name", "survey_key", "survey_id"} <= set(configs.columns):
+        pages = configs.sort(pl.col("survey_data_name") != alias, maintain_order=True)
+        columns |= dict.fromkeys(pages["survey_key"].drop_nulls())
+        columns |= dict.fromkeys(pages["survey_id"].drop_nulls())
+    if key_col:
+        columns[key_col] = None
+    columns.pop("", None)
+    return list(columns)
+
+
+def load_study_ids(project_id: str) -> dict[str, dict[str, str]]:
+    """Return the project's crosswalk: {id group: {original: study ID}}."""
+    stored = duckdb_utils.duckdb_get_table(project_id, STUDY_ID_TABLE, "logs")
+    groups: dict[str, dict[str, str]] = {}
+    for row in stored.iter_rows(named=True):
+        groups.setdefault(row["id_group"], {})[row["original"]] = row["study_id"]
+    return groups
+
+
+def check_study_ids(groups: Mapping[str, Mapping[str, str]]) -> None:
+    """Raise StudyIdError unless every study ID stands for one value."""
+    study_ids = [s for mapping in groups.values() for s in mapping.values()]
+    if len(set(study_ids)) != len(study_ids):
+        raise StudyIdError("Two identifier values share a study ID.")
+
+
+def save_study_ids(project_id: str, groups: Mapping[str, Mapping[str, str]]) -> None:
+    """Keep the project's crosswalk."""
+    check_study_ids(groups)
+    rows = [
+        {"id_group": group, "original": value, "study_id": study_id}
+        for group, mapping in groups.items()
+        for value, study_id in mapping.items()
+    ]
+    if rows:
+        duckdb_utils.duckdb_save_table(
+            project_id, pl.DataFrame(rows), alias=STUDY_ID_TABLE, db_name="logs"
+        )
+
+
+def extend_study_ids(
+    groups: Mapping[str, Mapping[str, str]], group: str, values: Iterable[str]
+) -> dict[str, dict[str, str]]:
+    """Return the crosswalk with a study ID for each new value of ``group``.
+
+    A value that has a study ID keeps it, always. A new one is the prefix
+    and ``STUDY_ID_DIGITS`` random digits, different from every study ID of
+    the project, whatever its group.
+    """
+    extended = {name: dict(mapping) for name, mapping in groups.items()}
+    mapping = extended.setdefault(group, {})
+    taken = {s for each in extended.values() for s in each.values()}
+    low, high = 10 ** (STUDY_ID_DIGITS - 1), 10**STUDY_ID_DIGITS
+    new_values = sorted(set(values) - set(mapping) - {""})
+    if len(taken) + len(new_values) > (high - low) // 2:
+        raise StudyIdError("The project has used up its study IDs.")
+    random = secrets.SystemRandom()
+    for value in new_values:
+        while (study_id := f"{STUDY_ID_PREFIX}{random.randrange(low, high)}") in taken:
+            pass
+        taken.add(study_id)
+        mapping[value] = study_id
+    return extended
+
+
+def build_study_ids(
+    frames: Iterable[pl.DataFrame],
+    decisions: Mapping[str, Decision],
+    existing: Mapping[str, Mapping[str, str]] | None = None,
+) -> dict[str, dict[str, str]]:
+    """Return the crosswalk with every value of the ``study id`` columns of
+    ``frames``.
+    """
+    frames = list(frames)
+    groups = {name: dict(mapping) for name, mapping in (existing or {}).items()}
+    for column, decision in decisions.items():
+        if decision.action != STUDY_ID:
+            continue
+        values: set[str] = set()
+        for frame in frames:
+            if column in frame.columns:
+                values.update(frame.select(id_text(column)).to_series().drop_nulls())
+        groups = extend_study_ids(groups, decision.label, values)
+    return groups
+
+
+def study_id_crosswalk(project_id: str) -> pl.DataFrame:
+    """Return the project's crosswalk: id_group, original, study_id.
+
+    Identifying: it re-identifies every de-identified export, so it belongs
+    with the project's PII.
+    """
+    rows = [
+        {"id_group": group, "original": value, "study_id": study_id}
+        for group, mapping in load_study_ids(project_id).items()
+        for value, study_id in mapping.items()
+    ]
+    schema = dict.fromkeys(["id_group", "original", "study_id"], pl.String)
+    return pl.DataFrame(rows, schema=schema)
+
+
+def import_study_ids(project_id: str, crosswalk: pl.DataFrame) -> int:
+    """Add a saved crosswalk to the project's; return how many IDs it added.
+
+    For a project set up again, or a later survey round, so that values
+    keep the study IDs already shared. Raises StudyIdError when the file
+    disagrees with the project: a value with another study ID, or a study
+    ID that stands for another value.
+    """
+    if not {"id_group", "original", "study_id"} <= set(crosswalk.columns):
+        raise StudyIdError("A crosswalk has id_group, original and study_id columns.")
+    groups = load_study_ids(project_id)
+    added = 0
+    for row in crosswalk.iter_rows(named=True):
+        group, value, study_id = (
+            str(row[c]) for c in ("id_group", "original", "study_id")
+        )
+        known = groups.setdefault(group, {}).setdefault(value, study_id)
+        if known != study_id:
+            raise StudyIdError(
+                f"The crosswalk gives a value of {group} another study ID than "
+                "the project has."
+            )
+        added += 1
+    try:
+        save_study_ids(project_id, groups)
+    except StudyIdError as e:
+        raise StudyIdError(
+            "The crosswalk uses a study ID the project gave another value."
+        ) from e
+    return added
+
+
 def build_code_maps(
     frames: Iterable[pl.DataFrame],
     decisions: Mapping[str, Decision],
@@ -909,6 +1134,10 @@ class Redactor:
     salt: str | None = None
     code_maps: Mapping[str, Mapping[str, str]] | None = None
     model: object | None = None
+    study_ids: Mapping[str, Mapping[str, str]] | None = None
+
+    def _study_ids(self, decision: Decision) -> Mapping[str, str]:
+        return (self.study_ids or {}).get(decision.label, {})
 
     def _text(self, column: str, values: list[str]) -> dict[str, str]:
         found = [find_patterns(value) for value in values]
@@ -930,6 +1159,8 @@ class Redactor:
         if value is None or decision is None or not decision.redacts:
             return value
         text = str(value)
+        if decision.action == STUDY_ID:
+            return self._study_ids(decision).get(_id_value(text), REDACTED)
         if decision.action == HASH and self.salt:
             return hash_token(text, self.salt, token_prefix(column, decision.entity))
         if decision.action == CODE:
@@ -947,6 +1178,19 @@ class Redactor:
             action = MASK
         if action == DROP:
             return df.drop(column)
+        if action == STUDY_ID:
+            try:
+                # Strict: a value without a study ID stops the export.
+                return df.with_columns(
+                    id_text(column)
+                    .replace_strict(self._study_ids(decision), return_dtype=pl.String)
+                    .alias(column)
+                )
+            except pl.exceptions.InvalidOperationError as e:
+                raise StudyIdError(
+                    f"A value of {column} has no study ID, so no package was "
+                    "built: links between datasets would break."
+                ) from e
         text = pl.col(column).cast(pl.String)
         if action == HASH:
             prefix = token_prefix(column, decision.entity)
@@ -980,6 +1224,40 @@ class Redactor:
                 result = self._redact(result, column, decision)
         return result
 
+    def _log_id(self, value: object, key_col: str, is_key: bool) -> object:
+        """Return a log entry's ``KEY`` or ``ID`` under the study IDs.
+
+        ``KEY`` follows the key column. ``ID`` follows whichever other
+        identifier column knows the value; one nobody knows is blanked.
+        """
+        if value is None:
+            return None
+        if is_key:
+            decision = self.decisions.get(key_col)
+            return self.value(key_col, value) if decision is not None else value
+        others = [
+            d
+            for c, d in self.decisions.items()
+            if d.action == STUDY_ID and c != key_col
+        ]
+        found = (self._study_ids(d).get(_id_value(value)) for d in others)
+        return next((study_id for study_id in found if study_id), None)
+
+    def log_ids(self, log: pl.DataFrame, key_col: str) -> pl.DataFrame:
+        """Return a correction log with its ``KEY`` and ``ID`` fields under
+        the study IDs, so the scripts find each record in the exported data.
+        """
+        if log.is_empty() or not {"KEY", "ID"} & set(log.columns):
+            return log
+        rows = []
+        for row in log.iter_rows(named=True):
+            if "KEY" in row:
+                row["KEY"] = self._log_id(row["KEY"], key_col, True)
+            if "ID" in row:
+                row["ID"] = self._log_id(row["ID"], key_col, False)
+            rows.append(row)
+        return pl.DataFrame(rows, schema=log.schema)
+
     def correction_log(self, log: pl.DataFrame) -> pl.DataFrame:
         """Return a correction log that holds no value of a redacted column.
 
@@ -999,7 +1277,9 @@ class Redactor:
                 rows.append(row)
             elif decision.action != DROP:
                 row |= {f: self.value(row["column"], row[f]) for f in fields}
-                if row.get("reason"):
+                # A study ID's reason is kept: it would quote the old ID,
+                # which the crosswalk, not the reason, links to anything.
+                if row.get("reason") and decision.action != STUDY_ID:
                     row["reason"] = REDACTED
                 rows.append(row)
         return pl.DataFrame(rows, schema=log.schema)
