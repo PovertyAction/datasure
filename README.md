@@ -127,6 +127,11 @@ DataSure. The page menu then runs across the top instead of down the side, so
 the two menus don't sit next to each other. Every page stays in the menu, and
 the sidebar keeps the reviewer setting, the demo help and the links.
 
+If your server signs users in itself, set the `DATASURE_REVIEWER` environment
+variable to the signed-in user's name when you start DataSure. Corrections are
+then recorded under that name, and the "Reviewer name" setting shows it and
+can't be edited.
+
 ## Data Quality Check Modules
 
 DataSure includes 9 specialized modules for comprehensive survey data quality monitoring:
