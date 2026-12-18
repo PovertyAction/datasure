@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **GPS displacement** (#233, `processing/spatial.py`, `utils/pii_ui.py`):
+  the PII review gains a **GPS** tab to displace a dataset's coordinates in
+  de-identified replication packages the way the DHS Program does (urban up
+  to 2 km, rural up to 5 km, 1% of rural up to 10 km) or to replace them
+  with the centre of a grid cell. A record's move is drawn from the
+  project's salt and its key, so it is the same in every table and on every
+  export. Settings are stored per dataset in `spatial_settings`
+  (`logs.duckdb`). New optional extra `datasure[spatial]` (shapely) keeps
+  each point inside its administrative unit, from an uploaded GeoJSON.
+  Coordinate columns with active GPS settings are kept by `pii_decisions`
+  instead of masked.
+
 - **Indirect identifiers** (#233, `processing/disclosure.py`,
   `utils/pii_ui.py`): the PII review gains an **Indirect identifiers** tab
   to choose a dataset's quasi-identifiers and k, see how many records are

@@ -12,6 +12,7 @@ import yaml
 
 from datasure.processing.correction_log import CORRECTION_LOG_SCHEMA
 from datasure.processing.disclosure import Settings
+from datasure.processing.spatial import SpatialSettings
 from datasure.replication.package_builder import (
     NO_FORM_DICTIONARY,
     NO_FORM_DICTIONARY_BUILD,
@@ -85,6 +86,10 @@ def no_form_dictionary():
         patch(
             "datasure.replication.package_builder.disclosure.load_settings",
             return_value=Settings(),
+        ),
+        patch(
+            "datasure.replication.package_builder.spatial.load_settings",
+            return_value=SpatialSettings(),
         ),
     ):
         yield build

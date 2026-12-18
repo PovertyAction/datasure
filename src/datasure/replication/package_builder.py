@@ -7,11 +7,12 @@ import json
 import logging
 import zipfile
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 
 import polars as pl
 import pyarrow as pa
 
-from datasure.processing import disclosure
+from datasure.processing import disclosure, spatial
 from datasure.processing.correction_log import (
     CORRECTION_LOG_SCHEMA,
     Action,
@@ -40,6 +41,7 @@ from datasure.processing.pii import (
 from datasure.replication.codebook import final_columns, generate_codebook
 from datasure.replication.data_dict import generate_data_dict
 from datasure.replication.prep_script_generator import (
+    _ACT_RENAME,
     _cols,
     _names,
     _parse_prep_args,
@@ -301,6 +303,22 @@ def _redact_step(row: dict, args: dict) -> dict:
     return row
 
 
+def _aliases(prep_log: pl.DataFrame, columns: set[str]) -> set[str]:
+    """Return ``columns`` with every name a rename step gave them or took
+    from them, so a step on an earlier name of a column counts as on it.
+    """
+    pairs = []
+    for row in prep_log.iter_rows(named=True):
+        args = _parse_prep_args(row.get("prep_args") or "{}")
+        old, new = _cols(args), _names(args.get("column_names"))
+        if row.get("action") == _ACT_RENAME and len(old) == len(new):
+            pairs += zip(old, new, strict=True)
+    names = set(columns)
+    while more := {n for pair in pairs if names & set(pair) for n in pair} - names:
+        names |= more
+    return names
+
+
 def _redact_prep_log(
     prep_log: pl.DataFrame, redacted: set[str]
 ) -> tuple[pl.DataFrame, list[int]]:
@@ -313,6 +331,7 @@ def _redact_prep_log(
     """
     if prep_log.is_empty() or "prep_args" not in prep_log.columns or not redacted:
         return prep_log, []
+    redacted = _aliases(prep_log, redacted)
     rows, touched = [], []
     for number, row in enumerate(prep_log.iter_rows(named=True), start=1):
         args = _parse_prep_args(row.get("prep_args") or "{}")
@@ -377,6 +396,63 @@ def _limit_disclosure(
         for q in settings.qis:
             note = f"values blanked where fewer than {settings.k} records were alike"
             actions[q] = f"{actions[q]}; {note}" if q in actions else note
+    return out, correction_log, actions
+
+
+def _move_gps(
+    settings: spatial.SpatialSettings,
+    frames: list[pl.DataFrame],
+    correction_log: pl.DataFrame,
+    sources: Mapping[str, str | None],
+    seed: str,
+    key_col: str,
+    warn: Callable[[str], None],
+) -> tuple[list[pl.DataFrame], pl.DataFrame, dict[str, str]]:
+    """Displace or aggregate a dataset's GPS point in each of its tables.
+
+    Returns the tables, the correction log without the entries on the
+    coordinate columns (they hold exact coordinates) and what was done, for
+    the README. A record moves the same way in every table.
+    """
+    out, columns, blanked = [], set(), 0
+    actions = dict.fromkeys(settings.columns, settings.describe())
+    for frame in frames:
+        local = settings.for_columns(frame.columns, sources)
+        columns |= set(local.columns)
+        # Half a point can't be moved: ``spatial.apply`` blanks it.
+        halves = dict(zip(local.columns, settings.columns, strict=True))
+        present = [c for c in halves if c in frame.columns]
+        if len(present) == 1:
+            warn(
+                f"`{present[0]}` was emptied in a table of the package: its "
+                "other GPS coordinate is not in that table, so the point "
+                "could not be moved."
+            )
+            actions[halves[present[0]]] = (
+                "emptied where the other coordinate is missing; otherwise "
+                + settings.describe()
+            )
+        # The raw data has the key under the name it was imported with.
+        key = key_col
+        if key not in frame.columns and sources.get(key) in frame.columns:
+            key = sources[key]
+        moved, report = spatial.apply(frame, local, seed, key)
+        blanked = max(blanked, report.blanked)
+        out.append(moved)
+    if blanked:
+        warn(
+            f"{blanked:,} GPS points could not be moved within their "
+            "administrative unit and were removed from the package."
+        )
+    if "column" in correction_log.columns:
+        on_gps = pl.col("column").is_in(list(columns)).fill_null(False)
+        left_out = correction_log.filter(on_gps).height
+        correction_log = correction_log.filter(~on_gps)
+        if left_out:
+            warn(
+                f"{left_out:,} correction log entries on GPS coordinates were "
+                "left out of the package."
+            )
     return out, correction_log, actions
 
 
@@ -526,7 +602,20 @@ def build_replication_package(
                 f"{n_left_out:,} correction log entries on dropped columns were "
                 "left out of the package."
             )
+        gps = spatial.load_settings(project_id, alias)
         settings = disclosure.load_settings(project_id, alias)
+        both = set(gps.columns) & (set(settings.qis) | set(settings.rules))
+        if both:
+            # Moved, not grouped: a rule would turn the coordinate into text.
+            settings = replace(
+                settings,
+                qis=tuple(q for q in settings.qis if q not in both),
+                rules={c: r for c, r in settings.rules.items() if c not in both},
+            )
+            (on_warning or (lambda _message: None))(
+                f"{', '.join(sorted(both))}: GPS coordinates are moved by the GPS "
+                "settings, so they were left out of the quasi-identifiers."
+            )
         generalized: dict[str, str] = {}
         if settings.qis:
             frames, correction_log, generalized = _limit_disclosure(
@@ -538,6 +627,18 @@ def build_replication_package(
                 key_col,
             )
             raw_df, prepped_df, corrected_df = frames
+        if gps.active:
+            frames, correction_log, moved = _move_gps(
+                gps,
+                [raw_df, prepped_df, corrected_df],
+                correction_log,
+                sources,
+                get_or_create_pii_salt(project_id),
+                key_col,
+                on_warning or (lambda _message: None),
+            )
+            raw_df, prepped_df, corrected_df = frames
+            generalized |= moved
         prep_log, steps = _redact_prep_log(
             prep_log, {*redactor.redacted_columns, *generalized}
         )

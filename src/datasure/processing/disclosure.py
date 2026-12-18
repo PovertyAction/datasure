@@ -385,17 +385,41 @@ def _logs(project_id: str) -> duckdb.DuckDBPyConnection:
     return duckdb.connect(duckdb_utils.database_path(project_id, "logs"))
 
 
-def load_settings(project_id: str, alias: str) -> Settings:
-    """Return a dataset's saved settings, the defaults when it has none."""
-    if not duckdb_utils.duckdb_table_exists(project_id, SETTINGS_TABLE, "logs"):
-        return Settings()
+def load_json(project_id: str, table: str, alias: str) -> dict | None:
+    """Return a dataset's JSON row of a per-dataset settings table."""
+    if not duckdb_utils.duckdb_table_exists(project_id, table, "logs"):
+        return None
     with _logs(project_id) as conn:
         row = conn.execute(
-            f"SELECT settings FROM {SETTINGS_TABLE} WHERE alias = ?", [alias]
+            f"SELECT settings FROM {table} WHERE alias = ?", [alias]
         ).fetchone()
-    if row is None:
+    return None if row is None else json.loads(row[0])
+
+
+def save_json(project_id: str, table: str, alias: str, settings: dict) -> None:
+    """Keep a dataset's JSON row, replacing the one it had."""
+    with _logs(project_id) as conn:
+        conn.execute(
+            f"CREATE TABLE IF NOT EXISTS {table} (alias VARCHAR, settings VARCHAR)"
+        )
+        conn.execute(f"DELETE FROM {table} WHERE alias = ?", [alias])
+        conn.execute(
+            f"INSERT INTO {table} VALUES (?, ?)", [alias, json.dumps(settings)]
+        )
+
+
+def delete_json(project_id: str, table: str, alias: str) -> None:
+    """Delete a dataset's JSON row, if it has one."""
+    if duckdb_utils.duckdb_table_exists(project_id, table, "logs"):
+        with _logs(project_id) as conn:
+            conn.execute(f"DELETE FROM {table} WHERE alias = ?", [alias])
+
+
+def load_settings(project_id: str, alias: str) -> Settings:
+    """Return a dataset's saved settings, the defaults when it has none."""
+    saved = load_json(project_id, SETTINGS_TABLE, alias)
+    if saved is None:
         return Settings()
-    saved = json.loads(row[0])
     return Settings(**{**saved, "qis": tuple(saved.get("qis", ()))})
 
 
@@ -406,23 +430,12 @@ def save_settings(project_id: str, alias: str, settings: Settings) -> None:
             raise ValueError(f"Unknown rule for {column}: {rule}")
     if settings.k < 2:
         raise ValueError("k must be at least 2")
-    with _logs(project_id) as conn:
-        conn.execute(
-            f"CREATE TABLE IF NOT EXISTS {SETTINGS_TABLE} "
-            "(alias VARCHAR, settings VARCHAR)"
-        )
-        conn.execute(f"DELETE FROM {SETTINGS_TABLE} WHERE alias = ?", [alias])
-        conn.execute(
-            f"INSERT INTO {SETTINGS_TABLE} VALUES (?, ?)",
-            [alias, json.dumps(asdict(settings))],
-        )
+    save_json(project_id, SETTINGS_TABLE, alias, asdict(settings))
 
 
 def delete_settings(project_id: str, alias: str) -> None:
     """Delete a dataset's settings, if it has any."""
-    if duckdb_utils.duckdb_table_exists(project_id, SETTINGS_TABLE, "logs"):
-        with _logs(project_id) as conn:
-            conn.execute(f"DELETE FROM {SETTINGS_TABLE} WHERE alias = ?", [alias])
+    delete_json(project_id, SETTINGS_TABLE, alias)
 
 
 def apply(df: pl.DataFrame, settings: Settings) -> tuple[pl.DataFrame, int]:
