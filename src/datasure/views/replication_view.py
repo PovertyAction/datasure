@@ -416,6 +416,7 @@ def _render_package_preview(
 
 
 _CROSSWALK_SCOPE = "replication_crosswalk"
+_RESTORES = "_replication_crosswalk_restores"
 _BUILT_KEYS = ("_replication_zip", "_replication_filename", "_replication_warnings")
 
 
@@ -426,11 +427,16 @@ def _render_crosswalk(project_id: str, safe_project: str) -> None:
     """
     crosswalk = study_id_crosswalk(project_id)
     state = st.session_state
+    # A new key after each restore empties the uploader, so the file just
+    # restored is not left on offer.
+    upload_key = f"_replication_crosswalk_upload_{state.get(_RESTORES, 0)}"
+    # Outside the expander, which closes once the uploader is emptied.
+    show_queued_notices(_CROSSWALK_SCOPE)
     with st.expander(
         "Study ID crosswalk: back up or restore",
         # Stay open while in use: a rerun would otherwise close it.
         expanded=bool(state.get("_replication_crosswalk_confirmed"))
-        or state.get("_replication_crosswalk_upload") is not None,
+        or state.get(upload_key) is not None,
     ):
         st.markdown(
             "Identifier columns in a de-identified package hold random study "
@@ -462,7 +468,7 @@ def _render_crosswalk(project_id: str, safe_project: str) -> None:
         uploaded = st.file_uploader(
             "Restore a saved crosswalk",
             type=["csv"],
-            key="_replication_crosswalk_upload",
+            key=upload_key,
             help=(
                 "Adds a crosswalk downloaded earlier, so records keep the "
                 "study IDs already shared. Refused if it disagrees with the "
@@ -488,6 +494,7 @@ def _render_crosswalk(project_id: str, safe_project: str) -> None:
                 # IDs, and the download above was drawn before it.
                 for stale in _BUILT_KEYS:
                     st.session_state.pop(stale, None)
+                state[_RESTORES] = state.get(_RESTORES, 0) + 1
                 queue_notice(
                     _CROSSWALK_SCOPE,
                     "success",
@@ -495,7 +502,6 @@ def _render_crosswalk(project_id: str, safe_project: str) -> None:
                     "the package again.",
                 )
                 st.rerun()
-        show_queued_notices(_CROSSWALK_SCOPE)
 
 
 # ── Page ──────────────────────────────────────────────────────────────────────
