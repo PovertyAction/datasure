@@ -782,6 +782,12 @@ class TestFormDefinitions:
 
         assert load_form_definition("p", "farm") == (b"<new/>", b"s-new")
 
+    def test_loads_beside_another_reader(self, tmp_path):
+        save_form_definition("p", "farm", "farm", "3", b"<v3/>", b"s-v3")
+
+        with duckdb.connect(tmp_path / "logs.duckdb", read_only=True):
+            assert load_form_definition("p", "farm") == (b"<v3/>", b"s-v3")
+
     def test_a_1_3_0a4_table_is_upgraded(self, tmp_path):
         """1.3.0a4's table has no arrow_schema; its rows load with no schema."""
         import duckdb

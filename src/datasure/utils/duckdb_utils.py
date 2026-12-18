@@ -646,10 +646,17 @@ def load_form_definition(
     """
     if not duckdb_table_exists(project_id, FORM_DEFINITIONS_TABLE, "logs"):
         return None
-    with _connect(database_path(project_id, "logs")) as conn:
-        _ensure_form_definitions_table(conn)
+    with _connect(database_path(project_id, "logs"), read_only=True) as conn:
+        # Read-only, so a 1.3.0a4 table isn't upgraded here; it has no
+        # arrow_schema column until save_form_definition adds it.
+        has_schema = conn.execute(
+            "SELECT COUNT(*) FROM information_schema.columns "
+            "WHERE table_name = ? AND column_name = 'arrow_schema'",
+            [FORM_DEFINITIONS_TABLE],
+        ).fetchone()[0]
+        schema = "arrow_schema" if has_schema else "NULL"
         rows = conn.execute(
-            f"SELECT xml, arrow_schema FROM {FORM_DEFINITIONS_TABLE} WHERE alias = ? "
+            f"SELECT xml, {schema} FROM {FORM_DEFINITIONS_TABLE} WHERE alias = ? "
             "ORDER BY downloaded_at DESC, formdef_version DESC LIMIT 1",
             [alias],
         ).fetchall()
