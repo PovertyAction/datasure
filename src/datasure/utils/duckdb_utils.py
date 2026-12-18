@@ -1,6 +1,8 @@
 import json
 import logging
+import random
 import re
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -119,6 +121,41 @@ def database_path(project_id: str, db_name: str) -> Path:
     return get_cache_path(project_id, "data", f"{db_name}.duckdb")
 
 
+# How long to wait for a database that is open elsewhere in a conflicting
+# mode before giving up.
+_BUSY_TIMEOUT_SECONDS = 5.0
+
+
+def _connect(db_path: Path, *, read_only: bool = False):
+    """Open a project database, waiting while it is busy.
+
+    DuckDB lets a database file be open for writing by one process, or for
+    reading by several, never both. Reads therefore open read-only, so that
+    two sessions, browser tabs or processes on one project can read at the
+    same time, and every open waits up to ``_BUSY_TIMEOUT_SECONDS`` for a
+    conflicting connection to close instead of failing at once. Within one
+    process DuckDB refuses to mix read-only and writable connections to the
+    same file (``ConnectionException``); across processes the file is locked
+    (``IOException``). Both are retried.
+
+    A database that doesn't exist yet can't be opened read-only, so it is
+    opened writable, which creates it empty as before.
+
+    An ``IOException`` with another cause (an unreadable or corrupt file) is
+    raised after the same wait.
+    """
+    kwargs = {"read_only": True} if read_only and Path(db_path).exists() else {}
+    deadline = time.monotonic() + _BUSY_TIMEOUT_SECONDS
+    while True:
+        try:
+            return duckdb.connect(db_path, **kwargs)
+        except (duckdb.IOException, duckdb.ConnectionException):
+            if time.monotonic() >= deadline:
+                raise
+            # Random, so two waiting connections don't retry in step.
+            time.sleep(random.uniform(0.005, 0.03))
+
+
 #     ------- Save data to database ---#
 
 
@@ -139,7 +176,7 @@ def duckdb_save_table(
     # convert alias to table name format and validate
     table_id = alias_table(alias)
 
-    with duckdb.connect(db_path) as conn:
+    with _connect(db_path) as conn:
         table_exists = (
             conn.execute(
                 "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = ?",
@@ -179,7 +216,7 @@ def duckdb_get_table(
 
     table_id = alias_table(alias)
 
-    with duckdb.connect(db_path) as conn:
+    with _connect(db_path, read_only=True) as conn:
         # Check if the table exists
         table_exists = (
             conn.execute(
@@ -208,7 +245,7 @@ def duckdb_get_columns(project_id: str, alias: str, db_name: str) -> list[str]:
     ``duckdb_get_table`` returns an empty frame.
     """
     table_id = alias_table(alias)
-    with duckdb.connect(database_path(project_id, db_name)) as conn:
+    with _connect(database_path(project_id, db_name), read_only=True) as conn:
         rows = conn.execute(
             "SELECT column_name FROM information_schema.columns "
             "WHERE table_name = ? ORDER BY ordinal_position",
@@ -232,7 +269,7 @@ def duckdb_remove_table(project_id: str, alias: str, db_name: str) -> None:
     """
     db_path = database_path(project_id, db_name)
     table_id = alias_table(alias)
-    with duckdb.connect(db_path) as conn:
+    with _connect(db_path) as conn:
         # Check if the table exists
         table_exists = (
             conn.execute(
@@ -291,7 +328,7 @@ def duckdb_delete_rows(
     db_path = database_path(project_id, db_name)
     table_id = alias_table(alias)
     column_id = _validate_column_name(column)
-    with duckdb.connect(db_path) as conn:
+    with _connect(db_path) as conn:
         conn.execute(f"DELETE FROM {table_id} WHERE {column_id} = ?", [value])
 
 
@@ -311,34 +348,37 @@ def duckdb_get_aliases(project_id: str, to_load: bool = True) -> list[str]:
         same on every call
     """
     db_path = database_path(project_id, "logs")
+    # DISTINCT alone returns names in a different order on each connection,
+    # which reset unkeyed selectboxes built from this list (#514).
+    load_filter = " WHERE load = TRUE" if to_load else ""
+    query = "SELECT DISTINCT alias FROM import_log" + load_filter + " ORDER BY alias"
 
-    with duckdb.connect(db_path) as conn:
-        # create the import_log table if it doesn't exist
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS import_log (
-                refresh BOOLEAN,
-                load BOOLEAN,
-                source VARCHAR,
-                alias VARCHAR,
-                filename VARCHAR,
-                sheet_name VARCHAR,
-                server VARCHAR,
-                form_id VARCHAR,
-                private_key VARCHAR,
-                save_to VARCHAR,
-                attachments BOOLEAN
+    try:
+        with _connect(db_path, read_only=True) as conn:
+            result = conn.execute(query).fetchall()
+    except duckdb.CatalogException:
+        # No import log yet. Creating it needs a writable connection, which
+        # is why the read above doesn't do it.
+        with _connect(db_path) as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS import_log (
+                    refresh BOOLEAN,
+                    load BOOLEAN,
+                    source VARCHAR,
+                    alias VARCHAR,
+                    filename VARCHAR,
+                    sheet_name VARCHAR,
+                    server VARCHAR,
+                    form_id VARCHAR,
+                    private_key VARCHAR,
+                    save_to VARCHAR,
+                    attachments BOOLEAN
+                )
+                """
             )
-            """
-        )
-
-        # DISTINCT alone returns names in a different order on each connection,
-        # which reset unkeyed selectboxes built from this list (#514).
-        load_filter = " WHERE load = TRUE" if to_load else ""
-        result = conn.execute(
-            "SELECT DISTINCT alias FROM import_log" + load_filter + " ORDER BY alias"
-        ).fetchall()
-        return [row[0] for row in result] if result else []
+        result = []
+    return [row[0] for row in result] if result else []
 
 
 # --- Get list of imported and loaded datasets ---#
@@ -361,7 +401,7 @@ def duckdb_get_imported_datasets(project_id: str) -> list[str]:
 
     # get list of tables in the database
     db_path = get_cache_path(project_id, "data", "raw.duckdb")
-    with duckdb.connect(db_path) as conn:
+    with _connect(db_path, read_only=True) as conn:
         table_names = conn.execute(
             "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'"
         ).fetchall()
@@ -386,7 +426,7 @@ def duckdb_table_exists(project_id: str, alias: str, db_name: str) -> bool:
 
     table_id = alias_table(alias)
 
-    with duckdb.connect(db_path) as conn:
+    with _connect(db_path, read_only=True) as conn:
         # Check if the table exists
         table_exists = (
             conn.execute(
@@ -548,7 +588,7 @@ def save_form_definition(
         The serialized Arrow schema of the cast submissions, with the field
         metadata the dictionary reads (Polars drops it on conversion).
     """
-    with duckdb.connect(database_path(project_id, "logs")) as conn:
+    with _connect(database_path(project_id, "logs")) as conn:
         _ensure_form_definitions_table(conn)
         conn.execute(
             f"INSERT OR REPLACE INTO {FORM_DEFINITIONS_TABLE} "
@@ -606,10 +646,17 @@ def load_form_definition(
     """
     if not duckdb_table_exists(project_id, FORM_DEFINITIONS_TABLE, "logs"):
         return None
-    with duckdb.connect(database_path(project_id, "logs")) as conn:
-        _ensure_form_definitions_table(conn)
+    with _connect(database_path(project_id, "logs"), read_only=True) as conn:
+        # Read-only, so a 1.3.0a4 table isn't upgraded here; it has no
+        # arrow_schema column until save_form_definition adds it.
+        has_schema = conn.execute(
+            "SELECT COUNT(*) FROM information_schema.columns "
+            "WHERE table_name = ? AND column_name = 'arrow_schema'",
+            [FORM_DEFINITIONS_TABLE],
+        ).fetchone()[0]
+        schema = "arrow_schema" if has_schema else "NULL"
         rows = conn.execute(
-            f"SELECT xml, arrow_schema FROM {FORM_DEFINITIONS_TABLE} WHERE alias = ? "
+            f"SELECT xml, {schema} FROM {FORM_DEFINITIONS_TABLE} WHERE alias = ? "
             "ORDER BY downloaded_at DESC, formdef_version DESC LIMIT 1",
             [alias],
         ).fetchall()
@@ -630,7 +677,7 @@ def save_stata_labels(project_id: str, alias: str, labels: dict | None) -> None:
     if labels is None:
         delete_stata_labels(project_id, alias)
         return
-    with duckdb.connect(database_path(project_id, "logs")) as conn:
+    with _connect(database_path(project_id, "logs")) as conn:
         conn.execute(
             f"CREATE TABLE IF NOT EXISTS {STATA_LABELS_TABLE} "
             "(alias VARCHAR PRIMARY KEY, labels VARCHAR)"
@@ -645,7 +692,7 @@ def load_stata_labels(project_id: str, alias: str) -> dict | None:
     """Return the labels kept for an alias's .dta file, or ``None``."""
     if not duckdb_table_exists(project_id, STATA_LABELS_TABLE, "logs"):
         return None
-    with duckdb.connect(database_path(project_id, "logs")) as conn:
+    with _connect(database_path(project_id, "logs"), read_only=True) as conn:
         row = conn.execute(
             f"SELECT labels FROM {STATA_LABELS_TABLE} WHERE alias = ?", [alias]
         ).fetchone()
@@ -676,7 +723,7 @@ def _ensure_dataset_loads_table(conn: duckdb.DuckDBPyConnection) -> None:
 
 def save_dataset_load(project_id: str, alias: str, loaded_at: datetime) -> None:
     """Record when a dataset was last loaded, in ``logs`` (one row per alias)."""
-    with duckdb.connect(database_path(project_id, "logs")) as conn:
+    with _connect(database_path(project_id, "logs")) as conn:
         _ensure_dataset_loads_table(conn)
         conn.execute(
             f"INSERT OR REPLACE INTO {DATASET_LOADS_TABLE} (alias, loaded_at) "
@@ -689,7 +736,7 @@ def load_dataset_load_times(project_id: str) -> dict[str, datetime]:
     """Return each dataset's last load time by alias; empty before any load."""
     if not duckdb_table_exists(project_id, DATASET_LOADS_TABLE, "logs"):
         return {}
-    with duckdb.connect(database_path(project_id, "logs")) as conn:
+    with _connect(database_path(project_id, "logs"), read_only=True) as conn:
         rows = conn.execute(
             f"SELECT alias, loaded_at FROM {DATASET_LOADS_TABLE}"
         ).fetchall()
@@ -713,7 +760,7 @@ def duckdb_row_counts(project_id: str, aliases: list[str], db_name: str) -> dict
 
     Aliases without a table are left out.
     """
-    with duckdb.connect(database_path(project_id, db_name)) as conn:
+    with _connect(database_path(project_id, db_name), read_only=True) as conn:
         tables = {
             name
             for (name,) in conn.execute(

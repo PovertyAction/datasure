@@ -928,6 +928,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Two sessions or processes on one project could fail with "file is being
+  used by another process"**: `utils/duckdb_utils.py` opened every database
+  writable, even to read, and DuckDB allows one process to write a file or
+  several to read it, never both. Reads (`duckdb_get_table`,
+  `duckdb_get_columns`, `duckdb_table_exists`,
+  `duckdb_get_imported_datasets`, `duckdb_get_aliases`,
+  `duckdb_row_counts`, `load_form_definition`, `load_stata_labels`,
+  `load_dataset_load_times` and
+  `processing/data_dictionary.load_overlay`) now open read-only, and every open goes through
+  `_connect`, which waits up to 5 seconds for a conflicting connection to
+  close before raising. A database that doesn't exist yet is still created
+  empty on first read. `duckdb_get_aliases` creates the import log only
+  when it is missing, on a separate writable connection
 - **Configuration setup with several SurveyCTO servers** (#513): the setup
   step drew `SurveyCTOUI.render_login_form` once per server, and its widgets
   had no keys, so a second server raised Streamlit's duplicate-element error.

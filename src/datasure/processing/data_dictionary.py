@@ -57,6 +57,7 @@ from datasure.surveycto.xml_contract import parse_contract
 from datasure.surveycto.xpath import UnsupportedExpression, compile_expression
 from datasure.utils.dataset_list import SURVEYCTO_SOURCE
 from datasure.utils.duckdb_utils import (
+    _connect,
     database_path,
     duckdb_delete_rows,
     duckdb_get_table,
@@ -844,7 +845,7 @@ def save_overlay(project_id: str, alias: str, template: Template) -> None:
         + [r["list_name"], r["value"]]
         for r in template.choices
     ]
-    with duckdb.connect(database_path(project_id, "logs")) as conn:
+    with _connect(database_path(project_id, "logs")) as conn:
         _ensure_overlay_table(conn)
         conn.execute(f"DELETE FROM {OVERLAY_TABLE} WHERE alias = ?", [alias])
         if rows:
@@ -865,7 +866,7 @@ def load_overlay(project_id: str, alias: str) -> Template | None:
     """
     if not duckdb_table_exists(project_id, OVERLAY_TABLE, "logs"):
         return None
-    with duckdb.connect(database_path(project_id, "logs")) as conn:
+    with _connect(database_path(project_id, "logs"), read_only=True) as conn:
         rows = conn.execute(
             f"SELECT sheet, row, {', '.join(_OVERLAY_COLUMNS)} FROM {OVERLAY_TABLE} "
             "WHERE alias = ? ORDER BY sheet DESC, row",
