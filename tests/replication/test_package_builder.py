@@ -93,6 +93,10 @@ def no_form_dictionary():
         ),
         # Study IDs need the project's logs database (tests/processing/test_pii).
         patch("datasure.replication.package_builder.id_columns", return_value=[]),
+        patch(
+            "datasure.replication.package_builder.survey_id_columns",
+            return_value=[],
+        ),
     ):
         yield build
 
