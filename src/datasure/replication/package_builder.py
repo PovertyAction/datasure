@@ -325,7 +325,7 @@ def _redact_prep_log(
     return pl.DataFrame(rows, schema=schema), touched
 
 
-def build_replication_package(  # NOSONAR(S107): one option per export choice
+def build_replication_package(
     project_id: str,
     project_name: str,
     survey_name: str,
