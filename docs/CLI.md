@@ -38,7 +38,10 @@ exist so that no two commands can be mistaken for each other:
 6. **An option means the same in every command.** `-p` is always the project,
    `-o` the output file, `-f`/`--force` replaces a file, and `--yes` confirms a
    deletion.
-7. **A command that adds says so.** Dropping columns in prep *adds* a step, so
+7. **At most one value without a name.** Two could be typed in the wrong order,
+   so the others are options: `prep add rename --from age --to edad`, not
+   `prep add rename age edad`.
+8. **A command that adds says so.** Dropping columns in prep *adds* a step, so
    it is `prep add drop-columns`, and only `prep remove` takes a step away.
 
 `TestNoTwoCommandsCanBeConfused` in `tests/test_cli_commands.py` checks that
@@ -114,6 +117,30 @@ whole computer. Commands say so when they use a folder's own projects, and
   `--no-input` turns it off. Without an answer, the command fails and names the
   option to use.
 
+## Output for people and for scripts
+
+Every command has two outputs, and only one is a promise:
+
+| | For people (default) | For scripts and agents (`--json`) |
+| --- | --- | --- |
+| Can change | Any time, to read better | Only by adding |
+| Contains | What you need next | Everything, including IDs and full paths |
+
+- **A `--json` name is permanent.** New ones can be added, but none is renamed,
+  removed or given another meaning. The same goes for exit codes, commands and
+  options. `TestJsonIsAContract` fails when a name changes.
+- `--json` is always asked for. Output never changes format because it is piped.
+- A command about one thing returns an object, and a `list` command returns a
+  list of objects, even with one item or none.
+- A value that is unknown is `null`; its name is still there.
+- A warning that a script needs is also a value: `project use` returns
+  `overridden_by`.
+- Tables have one item per line and no headings between rows, so
+  `datasure project list | grep Baseline` works.
+- Scripts check the exit code, not the wording of an error.
+
+Because names are permanent, agree on them before a command ships.
+
 ## Commands that overlap
 
 Two commands can run at once, or a command can run while the app is open.
@@ -126,7 +153,8 @@ Two commands can run at once, or a command can run while the app is open.
 | Several commands add different projects | All are kept; the project list is updated under a lock |
 | Two commands delete or restore the same project | One succeeds; the other fails |
 | Deleting a project the app may have open | Refused while any app runs on these projects. An app starting during a delete waits for it |
-| A delete is interrupted | Running it again finishes it, and `project restore` undoes it |
+| A delete or restore is interrupted | Running it again finishes it. `project restore` also undoes a delete |
+| A project is deleted while `open` starts the app | `open` fails and says the project is gone |
 | Two commands start the app | Both use the same one |
 | Several apps are running | `stop` asks which one |
 | A file is read while being written (current project, app address) | The reader sees the old or the new file, never half of one |
@@ -221,6 +249,12 @@ Not done yet:
   The guideline is to show something within a tenth of a second.
 - **`-` for standard output** in `project export`, to add with `project apply`.
 - **Links from each command's help** to its section in the user guide.
+
+From the [Heroku CLI style guide](https://devcenter.heroku.com/articles/cli-style-guide)
+we took the promise about `--json`, output that works with `grep`, and options
+over unnamed values. We don't follow its plural groups (`apps`) or its rule
+against `list` commands: `project list` says what it does, and typing `project`
+alone shows help.
 
 ## Known behavior to state in help
 

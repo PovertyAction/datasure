@@ -112,18 +112,23 @@ class Command:
 # --- Choosing the project --- #
 
 
+def _read_current(path: Path) -> str | None:
+    """Read the remembered project; the caller holds the file's lock."""
+    if not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text())["project_id"]
+    except (json.JSONDecodeError, KeyError) as e:
+        raise ProjectError(
+            f"The remembered project can't be read from {path}. "
+            'Choose it again: datasure project use "NAME"'
+        ) from e
+
+
 def _current_project_id() -> str | None:
     path = get_cache_path(CURRENT_FILE)
     with file_lock(path):
-        if not path.exists():
-            return None
-        try:
-            return json.loads(path.read_text())["project_id"]
-        except (json.JSONDecodeError, KeyError) as e:
-            raise ProjectError(
-                f"The remembered project can't be read from {path}. "
-                'Choose it again: datasure project use "NAME"'
-            ) from e
+        return _read_current(path)
 
 
 def _set_current(project_id: str) -> None:
@@ -133,8 +138,11 @@ def _set_current(project_id: str) -> None:
 
 
 def _clear_current(project_id: str) -> None:
-    if _current_project_id() == project_id:
-        get_cache_path(CURRENT_FILE).unlink(missing_ok=True)
+    path = get_cache_path(CURRENT_FILE)
+    # One lock for both, or a 'project use' in between would be erased
+    with file_lock(path):
+        if _read_current(path) == project_id:
+            path.unlink()
 
 
 def _env_project() -> str | None:
@@ -366,6 +374,9 @@ def _open(args: argparse.Namespace) -> dict:
     if not args.json and not app_server.running_apps():
         print("Starting DataSure...", file=sys.stderr, flush=True)
     app, started = app_server.find_or_start_app(args.port)
+    # It may have been deleted while the app started. From here on it can't be:
+    # a delete is refused while an app runs.
+    projects.find_project(project_id, exact=True)
     url = f"{app_server.app_url(app)}/{PAGES[args.page]}?project={project_id}"
     if not args.no_browser:
         webbrowser.open(url)
@@ -767,12 +778,13 @@ def run_command(args: argparse.Namespace) -> int:
         stream.reconfigure(errors="backslashreplace")
 
     command = args.command
-    in_code_folder = Path("pyproject.toml").exists()
-    if in_code_folder and not args.json and command.run not in (_help, _commands):
+    about_projects = command.run not in (_help, _commands)
+    if about_projects and not args.json and Path("pyproject.toml").exists():
         # Otherwise the same command shows other projects from another folder
         print(f"Using the projects in {get_cache_base_dir()}", file=sys.stderr)
     try:
-        projects.check_project_list()
+        if about_projects:
+            projects.check_project_list()
         result = command.run(args)
         text = json.dumps(result, indent=2) if args.json else command.show(result)
     except duckdb.IOException as e:

@@ -65,12 +65,13 @@ def check_project_list() -> None:
     path = get_cache_path(PROJECTS_FILE)
     if path.exists():
         with file_lock(path):
+            damaged = f"The project list is damaged, so nothing was done: {path}"
             try:
-                json.loads(path.read_text())
+                listed = json.loads(path.read_text())
             except json.JSONDecodeError as e:
-                raise ProjectError(
-                    f"The project list is damaged, so nothing was done: {path}"
-                ) from e
+                raise ProjectError(damaged) from e
+            if not isinstance(listed, dict):
+                raise ProjectError(damaged)
 
 
 def _one_at_a_time() -> contextlib.AbstractContextManager:
@@ -270,12 +271,14 @@ def _restore_project(name_or_trash_id: str) -> tuple[str, dict]:
             f"A project named '{row['name']}' already exists, so the deleted "
             "one can't be restored over it."
         )
-    row["folder"].rename(target)
-    (target / _TRASH_INFO).unlink()
 
     def _register(projects: dict) -> bool:
         projects[project_id] = row["info"]
         return True
 
+    # Listed first: if this stops halfway, the project is listed without its
+    # folder, and running restore again finishes it
     update_projects(_register)
+    row["folder"].rename(target)
+    (target / _TRASH_INFO).unlink()
     return project_id, row["info"]

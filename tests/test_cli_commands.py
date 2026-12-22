@@ -130,6 +130,12 @@ class TestNoTwoCommandsCanBeConfused:
                     for flag in arg.flags:
                         assert kinds.setdefault(flag, kind) == kind, flag
 
+    def test_at_most_one_unnamed_value(self):
+        # Two could be typed in the wrong order, so the others are options
+        for command in COMMANDS:
+            unnamed = [a for a in command.args if not a.flags[0].startswith("-")]
+            assert len(unnamed) <= 1, command.path
+
     def test_shortened_names_are_rejected(self, run):
         run("project create First")
         for line in (
@@ -494,8 +500,114 @@ class TestReviewFindings:
         assert "report it at https://github.com" in err
         assert "oops" in (cache / "cli-error.log").read_text()
 
+    # === SHOW, EXPORT, OPEN === #
 
-# === SHOW, EXPORT, OPEN === #
+    def test_interrupted_restore_can_be_finished(self, run, run_json, monkeypatch):
+        run("project create First")
+        run("project delete First --yes")
+
+        def _stops(*args):
+            raise OSError("stopped here")
+
+        with monkeypatch.context() as m:
+            m.setattr(Path, "rename", _stops)
+            assert run("project restore First")[0] == 1
+        assert run("project restore First")[0] == 0
+        assert run_json("project show -p First")["name"] == "First"
+        assert run_json("project list --trash") == []
+
+    def test_open_stops_if_the_project_went_meanwhile(self, run, monkeypatch):
+        run("project create First")
+
+        def _start(port):
+            projects.trash_project(projects.get_project_id("First"))
+            return {"pid": 1, "host": "localhost", "port": 8501}, True
+
+        opened = []
+        monkeypatch.setattr("webbrowser.open", opened.append)
+        monkeypatch.setattr(app_server, "find_or_start_app", _start)
+        assert run("open -p First")[0] == 1
+        assert opened == []
+
+    def test_clearing_keeps_a_newer_choice(self, run, run_json):
+        run("project create First --use")
+        run("project create Second --use")
+        cli_commands._clear_current(projects.get_project_id("First"))
+        assert run_json("project show")["name"] == "Second"
+
+    def test_project_list_of_the_wrong_kind_is_damaged(self, run, cache):
+        run("project create First")
+        (cache / "projects.json").write_text("[]")
+        code, _, err = run("project list")
+        assert code == 1
+        assert "damaged" in err
+
+    def test_help_works_with_a_damaged_project_list(self, run, cache):
+        run("project create First")
+        (cache / "projects.json").write_text("{")
+        assert run("help")[0] == 0
+        assert run("commands")[0] == 0
+
+
+PROJECT_FIELDS = {"name", "id", "created_at", "last_used", "folder"}
+
+
+class TestJsonIsAContract:
+    """Scripts depend on these names: add new ones, never rename or remove one."""
+
+    @pytest.mark.parametrize(
+        ("line", "fields"),
+        [
+            ("project list", PROJECT_FIELDS | {"current"}),
+            ("project list --trash", {"name", "id", "trash_id"}),
+            ("project create Third", {"name", "id", "folder", "current"}),
+            ("project use First", PROJECT_FIELDS | {"overridden_by"}),
+            ("project show -p First", PROJECT_FIELDS | {"datasets", "check_pages"}),
+            ("project export -p First", {"name", "id", "file", "record_level"}),
+            (
+                "project delete First --yes",
+                {"name", "id", "trash_folder", "passwords_kept"},
+            ),
+            ("project restore Gone", PROJECT_FIELDS),
+            ("open -p First", {"name", "id", "url", "started"}),
+            ("stop", {"stopped", "port"}),
+            (
+                "commands",
+                {
+                    "command",
+                    "summary",
+                    "description",
+                    "effect",
+                    "uses_project",
+                    "options",
+                    "examples",
+                },
+            ),
+            ("help", {"help"}),
+        ],
+    )
+    def test_fields(self, line, fields, run, run_json, monkeypatch):
+        run("project create First")
+        run("project create Gone")
+        run("project delete Gone --yes")
+        app = {"pid": 1, "host": "localhost", "port": 8501}
+        monkeypatch.setattr("webbrowser.open", lambda url: True)
+        monkeypatch.setattr(app_server, "find_or_start_app", lambda port: (app, True))
+        result = run_json(line)
+        for row in result if isinstance(result, list) else [result]:
+            assert set(row) == fields
+
+    def test_every_command_is_covered(self):
+        marks = type(self).test_fields.pytestmark
+        lines = [case[0] for mark in marks for case in mark.args[1]]
+        for command in COMMANDS:
+            path = " ".join(command.path)
+            assert any(f"{line} ".startswith(f"{path} ") for line in lines), path
+
+    def test_errors(self, run):
+        code, out, err = run("project show -p Nothing --json")
+        assert (code, out) == (1, "")
+        assert set(json.loads(err)) == {"error"}
 
 
 class TestShowAndExport:

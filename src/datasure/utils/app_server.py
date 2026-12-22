@@ -18,7 +18,6 @@ import socket
 import subprocess
 import sys
 import time
-import urllib.error
 import urllib.request
 from collections.abc import Iterator
 from pathlib import Path
@@ -109,7 +108,7 @@ def _is_ready(app: dict) -> bool:
     try:
         with urllib.request.urlopen(f"{app_url(app)}/_stcore/health", timeout=2) as r:
             return r.status == 200
-    except (urllib.error.URLError, OSError):
+    except OSError:  # includes URLError
         return False
 
 
