@@ -322,7 +322,7 @@ class TestDeleteAndRestore:
         monkeypatch.setattr(Path, "rename", _locked)
         code, _, err = run("project delete First --yes")
         assert code == 1
-        assert "nothing was deleted" in err
+        assert "nothing was changed" in err
         folder = projects.get_cache_path(projects.get_project_id("First"))
         assert sorted(p.name for p in folder.iterdir()) == ["data", "settings"]
         assert len(run_json("project list")) == 1
@@ -569,6 +569,18 @@ class TestJsonIsAContract:
                 {"name", "id", "trash_folder", "passwords_kept"},
             ),
             ("project restore Gone", PROJECT_FIELDS),
+            (
+                "project apply first.json -p First",
+                {
+                    "name",
+                    "id",
+                    "file",
+                    "applied",
+                    "changes",
+                    "undo_trash_id",
+                    "warning",
+                },
+            ),
             ("open -p First", {"name", "id", "url", "started"}),
             ("stop", {"stopped", "port"}),
             (
@@ -590,6 +602,7 @@ class TestJsonIsAContract:
         run("project create First")
         run("project create Gone")
         run("project delete Gone --yes")
+        run("project export -p First -o first.json")
         app = {"pid": 1, "host": "localhost", "port": 8501}
         monkeypatch.setattr("webbrowser.open", lambda url: True)
         monkeypatch.setattr(app_server, "find_or_start_app", lambda port: (app, True))

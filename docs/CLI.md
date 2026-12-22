@@ -36,8 +36,8 @@ exist so that no two commands can be mistaken for each other:
 5. **Names can't be shortened.** `project del` and `--y` are errors. A typo gets
    a suggestion ("Did you mean 'delete'?"), which is never run for you.
 6. **An option means the same in every command.** `-p` is always the project,
-   `-o` the output file, `-f`/`--force` replaces a file, and `--yes` confirms a
-   deletion.
+   `-o` the output file, `-f`/`--force` replaces a file, and `--yes` goes ahead
+   with a command that would otherwise only say what it would do.
 7. **At most one value without a name.** Two could be typed in the wrong order,
    so the others are options: `prep add rename --from age --to edad`, not
    `prep add rename age edad`.
@@ -58,12 +58,13 @@ Each command declares an `effect`, shown by `datasure commands`:
 | --- | --- | --- |
 | `reads` | Changes nothing in the project. It may write a file you asked for | None |
 | `changes` | Adds or edits | Says which project it changed |
+| `replaces` | Can overwrite what is there | You name the project with `-p`, see the result of a test, and add `--yes` |
 | `deletes` | Removes something | You name the target and its project in the command, and add `--yes` |
 
-- **A deletion never uses the current project or `DATASURE_PROJECT`.** Deleting
-  something inside a project needs `-p`: `dataset remove survey -p "Endline"
-  --yes`. `_selected_project` enforces this.
-- **A deletion needs the exact name, including capitals.** Other commands ignore
+- **A command that deletes or replaces never uses the current project or
+  `DATASURE_PROJECT`.** Inside a project it needs `-p`: `dataset remove survey -p
+  "Endline" --yes`. `_selected_project` enforces this.
+- **It also needs the exact name, including capitals.** Other commands ignore
   case. Otherwise, repeating a delete could remove a project with a similar name.
 - Two projects can't be created with names that differ only in capitals or
   outer spaces.
@@ -72,7 +73,8 @@ Each command declares an `effect`, shown by `datasure commands`:
   brings it back. Deleting in the app is permanent.
 - Nothing is overwritten silently. Creating something that exists is an error,
   and replacing a file needs `--force`.
-- Planned commands that change data also take `-n`/`--dry-run`.
+- Planned commands that add one thing also take `-n`/`--dry-run`. `project apply`
+  doesn't need it, because without `--yes` it only tests.
 
 ## Choosing the project
 
@@ -117,6 +119,55 @@ whole computer. Commands say so when they use a folder's own projects, and
   `--no-input` turns it off. Without an answer, the command fails and names the
   option to use.
 
+## Sharing a setup
+
+A setup file is a recipe: which datasets to read, how to prep them, how to check
+them and, if you ask, how to correct them.
+
+```bash
+datasure project export -p "Baseline" -o baseline.json     # you
+datasure project apply baseline.json -p "Endline"          # they test it
+datasure project apply baseline.json -p "Endline" --yes    # they use it
+```
+
+**What the file holds.** Never the survey data, passwords or keys. `export` leaves
+out corrections and backcheck decisions unless you add `--with-corrections`,
+because they hold survey answers. The app's export includes them by default. The
+file does hold SurveyCTO usernames, server and form names, and any value typed
+into a prep step, so read it before sharing it.
+
+**What `apply` does:**
+
+1. It copies the project, data included, to a temporary folder.
+2. It runs the whole file on the copy, in this order: data, prep steps, check
+   pages, corrections. It stops at the first part that has a problem and lists
+   every problem in that part.
+3. Without `--yes`, or after any problem, it discards the copy.
+4. With `--yes`, the copy takes the project's place, and the old project goes to
+   the trash. Going back is exact, data included.
+
+So the test is the real run, and a project is never left half set up.
+
+- **It adds and replaces, and never removes.** Each line says `ADD`, `REPLACE`,
+  `SAME`, or `KEEP` for what only the project has.
+- **A dataset the project already has keeps its own form and data.** That is how
+  one round's checks are used on the next round's form.
+- **`--yes` can't skip a problem.**
+- A new dataset from a file needs `--data ALIAS=PATH`, and an encrypted form needs
+  `--key ALIAS=PATH`. For SurveyCTO, sign in to the project in the app first,
+  until `connection add` exists.
+- A replaced page keeps each person's view settings, and its backcheck decisions
+  unless the file has its own.
+
+**Writing a file by hand** (or having an agent do it) works too. The easiest start
+is an export from a similar project. The test names any part that is missing or
+that DataSure can't read.
+
+**Limits.** The test checks the columns chosen for a page, such as the key and the
+enumerator, but not the columns chosen inside each check. Applying needs free
+space for a second copy of the project, and the old copy stays in
+`cache/.trash` until you delete it.
+
 ## Output for people and for scripts
 
 Every command has two outputs, and only one is a promise:
@@ -156,6 +207,9 @@ Two commands can run at once, or a command can run while the app is open.
 | A delete or restore is interrupted | Running it again finishes it. `project restore` also undoes a delete |
 | A project is deleted while `open` starts the app | `open` fails and says the project is gone |
 | Two commands start the app | Both use the same one |
+| The project changes while a file is being applied | Nothing is applied, and the command says to run it again |
+| `project apply` is interrupted | The project is unchanged. If it stops during the final swap, `project restore` brings the old one back |
+| Applying a file while the app runs | Testing works. With `--yes` it is refused until `datasure stop` |
 | Several apps are running | `stop` asks which one |
 | A file is read while being written (current project, app address) | The reader sees the old or the new file, never half of one |
 
@@ -201,13 +255,13 @@ older or hosted copy, isn't detected. Close it before deleting a project.
 | `project use` | Built | Choose the current project |
 | `project show` | Built | Show one project |
 | `project export` | Built | Save the setup to a file |
+| `project apply` | Built | Set up a project from an exported file |
 | `project delete` | Built | Move a project to the trash |
 | `project restore` | Built | Bring it back |
 | `open` | Built | See a project in the app |
 | `stop` | Built | Stop the app |
 | `commands` | Built | List every command |
 | `help` | Built | Explain a command |
-| `project apply` | Import setup | Add datasets, prep steps and pages from an exported file. It skips any that exist, so it doesn't update them |
 | `connection add`, `list`, `test`, `remove` | Import setup | SurveyCTO servers |
 | `connection list-forms` | Import setup | List a server's forms |
 | `dataset add file`, `dataset add scto` | Import setup | Add a dataset |
@@ -247,7 +301,7 @@ Not done yet:
 
 - **Speed.** Commands take about a second to start, mostly loading Streamlit.
   The guideline is to show something within a tenth of a second.
-- **`-` for standard output** in `project export`, to add with `project apply`.
+- **`-` for standard input and output** in `project export` and `project apply`.
 - **Links from each command's help** to its section in the user guide.
 
 From the [Heroku CLI style guide](https://devcenter.heroku.com/articles/cli-style-guide)

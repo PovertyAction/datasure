@@ -6,14 +6,16 @@ without a description, an example or help on an option fails the tests.
 """
 
 import argparse
+import contextlib
 import difflib
 import json
+import logging
 import os
 import sys
 import traceback
 import webbrowser
-from collections.abc import Callable
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterator
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
@@ -38,6 +40,7 @@ VERBS = {
     "create": "Make a new, empty item; fails if it exists",
     "use": "Remember which project later commands work on",
     "export": "Write to a file outside DataSure",
+    "apply": "Set up a project from a file; tests it first, and needs --yes to change",
     "delete": "Remove a whole project; no other command may use this verb",
     "restore": "Undo a delete",
     "open": "Show a project in the app",
@@ -75,6 +78,16 @@ class UsageError(ProjectError):
     """The command was incomplete; exits with 2 instead of 1."""
 
 
+def alias_path(text: str) -> tuple[str, str]:
+    """Parse ALIAS=PATH, for argparse; the path becomes absolute."""
+    alias, equals, path = text.partition("=")
+    if not (alias.strip() and equals and path.strip()):
+        raise argparse.ArgumentTypeError(
+            f"'{text}' should be ALIAS=PATH, for example survey=data.csv"
+        )
+    return alias.strip(), str(Path(path.strip()).resolve())
+
+
 def port_number(text: str) -> int:
     """Parse a port, for argparse."""
     if not (text.isdecimal() and 1 <= int(text) <= 65535):
@@ -102,7 +115,7 @@ class Command:
     summary: str
     description: str
     examples: tuple[str, ...]
-    effect: Literal["reads", "changes", "deletes"]
+    effect: Literal["reads", "changes", "replaces", "deletes"]
     run: Callable[[argparse.Namespace], dict | list]
     show: Callable[[dict | list], str]
     args: tuple[Arg, ...] = field(default=())
@@ -163,10 +176,11 @@ def _env_note() -> str:
 
 def _selected_project(args: argparse.Namespace) -> tuple[str, dict]:
     """Return the project to work on, or stop when none was chosen."""
-    deletes = args.command.effect == "deletes"
-    if deletes and args.project is None:
+    explicit = args.command.effect in ("deletes", "replaces")
+    if explicit and args.project is None:
         raise UsageError(
-            'Deleting needs the project in the command itself: add -p "NAME".'
+            "This command can delete or replace things, so it never uses the "
+            'current project. Name it in the command itself: add -p "NAME".'
         )
     chosen = args.project or _env_project() or _current_project_id()
     if not chosen:
@@ -178,7 +192,7 @@ def _selected_project(args: argparse.Namespace) -> tuple[str, dict]:
             f"No project chosen. {have} "
             'Add -p "NAME", or run: datasure project use "NAME"'
         )
-    project_id, info = projects.find_project(chosen, exact=deletes)
+    project_id, info = projects.find_project(chosen, exact=explicit)
     folder = get_cache_path(project_id)
     if not folder.exists():
         name = info.get("name", project_id)
@@ -289,7 +303,7 @@ def _export(args: argparse.Namespace) -> dict:
     if target.exists() and not args.force:
         raise ProjectError(exists)
     bundle = export_project_config(
-        project_id, name, include_record_level=not args.settings_only
+        project_id, name, include_record_level=args.with_corrections
     )
     try:
         if args.force:
@@ -306,18 +320,93 @@ def _export(args: argparse.Namespace) -> dict:
         "name": name,
         "id": project_id,
         "file": str(target),
-        "record_level": not args.settings_only,
+        "record_level": args.with_corrections,
     }
 
 
 def _show_export(row: dict) -> str:
     text = f"Exported '{row['name']}' to {row['file']}"
     if row["record_level"]:
-        text += (
-            "\nIt includes corrections and backcheck decisions about individual "
-            "records. Use --settings-only to leave them out."
+        return (
+            f"{text}\nIt includes corrections and backcheck decisions, which hold "
+            "survey answers. Share it only with people allowed to see that data."
         )
-    return text
+    return (
+        f"{text}\nCorrections and backcheck decisions are left out. Before you "
+        "share it, check it for usernames and values typed into prep steps."
+    )
+
+
+def _apply(args: argparse.Namespace) -> dict:
+    from datasure.utils import project_apply
+    from datasure.utils.cache_utils import read_only_reason
+    from datasure.utils.project_config import bundle_version_warning
+
+    project_id, info = _selected_project(args)
+    name = info.get("name", project_id)
+    if reason := read_only_reason(project_id):
+        raise ProjectError(f"'{name}' was not changed. {reason}")
+    inputs = {}
+    for option, pairs in (("--data", args.data), ("--key", args.key)):
+        inputs[option] = dict(pairs or [])
+        if len(inputs[option]) != len(pairs or []):
+            raise UsageError(f"{option} was given twice for the same dataset.")
+    file = Path(args.file).resolve()
+    bundle = project_apply.read_setup_file(file)
+    in_use = (
+        f"'{name}' was not changed, because DataSure is running and may have it "
+        "open. Run 'datasure stop' and try again."
+    )
+    if args.yes and app_server.running_apps():
+        raise ProjectError(in_use)
+    if not args.json:
+        print(f"Testing {file.name} on a copy of '{name}'...", file=sys.stderr)
+    # Failures come back as problems; without this they also print as log lines
+    logging.getLogger("datasure").addHandler(logging.NullHandler())
+
+    @contextlib.contextmanager
+    def _app_closed() -> Iterator[None]:
+        with app_server.no_app_running() as safe:
+            if not safe:
+                raise ProjectError(in_use)
+            yield
+
+    changes, previous = project_apply.apply_setup(
+        project_id,
+        bundle,
+        project_apply.SetupInputs(inputs["--data"], inputs["--key"]),
+        save_while=_app_closed if args.yes else None,
+    )
+    return {
+        "name": name,
+        "id": project_id,
+        "file": str(file),
+        "applied": previous is not None,
+        "changes": [asdict(change) for change in changes],
+        "undo_trash_id": previous.name if previous else None,
+        "warning": bundle_version_warning(bundle),
+    }
+
+
+def _show_apply(row: dict) -> str:
+    lines = [{**c, "action": c["action"].upper()} for c in row["changes"]]
+    table = _table(lines, ("action", "part", "item", "detail"))
+    name = row["name"]
+    if row["warning"]:
+        table += f"\n\nWarning: {row['warning']}"
+    if all(c["action"] in ("same", "keep") for c in row["changes"]):
+        return f"{table}\n\n'{name}' already matches the file. Nothing was changed."
+    if row["applied"]:
+        return (
+            f"{table}\n\nApplied to '{name}'. To see it: datasure open -p \"{name}\"\n"
+            "The project as it was before, with its data, is in the trash. To go "
+            f'back to it:\n  datasure project delete "{name}" --yes\n'
+            f"  datasure project restore {row['undo_trash_id']}"
+        )
+    return (
+        f"{table}\n\nThe test passed. Nothing was changed yet. To go ahead, run "
+        "the same command again with --yes."
+    )
 
 
 def _delete(args: argparse.Namespace) -> dict:
@@ -520,13 +609,14 @@ COMMANDS: tuple[Command, ...] = (
         "Save a project's setup to a file",
         "Save the project's setup (datasets, prep steps, check pages and their "
         "settings) to a JSON file that DataSure can import into another project. "
-        "It never includes the survey data or passwords. It does include "
-        "corrections and backcheck decisions, which describe individual "
-        "records, unless you add --settings-only. DataSure saves your work as "
-        "you go, so this is for reusing a setup, not for saving or backing up.",
+        "To use it there, see 'datasure project apply'. It never includes the "
+        "survey data or passwords. Corrections and backcheck decisions hold "
+        "survey answers, so they are left out unless you add "
+        "--with-corrections. DataSure saves your work as you go, so this is for "
+        "sharing or reusing a setup, not for saving or backing up.",
         (
             "datasure project export",
-            'datasure project export -p "Endline" -o endline.json --settings-only',
+            'datasure project export -p "Endline" -o endline.json --with-corrections',
         ),
         "reads",
         _export,
@@ -539,15 +629,61 @@ COMMANDS: tuple[Command, ...] = (
                 help="File to write (default: NAME_datasure_config_DATE.json here)",
             ),
             _arg(
-                "--settings-only",
+                "--with-corrections",
                 action="store_true",
-                help="Leave out corrections and backcheck decisions",
+                help="Also include corrections and backcheck decisions, which "
+                "hold survey answers",
             ),
             _arg(
                 "-f",
                 "--force",
                 action="store_true",
                 help="Replace the file if it already exists",
+            ),
+        ),
+        uses_project=True,
+    ),
+    Command(
+        ("project", "apply"),
+        "Set up a project from a file someone exported",
+        "Set up a project from a file written by 'datasure project export'. It "
+        "runs the whole file on a copy of the project: load the data, run the "
+        "prep steps, set up the check pages, then apply any corrections. "
+        "Without --yes, it only says what would change. If any part doesn't "
+        "work, the project is left as it was, even with --yes. The file adds "
+        "and replaces but never removes, and a dataset the project already has "
+        "keeps its own data. Before a change, the project is copied to the "
+        "trash, so you can go back. With --yes, DataSure must be closed.",
+        (
+            'datasure project apply baseline.json -p "Endline"',
+            'datasure project apply baseline.json -p "Endline" --yes',
+            'datasure project apply baseline.json -p "Endline" --data survey=data.csv',
+        ),
+        "replaces",
+        _apply,
+        _show_apply,
+        (
+            _arg("file", metavar="FILE", help="File to set the project up from"),
+            _arg(
+                "--data",
+                metavar="ALIAS=PATH",
+                type=alias_path,
+                action="append",
+                help="File on this computer to load a dataset from; needed for "
+                "each new dataset that isn't on SurveyCTO (repeat for several)",
+            ),
+            _arg(
+                "--key",
+                metavar="ALIAS=PATH",
+                type=alias_path,
+                action="append",
+                help="Private key file (.pem) of an encrypted SurveyCTO form "
+                "(repeat for several)",
+            ),
+            _arg(
+                "--yes",
+                action="store_true",
+                help="Go ahead. Without it, nothing is changed",
             ),
         ),
         uses_project=True,
@@ -794,7 +930,8 @@ def run_command(args: argparse.Namespace) -> int:
             f"Wait a moment and retry. ({e})",
         )
     except (ProjectError, RuntimeError, OSError) as e:
-        return _fail(args, str(e), 2 if isinstance(e, UsageError) else 1)
+        details = e.details if isinstance(e, ProjectError) else {}
+        return _fail(args, str(e), 2 if isinstance(e, UsageError) else 1, **details)
     except KeyboardInterrupt:
         return _fail(args, "Stopped before finishing.", 130)
     except Exception as e:
@@ -810,7 +947,11 @@ def run_command(args: argparse.Namespace) -> int:
     return 0
 
 
-def _fail(args: argparse.Namespace, message: str, code: int = 1) -> int:
-    text = json.dumps({"error": message}) if args.json else f"Error: {message}"
+def _fail(
+    args: argparse.Namespace, message: str, code: int = 1, **details: object
+) -> int:
+    text = (
+        json.dumps({"error": message} | details) if args.json else f"Error: {message}"
+    )
     print(text, file=sys.stderr)
     return code

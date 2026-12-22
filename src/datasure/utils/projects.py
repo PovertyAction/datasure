@@ -19,7 +19,14 @@ _TRASH_INFO: str = "trash_info.json"
 
 
 class ProjectError(Exception):
-    """A project command that can't be carried out, worded for the user."""
+    """A project command that can't be carried out, worded for the user.
+
+    ``details`` are extra values for ``--json``.
+    """
+
+    def __init__(self, message: str, **details: object) -> None:
+        super().__init__(message)
+        self.details = details
 
 
 def valid_project_id(project_id: str) -> bool:
@@ -219,8 +226,44 @@ def _move_to_trash(project_id: str, folder: Path, info: dict) -> Path:
         note.unlink()
         raise ProjectError(
             f"'{info.get('name', project_id)}' is in use, so nothing was "
-            "deleted. Close whatever has it open and retry."
+            "changed. Close whatever has it open and retry."
         ) from e
+    return trashed
+
+
+def folder_state(folder: Path) -> dict[str, tuple[int, int]]:
+    """Return every file's size and time, to tell whether anything changed."""
+    return {
+        str(path.relative_to(folder)): (stat.st_size, stat.st_mtime_ns)
+        for path in folder.rglob("*")
+        if path.is_file()
+        for stat in [path.stat()]
+    }
+
+
+def swap_project_folder(project_id: str, new_folder: Path, expected: dict) -> Path:
+    """Put ``new_folder`` in the project's place; return the old one, in the trash.
+
+    ``expected`` is the project's ``folder_state`` when ``new_folder`` was
+    copied from it. If the project has changed since, nothing is done, so no
+    change is lost. After an interruption, ``restore_project`` brings back the
+    old folder.
+    """
+    with _one_at_a_time():
+        info = load_projects().get(project_id)
+        folder = get_cache_path(project_id)
+        if info is None or not folder.exists() or folder_state(folder) != expected:
+            raise ProjectError(
+                "The project was changed by something else in the meantime, so "
+                "nothing was applied. Run the command again."
+            )
+        trashed = _move_to_trash(project_id, folder, info)
+        try:
+            new_folder.rename(folder)
+        except OSError:
+            trashed.rename(folder)
+            (folder / _TRASH_INFO).unlink()
+            raise
     return trashed
 
 

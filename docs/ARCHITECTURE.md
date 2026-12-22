@@ -87,6 +87,8 @@ src/datasure/
 │                           # credentials, SurveyCTO API, UI helpers, ...)
 │   ├── projects.py         #   Create, find, trash and restore projects, for the
 │                           #   Start page and the CLI (no Streamlit)
+│   ├── project_apply.py    #   `project apply`: run a setup file on a copy of the
+│                           #   project, then swap the copy in (CLI only)
 │   ├── app_server.py       #   Find, start and stop running apps for the CLI:
 │                           #   each holds a lock in cache/apps (no Streamlit)
 │   ├── column_references.py #  Where check settings/corrections use columns (no Streamlit)
@@ -873,6 +875,11 @@ travel.
   ticked by default, and builds the bundle only once the dialog opens. Apply
   writes whatever the bundle holds; attribution rows for records that don't
   exist are kept but match nothing.
+- **Two ways to apply.** The app's `apply_project_config` skips what exists and
+  keeps whatever worked. The CLI's `project_apply.apply_setup` replaces what
+  differs and is all or nothing: it points `get_cache_path` at a temporary copy
+  (`cache_utils.use_cache_dir`) and swaps folders at the end. That redirect
+  covers the whole process, so the app must not use it.
 - **Import sources.** `ImportSourceEntry.source` is `"SurveyCTO"`,
   `"local storage"` or `"Demo Data"`; any other value fails
   `parse_project_config`, so a bundle that can't import is rejected before

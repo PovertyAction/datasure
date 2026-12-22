@@ -1,0 +1,559 @@
+"""Test and apply a project setup file from the command line (no Streamlit UI).
+
+The app's ``apply_project_config`` reports what failed and keeps the rest, and
+skips whatever the project already has. Here the whole file is run on a
+temporary copy of the project: load the data, replay the prep steps, set up the
+check pages, replay the corrections. If any of it fails, the project is left as
+it was. If all of it works, the copy takes the project's place and the old
+project goes to the trash, so it can be restored exactly.
+
+The file adds and replaces; it never removes. A dataset the project already has
+keeps its own source and data, so one project's checks can be used on another
+project's form.
+"""
+
+import json
+import shutil
+import tempfile
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+import polars as pl
+import streamlit as st
+from pydantic import ValidationError
+
+from datasure.connectors.local import read_data_file
+from datasure.connectors.scto import SurveyCTOClient
+from datasure.models.schemas import (
+    CheckConfiguration,
+    ImportSourceEntry,
+    ProjectConfigBundle,
+    ProjectPageBundle,
+)
+from datasure.processing.correction_log import REQUIRED_LOG_COLUMNS
+from datasure.processing.corrections import CorrectionProcessor
+from datasure.processing.prep import prep_apply_action
+from datasure.utils import project_config as config
+from datasure.utils.cache_utils import get_cache_path, use_cache_dir
+from datasure.utils.config_utils import ConfigurationService, _apply_config_schema
+from datasure.utils.duckdb_utils import (
+    CHECK_TABLE_PREFIXES,
+    alias_clash,
+    check_table_name,
+    duckdb_get_table,
+    duckdb_remove_table,
+    duckdb_save_table,
+)
+from datasure.utils.names import STORED_NAME, name_id, validation_message
+from datasure.utils.onboarding_utils import build_demo_datasets
+from datasure.utils.projects import ProjectError, folder_state, swap_project_folder
+from datasure.utils.view_state import VIEW_STATE_KEY, read_settings, write_settings
+
+# The columns a page needs, by the dataset they are in.
+_PAGE_COLUMNS = {
+    "survey_data_name": (
+        "survey_key",
+        "survey_id",
+        "survey_date",
+        "enumerator",
+        "team",
+        "formversion",
+        "duration",
+    ),
+    "backcheck_data_name": ("backcheck_date", "backchecker", "backchecker_team"),
+    "tracking_data_name": (),
+}
+
+
+@dataclass(frozen=True)
+class Change:
+    """One line of the result: what happens to one item of the project.
+
+    ``action`` is "add", "replace", "keep" (only in the project, or its own
+    data) or "same".
+    """
+
+    action: str
+    part: str
+    item: str
+    detail: str
+
+
+@dataclass(frozen=True)
+class Problem:
+    """One thing in the file that doesn't work on this project."""
+
+    part: str
+    item: str
+    reason: str
+
+
+@dataclass
+class SetupInputs:
+    """What the file can't carry: this computer's data files and key files."""
+
+    data_files: dict[str, str] = field(default_factory=dict)
+    key_files: dict[str, str] = field(default_factory=dict)
+
+
+def read_setup_file(path: Path) -> ProjectConfigBundle:
+    """Read a file written by ``project export`` or the app's export."""
+    try:
+        bundle = config.parse_project_config(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as e:
+        raise ProjectError(f"There is no file {path}.") from e
+    except (json.JSONDecodeError, UnicodeDecodeError, TypeError) as e:
+        raise ProjectError(f"{path} isn't a DataSure setup file: {e}") from e
+    except ValidationError as e:
+        where = ", ".join(
+            ".".join(map(str, err["loc"])) or "file" for err in e.errors()
+        )
+        raise ProjectError(
+            f"{path} isn't a DataSure setup file. Problem in: {where}"
+        ) from e
+    if (bundle.bundle_version or 0) > config.BUNDLE_VERSION:
+        raise ProjectError(
+            f"{path} was made by a newer version of DataSure. Update DataSure first."
+        )
+    return bundle
+
+
+def apply_setup(
+    project_id: str,
+    bundle: ProjectConfigBundle,
+    inputs: SetupInputs,
+    save_while: Callable[[], AbstractContextManager] | None,
+) -> tuple[list[Change], Path | None]:
+    """Run a setup file on a copy of the project, and maybe keep the result.
+
+    ``save_while`` is entered for the moment the copy takes the project's
+    place, to keep the app out; None only tests the file.
+
+    Returns what changes, and where the previous project went (None if nothing
+    was saved). Raises ``ProjectError`` listing every problem found, with the
+    project untouched.
+    """
+    folder = get_cache_path(project_id)
+    before_copy = folder_state(folder)
+    with _copy_of(folder) as copy:
+        with use_cache_dir(copy.parent):
+            st.cache_data.clear()  # results cached for the real project
+            old = _as_json(project_id)
+            _run(project_id, bundle, inputs, old)
+            changes = _compare(project_id, old, _as_json(project_id), bundle)
+        st.cache_data.clear()
+        if save_while is None or all(c.action in ("same", "keep") for c in changes):
+            return changes, None
+        with save_while():
+            return changes, swap_project_folder(project_id, copy, before_copy)
+
+
+@contextmanager
+def _copy_of(folder: Path) -> Iterator[Path]:
+    """Yield a temporary copy of a project, next to it so it can be renamed."""
+    with tempfile.TemporaryDirectory(prefix=".apply-", dir=folder.parent) as temp:
+        copy = Path(temp) / folder.name
+        try:
+            shutil.copytree(folder, copy)
+        except shutil.Error as e:
+            raise ProjectError(
+                "The project is in use, probably by the DataSure app, so it "
+                "couldn't be tested. Wait a moment and retry."
+            ) from e
+        yield copy
+
+
+def _as_json(project_id: str) -> dict:
+    """Return the project's setup as it would be exported."""
+    bundle = config.export_project_config(project_id, "")
+    return json.loads(bundle.model_dump_json())
+
+
+# --- Running the file --- #
+
+
+def _stop_on(problems: list[Problem]) -> None:
+    """Raise if a part failed; later parts would only repeat its problems."""
+    if not problems:
+        return
+    lines = "\n".join(f"  {p.part}  {p.item}: {p.reason}" for p in problems)
+    raise ProjectError(
+        f"The file doesn't work on this project, so nothing was changed.\n{lines}",
+        problems=[asdict(p) for p in problems],
+    )
+
+
+def _run(
+    project_id: str, bundle: ProjectConfigBundle, inputs: SetupInputs, old: dict
+) -> None:
+    """Apply every part to the copy, in order, stopping after a part that fails."""
+    existing = [d["alias"] for d in old["datasets"]]
+    _stop_on(_load_data(project_id, bundle, inputs, existing))
+    aliases = {*existing, *(d.alias.strip() for d in bundle.datasets)}
+    prepped = {
+        alias: steps
+        for alias, steps in bundle.prep_steps.items()
+        if steps != old["prep_steps"].get(alias)
+    }
+    _stop_on(_run_prep(project_id, prepped, aliases))
+    _stop_on(
+        [
+            Problem("checks", page.config.get("page_name") or "?", reason)
+            for page in bundle.pages
+            if (reason := _set_up_page(project_id, page, aliases))
+        ]
+    )
+    _stop_on(
+        [
+            Problem(
+                "missing codes",
+                str(row.get("label") or "?"),
+                'needs a "label" and "codes", both text, such as "-88,-99".',
+            )
+            for row in bundle.missing_codes
+            if not all(isinstance(row.get(k), str) for k in ("label", "codes"))
+        ]
+    )
+    config._merge_missing_codes(project_id, bundle.missing_codes)
+    config._apply_summary_report(project_id, bundle.summary_report)
+    _stop_on(_run_corrections(project_id, bundle, old, set(prepped), aliases))
+
+
+def _load_data(
+    project_id: str,
+    bundle: ProjectConfigBundle,
+    inputs: SetupInputs,
+    existing: list[str],
+) -> list[Problem]:
+    new = [d for d in bundle.datasets if d.alias.strip() not in existing]
+    problems = _input_problems(inputs, new)
+    if problems:
+        return problems
+
+    adding = bundle.model_copy(update={"datasets": new})
+    signed_out = set(config.missing_credentials(project_id, adding))
+    keys = config.ConfigApplyResult()
+    setups = {
+        alias: config.DatasetSetup(private_key=path)
+        for alias, path in inputs.key_files.items()
+    }
+    signed_in = [d for d in new if d.server not in signed_out]
+    config._check_keys(project_id, signed_in, setups, keys)
+    problems = [Problem("data", f.step, f.reason) for f in keys.key_failures]
+    failed = {p.item for p in problems}
+
+    names = list(existing)
+    for ds in new:
+        if ds.alias in failed:
+            continue
+        if ds.source == "SurveyCTO" and ds.server in signed_out:
+            reason = (
+                f"needs a sign-in to the SurveyCTO server '{ds.server}'. Open the "
+                "project in the app, choose Import Data > Add connection, then "
+                "run this again."
+            )
+        elif not (reason := alias_clash(ds.alias.strip(), names)):
+            reason = _load_dataset(project_id, ds, inputs, setups)
+        if reason:
+            problems.append(Problem("data", ds.alias, reason))
+        names.append(ds.alias.strip())
+    problems += [
+        Problem("data", d.alias, "is in the project but has no data loaded yet.")
+        for d in bundle.datasets
+        if d.alias.strip() in existing and not _rows(project_id, d.alias.strip())
+    ]
+    return problems
+
+
+def _input_problems(inputs: SetupInputs, new: list[ImportSourceEntry]) -> list[Problem]:
+    """Check --data and --key against the datasets that need them."""
+    needs = {
+        "--data": (
+            inputs.data_files,
+            {d.alias: d for d in new if d.source == "local storage"},
+        ),
+        "--key": (
+            inputs.key_files,
+            {d.alias: d for d in new if d.source == "SurveyCTO"},
+        ),
+    }
+    problems = []
+    for option, (given, wanted) in needs.items():
+        problems += [
+            Problem(
+                "data", alias, f"doesn't take {option}: it isn't added by this file."
+            )
+            for alias in given
+            if alias not in wanted
+        ]
+        problems += [
+            Problem("data", alias, f"there is no file {path}.")
+            for alias, path in given.items()
+            if alias in wanted and not Path(path).is_file()
+        ]
+    given, wanted = needs["--data"]
+    problems += [
+        Problem(
+            "data",
+            alias,
+            f"needs its file on this computer: --data {alias}=PATH "
+            f"(it was {Path(ds.filename or '').name or 'not named'}).",
+        )
+        for alias, ds in wanted.items()
+        if alias not in given
+    ]
+    return problems
+
+
+def _load_dataset(
+    project_id: str,
+    ds: ImportSourceEntry,
+    inputs: SetupInputs,
+    setups: dict[str, config.DatasetSetup],
+) -> str | None:
+    """Add a dataset and load its data; return what went wrong, if anything."""
+    try:
+        if ds.source == "local storage":
+            path = inputs.data_files[ds.alias]
+            file = config.register_local_dataset(project_id, ds, path)
+            data = read_data_file(file.filename, file.sheet_name)
+            duckdb_save_table(project_id, data, alias=file.alias, db_name="raw")
+        elif ds.source == "SurveyCTO":
+            setup = setups.get(ds.alias, config.DatasetSetup())
+            form = config.register_surveycto_dataset(project_id, ds, setup)
+            SurveyCTOClient(project_id).import_data(form)
+        elif ds.alias in build_demo_datasets():
+            config._import_demo_dataset(project_id, ds)
+        else:
+            return "isn't one of the demo's datasets."
+    except Exception as e:
+        # Boundary with files and servers: any failure means "no data", and is
+        # shown to the user as this dataset's problem
+        return f"couldn't be loaded: {e}"
+    if not _rows(project_id, ds.alias.strip()):
+        return "has no rows yet, so the rest can't be tested."
+    return None
+
+
+def _rows(project_id: str, alias: str) -> int:
+    return duckdb_get_table(project_id, alias, "raw").height
+
+
+def _run_prep(
+    project_id: str, prep_steps: dict[str, list[dict]], aliases: set[str]
+) -> list[Problem]:
+    problems = []
+    for alias, steps in prep_steps.items():
+        if alias.strip() not in aliases:
+            problems.append(Problem("prep", alias, "isn't a dataset in the file."))
+            continue
+        try:
+            config._seed_prep_log(project_id, alias, steps)
+            failures = prep_apply_action(project_id, alias)
+        except Exception as e:
+            # A file edited by hand can hold steps DataSure can't read at all
+            problems.append(
+                Problem("prep", alias, f"has steps that can't be read: {e}")
+            )
+            continue
+        problems += [Problem("prep", alias, f"{f.step}: {f.reason}") for f in failures]
+    return problems
+
+
+def _set_up_page(
+    project_id: str, page: ProjectPageBundle, aliases: set[str]
+) -> str | None:
+    """Add or replace a check page; return why it can't work, if it can't."""
+    service = ConfigurationService(project_id)
+    saved = service.get_all_configurations()
+    names = service.get_page_names()
+    name = page.config.get("page_name") or ""
+    replacing = name in names
+    try:
+        # A name the project already uses is kept even if it predates the rule
+        checked = CheckConfiguration.model_validate(
+            page.config, context=STORED_NAME if replacing else None
+        )
+    except ValidationError as e:
+        return validation_message(e)
+    if not replacing and (clash := service.page_name_clash(checked.page_name)):
+        return clash
+    if problem := _page_data_problem(project_id, checked, aliases):
+        return problem
+
+    rows = saved.to_dicts()
+    if replacing:
+        rows[names.index(name)] = checked.to_dict()
+        _clear_page(project_id, name, page)
+    else:
+        rows.append(checked.to_dict())
+    # Not through ConfigurationService: that also writes the page files the
+    # running app shares between projects. The app writes them on opening.
+    table = _apply_config_schema(pl.DataFrame(rows, infer_schema_length=None))
+    duckdb_save_table(project_id, table, alias="check_config", db_name="logs")
+    config._write_page_settings(project_id, checked.page_name, page.settings)
+    if replacing:
+        page = page.model_copy(
+            update={"check_tables": {k: v for k, v in page.check_tables.items() if v}}
+        )
+    config._write_check_tables(project_id, checked.page_name, page)
+    return None
+
+
+def _page_data_problem(
+    project_id: str, page: CheckConfiguration, aliases: set[str]
+) -> str | None:
+    """Check that a page's datasets and columns exist after the prep steps."""
+    processor = CorrectionProcessor(project_id)
+    values = page.to_dict()
+    for dataset_field, column_fields in _PAGE_COLUMNS.items():
+        alias = values[dataset_field]
+        if not alias:
+            continue
+        if alias not in aliases:
+            return f"uses the dataset '{alias}', which isn't in the project."
+        columns = processor.get_uncorrected_data(alias).columns
+        missing = [
+            values[c] for c in column_fields if values[c] and values[c] not in columns
+        ]
+        if missing:
+            return f"uses columns that '{alias}' doesn't have: {', '.join(missing)}."
+    return None
+
+
+def _clear_page(project_id: str, page_name: str, page: ProjectPageBundle) -> None:
+    """Drop a page's settings and check tables, so the file's replace them.
+
+    Personal view settings stay, and so do decisions about individual records
+    unless the file brings its own.
+    """
+    settings_file = (
+        get_cache_path(project_id, "settings")
+        / f"page_{name_id(page_name)}_settings.json"
+    )
+    if settings_file.exists():
+        view = read_settings(settings_file).get(VIEW_STATE_KEY)
+        write_settings(settings_file, {VIEW_STATE_KEY: view} if view else {})
+    for prefix in CHECK_TABLE_PREFIXES:
+        if prefix in config.RECORD_LEVEL_TABLE_PREFIXES and not page.check_tables.get(
+            prefix
+        ):
+            continue
+        duckdb_remove_table(project_id, check_table_name(prefix, page_name), "logs")
+
+
+def _run_corrections(
+    project_id: str,
+    bundle: ProjectConfigBundle,
+    old: dict,
+    prepped: set[str],
+    aliases: set[str],
+) -> list[Problem]:
+    """Replay the file's corrections, and the project's own on data that changed."""
+    processor = CorrectionProcessor(project_id)
+    changed = {
+        alias: rows
+        for alias, rows in bundle.corrections.items()
+        if rows != old["corrections"].get(alias)
+    }
+    problems = []
+    for alias in sorted({*changed, *prepped}):
+        if alias.strip() not in aliases:
+            problems.append(
+                Problem("corrections", alias, "isn't a dataset in the file.")
+            )
+            continue
+        missing = {
+            c for r in changed.get(alias, ()) for c in REQUIRED_LOG_COLUMNS - set(r)
+        }
+        if missing:
+            reason = f"every correction needs these too: {', '.join(sorted(missing))}."
+            problems.append(Problem("corrections", alias, reason))
+            continue
+        if alias in changed:
+            config._seed_correction_log(project_id, alias, changed[alias])
+            failures = processor.refresh_corrected_data(alias)
+        else:
+            failures = processor.refresh_existing_corrected_data(alias)
+        problems += [
+            Problem("corrections", alias, f"{f.step}: {f.reason}") for f in failures
+        ]
+    return problems
+
+
+# --- Saying what changed --- #
+
+
+def _count(items: list, noun: str) -> str:
+    return f"{len(items)} {noun}{'' if len(items) == 1 else 's'}"
+
+
+def _source(ds: dict) -> str:
+    if ds["source"] == "SurveyCTO":
+        return f"form {ds['form_id']} on {ds['server']}"
+    return Path(ds["filename"] or "").name or ds["source"]
+
+
+def _compare(
+    project_id: str, old: dict, new: dict, bundle: ProjectConfigBundle
+) -> list[Change]:
+    """Compare the setup before and after, as exported, so nothing is guessed."""
+    had = {d["alias"]: d for d in old["datasets"]}
+    in_file = {d.alias.strip(): d.model_dump() for d in bundle.datasets}
+    changes = []
+    for ds in new["datasets"]:
+        alias = ds["alias"]
+        detail = f"{_rows(project_id, alias):,} rows from {_source(ds)}"
+        if alias in in_file and _source(ds) != _source(in_file[alias]):
+            detail += f"; the file used {_source(in_file[alias])}"
+        changes.append(Change("keep" if alias in had else "add", "data", alias, detail))
+
+    def pages(setup: dict) -> dict:
+        return {p["config"]["page_name"]: p for p in setup["pages"]}
+
+    def steps(items: list) -> str:
+        return _count(items, "step")
+
+    parts = [
+        ("prep", old["prep_steps"], new["prep_steps"], steps, bundle.prep_steps),
+        (
+            "checks",
+            pages(old),
+            pages(new),
+            lambda page: f"on {page['config']['survey_data_name']}",
+            {p.config.get("page_name", "").strip() for p in bundle.pages},
+        ),
+        (
+            "corrections",
+            old["corrections"],
+            new["corrections"],
+            lambda rows: _count(rows, "correction"),
+            bundle.corrections,
+        ),
+    ]
+    for part, was, now, describe, listed in parts:
+        for item, value in now.items():
+            detail = describe(value)
+            if item not in was:
+                action = "add"
+            elif value != was[item]:
+                action = "replace"
+                if describe(was[item]) != detail:
+                    detail = f"{describe(was[item])} -> {detail}"
+            else:
+                action = "same" if item in listed else "keep"
+            changes.append(Change(action, part, item, detail))
+    for part, key, item in (
+        ("missing codes", "missing_codes", "all pages"),
+        ("report", "summary_report", "settings"),
+    ):
+        if new[key]:
+            if new[key] == old[key]:
+                action = "same" if getattr(bundle, key) else "keep"
+            else:
+                action = "replace" if old[key] else "add"
+            detail = _count(new[key], "code") if key == "missing_codes" else ""
+            changes.append(Change(action, part, item, detail))
+    return changes

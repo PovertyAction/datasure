@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Project commands on the command line** (#526, `cli_commands.py`,
   `utils/projects.py`, `utils/app_server.py`): `datasure project
-  list/create/use/show/export/delete/restore`, `open`, `stop`, `commands` and
+  list/create/use/show/export/apply/delete/restore`, `open`, `stop`, `commands` and
   `help`. A command works on the project from `-p`, then `DATASURE_PROJECT`,
   then `project use`, and stops if none is set. Every command takes `--json`
   and exits 0, 1 (failed) or 2 (mistyped). `project delete` moves the project
@@ -21,6 +21,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `datasure` still starts the app. The project functions moved out of
   `views/start_view.py` unchanged. Naming, help and overlap rules are in
   `docs/CLI.md`
+- **Share a setup from the command line** (#526, `utils/project_apply.py`):
+  `datasure project apply FILE -p NAME` runs an exported setup on a temporary
+  copy of the project: data, prep steps, check pages, corrections. Without
+  `--yes` it only reports what would change. If anything fails, the project is
+  untouched. With `--yes` the copy replaces the project and the old one goes to
+  the trash. Unlike the app's import, it can replace existing prep steps and
+  pages. `project export` leaves corrections and backcheck decisions out unless
+  `--with-corrections` is given; the app's export is unchanged
 - **Project Overview** (#432, `overview/settings.py`, `overview/builder.py`,
   `views/project_overview_view.py`): an opt-in page, registered first under
   "DQA Reports" in `app.py` when `SummaryReportSettings.shows_overview`

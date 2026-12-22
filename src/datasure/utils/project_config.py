@@ -648,19 +648,21 @@ def _merge_missing_codes(project_id: str, rows: list[dict]) -> None:
     duckdb_save_table(project_id, merged, alias=table, db_name="logs")
 
 
-def _import_local_dataset(
-    project_id: str, ds: ImportSourceEntry, local_file_paths: dict[str, str]
-) -> tuple[bool, str | None]:
-    """Import a "local storage" dataset from the path the user supplied."""
-    path = local_file_paths.get(ds.alias)
+def register_local_dataset(
+    project_id: str, ds: ImportSourceEntry, path: str | None
+) -> FileConfig:
+    """List a "local storage" dataset in the project, without loading it.
+
+    Raises ``ValueError``, worded for the user, if it can't be imported.
+    """
     if not path:
-        return False, "No file path was provided"
+        raise ValueError("No file path was provided")
     try:
         file_config = FileConfig(
             alias=ds.alias, filename=path, sheet_name=ds.sheet_name
         )
     except ValidationError as e:
-        return False, validation_message(e)
+        raise ValueError(validation_message(e)) from e
     _append_import_log_row(
         project_id,
         {
@@ -678,19 +680,35 @@ def _import_local_dataset(
             "attachments": False,
         },
     )
+    return file_config
+
+
+def _import_local_dataset(
+    project_id: str, ds: ImportSourceEntry, local_file_paths: dict[str, str]
+) -> tuple[bool, str | None]:
+    """Import a "local storage" dataset from the path the user supplied."""
+    try:
+        file_config = register_local_dataset(
+            project_id, ds, local_file_paths.get(ds.alias)
+        )
+    except ValueError as e:
+        return False, str(e)
     load_local_data(
         project_id, file_config.alias, file_config.filename, file_config.sheet_name
     )
     return True, None
 
 
-def _import_surveycto_dataset(
+def register_surveycto_dataset(
     project_id: str, ds: ImportSourceEntry, setup: DatasetSetup
-) -> tuple[bool, str | None]:
-    """Download a SurveyCTO dataset with the project's stored credentials."""
+) -> FormConfig:
+    """List a SurveyCTO dataset in the project, without downloading it.
+
+    Raises ``ValueError``, worded for the user, if it can't be imported.
+    """
     username = _username_for(project_id, ds)
     if not ds.server or not username:
-        return False, "No SurveyCTO credentials were provided for this server"
+        raise ValueError("No SurveyCTO credentials were provided for this server")
     try:
         form_config = FormConfig.model_validate(
             {
@@ -706,7 +724,7 @@ def _import_surveycto_dataset(
             context=STORED_NAME if len(ds.alias.strip()) > NAME_MAX_LENGTH else None,
         )
     except ValidationError as e:
-        return False, validation_message(e)
+        raise ValueError(validation_message(e)) from e
     _append_import_log_row(
         project_id,
         {
@@ -724,6 +742,17 @@ def _import_surveycto_dataset(
             "attachments": form_config.attachments,
         },
     )
+    return form_config
+
+
+def _import_surveycto_dataset(
+    project_id: str, ds: ImportSourceEntry, setup: DatasetSetup
+) -> tuple[bool, str | None]:
+    """Download a SurveyCTO dataset with the project's stored credentials."""
+    try:
+        form_config = register_surveycto_dataset(project_id, ds, setup)
+    except ValueError as e:
+        return False, str(e)
     download_forms(project_id, [form_config])
     return True, None
 

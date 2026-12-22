@@ -233,6 +233,8 @@ projects, so you can switch between the two at any time:
 datasure project create "Baseline 2026" --use  # create it and make it current
 datasure project list                          # see every project
 datasure open                                  # see the current project in the app
+datasure project export -o baseline.json       # save its setup to share it
+datasure project apply baseline.json -p "Endline"  # test that setup on another
 datasure help                                  # every command, with examples
 ```
 
