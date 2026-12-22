@@ -1,5 +1,6 @@
 """Tests for ``datasure project apply`` and ``export`` with real data."""
 
+import hashlib
 import json
 import shlex
 from pathlib import Path
@@ -148,6 +149,18 @@ class TestApplyToAnEmptyProject:
         first, second = (json.loads(Path(f).read_text()) for f in ("e.json", "c.json"))
         for part in ("datasets", "prep_steps", "pages", "corrections"):
             assert first[part] == second[part]
+
+    def test_a_step_that_adds_ids_works_without_the_app(self, apply):
+        add_id = {
+            "action": "add new column",
+            "method": "uuid",
+            "column_names": "row_id",
+            "source_columns": [],
+        }
+        code, result = apply(_setup(prep_steps={"survey": [add_id]}), NEW)
+        assert code == 0, result
+        ids = duckdb_get_table(ENDLINE, "survey", "prep")["row_id"]
+        assert ids[0] == hashlib.sha256(f"{ENDLINE}_0".encode()).hexdigest()
 
     def test_the_running_app_page_files_are_not_touched(self, apply, monkeypatch):
         def _touched(*args, **kwargs):

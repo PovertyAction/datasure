@@ -140,6 +140,8 @@ def apply_setup(
     with _copy_of(folder) as copy:
         with use_cache_dir(copy.parent):
             st.cache_data.clear()  # results cached for the real project
+            # The "uuid" prep step reads it from here; not needed after #456
+            st.session_state["st_project_id"] = project_id
             old = _as_json(project_id)
             _run(project_id, bundle, inputs, old)
             changes = _compare(project_id, old, _as_json(project_id), bundle)

@@ -465,7 +465,12 @@ def _open(args: argparse.Namespace) -> dict:
     app, started = app_server.find_or_start_app(args.port)
     # It may have been deleted while the app started. From here on it can't be:
     # a delete is refused while an app runs.
-    projects.find_project(project_id, exact=True)
+    try:
+        projects.find_project(project_id, exact=True)
+    except ProjectError:
+        if started:
+            app_server.stop_app(app)
+        raise
     url = f"{app_server.app_url(app)}/{PAGES[args.page]}?project={project_id}"
     if not args.no_browser:
         webbrowser.open(url)
@@ -914,7 +919,7 @@ def run_command(args: argparse.Namespace) -> int:
         stream.reconfigure(errors="backslashreplace")
 
     command = args.command
-    about_projects = command.run not in (_help, _commands)
+    about_projects = command.run not in (_help, _commands, _stop)
     if about_projects and not args.json and Path("pyproject.toml").exists():
         # Otherwise the same command shows other projects from another folder
         print(f"Using the projects in {get_cache_base_dir()}", file=sys.stderr)

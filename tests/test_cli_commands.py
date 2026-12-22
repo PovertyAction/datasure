@@ -523,17 +523,31 @@ class TestReviewFindings:
             projects.trash_project(projects.get_project_id("First"))
             return {"pid": 1, "host": "localhost", "port": 8501}, True
 
-        opened = []
+        opened, stopped = [], []
         monkeypatch.setattr("webbrowser.open", opened.append)
         monkeypatch.setattr(app_server, "find_or_start_app", _start)
+        monkeypatch.setattr(app_server, "stop_app", stopped.append)
         assert run("open -p First")[0] == 1
         assert opened == []
+        assert [app["port"] for app in stopped] == [8501]
 
     def test_clearing_keeps_a_newer_choice(self, run, run_json):
         run("project create First --use")
         run("project create Second --use")
         cli_commands._clear_current(projects.get_project_id("First"))
         assert run_json("project show")["name"] == "Second"
+
+    def test_clearing_holds_the_lock_while_it_checks(self, run, cache, monkeypatch):
+        run("project create First --use")
+        read, others = cli_commands._read_current, []
+
+        def _read(path):
+            others.append(app_server._try_lock(cache / "cli.json.lock"))
+            return read(path)
+
+        monkeypatch.setattr(cli_commands, "_read_current", _read)
+        cli_commands._clear_current(projects.get_project_id("First"))
+        assert others == [None]  # another command would have had to wait
 
     def test_project_list_of_the_wrong_kind_is_damaged(self, run, cache):
         run("project create First")
@@ -547,6 +561,7 @@ class TestReviewFindings:
         (cache / "projects.json").write_text("{")
         assert run("help")[0] == 0
         assert run("commands")[0] == 0
+        assert run("stop")[0] == 0
 
 
 PROJECT_FIELDS = {"name", "id", "created_at", "last_used", "folder"}

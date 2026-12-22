@@ -219,14 +219,14 @@ These must be solved in the pull request shown, before its commands ship:
 
 | Risk | Plan | Where |
 | --- | --- | --- |
-| **Lost change.** Import and prep steps read a whole log, change it and write it back. If the app and a command do this together, the later write erases the earlier one. | One lock per project, outside its folder so the folder can still be moved. The shared function takes the lock, **reads from the database again**, changes and writes. A lock alone isn't enough: corrections are cached for 30 seconds, and the Remove prep step window saves the list it read when it opened. | Import setup |
-| **Busy data.** DuckDB lets one program write at a time, so the other gets an error. Today a command reports it and asks to retry. | Wait up to 5 seconds ([#455](https://github.com/PovertyAction/datasure/pull/455)). This doesn't fix lost changes. | #455, before import setup |
-| **Wrong prep step removed.** Step 3 may no longer be the same step if another change came first. | `prep list` shows a code for each step. `prep remove` needs the code and stops if it no longer matches; the app's Remove window must check it too. | Prep |
-| **Dataset half removed.** `remove_dataset` drops the table for a name that differs only in capitals, but keeps the dataset listed. A correct removal keeps its old prep steps and corrections, which a new dataset with that name would pick up. | Require the exact name, and clear or deliberately keep the old steps. | Import setup |
-| **A load cut short.** `stop` ends the app even while it is loading data. | `stop` refuses during a load. | Load |
-| **Delete or export during another command's change.** | Both take the project lock. | Import setup |
-| **Failed download counted as loaded.** | A failed load exits `1` and keeps the old data ([#517](https://github.com/PovertyAction/datasure/issues/517), and the same for local files). | Load |
-| **Shared report pages.** The app keeps one set of `output_view_N.py` files for all projects, and opening a project with fewer pages deletes the extras. | Stop sharing the files between projects. | Before check commands |
+| **Lost change.** Import and prep steps read a whole log, change it and write it back. If the app and a command do this together, the later write erases the earlier one. | One lock per project, outside its folder so the folder can still be moved. The shared function takes the lock, **reads from the database again**, changes and writes. A lock alone isn't enough: corrections are cached for 30 seconds, and the Remove prep step window saves the list it read when it opened. | Connect and load |
+| **Busy data.** DuckDB lets one program write at a time, so the other gets an error. Today a command reports it and asks to retry. | Wait up to 5 seconds ([#455](https://github.com/PovertyAction/datasure/pull/455)). This doesn't fix lost changes. | #455, before Connect and load |
+| **Wrong prep step removed.** Step 3 may no longer be the same step if another change came first. | `prep list` shows a code for each step. `prep remove` needs the code and stops if it no longer matches; the app's Remove window must check it too. | Editing |
+| **Dataset half removed.** `remove_dataset` drops the table for a name that differs only in capitals, but keeps the dataset listed. A correct removal keeps its old prep steps and corrections, which a new dataset with that name would pick up. | Require the exact name, and clear or deliberately keep the old steps. | Editing |
+| **A load cut short.** `stop` ends the app even while it is loading data. | `stop` refuses during a load. | Connect and load |
+| **Delete or export during another command's change.** | Both take the project lock. | Connect and load |
+| **Failed download counted as loaded.** | A failed load exits `1` and keeps the old data ([#517](https://github.com/PovertyAction/datasure/issues/517), and the same for local files). | Connect and load |
+| **Shared report pages.** The app keeps one set of `output_view_N.py` files for all projects, and opening a project with fewer pages deletes the extras. | Stop sharing the files between projects. | Before commands that add check pages |
 
 An app that wasn't started with this version's `datasure` command, such as an
 older or hosted copy, isn't detected. Close it before deleting a project.
@@ -262,18 +262,24 @@ older or hosted copy, isn't detected. Close it before deleting a project.
 | `stop` | Built | Stop the app |
 | `commands` | Built | List every command |
 | `help` | Built | Explain a command |
-| `connection add`, `list`, `test`, `remove` | Import setup | SurveyCTO servers |
-| `connection list-forms` | Import setup | List a server's forms |
-| `dataset add file`, `dataset add scto` | Import setup | Add a dataset |
-| `dataset list`, `edit`, `remove` | Import setup | Manage datasets |
-| `dataset set-dictionary` | Import setup | Choose a dataset's data dictionary |
-| `dataset load`, `show` | Load | Load data and preview it |
-| `prep list` | Prep | List a dataset's prep steps |
-| `prep add column`, `transform`, `rename`, `drop-columns`, `drop-rows` | Prep | Add a prep step |
-| `prep remove` | Prep | Take a prep step away |
+| `connection add`, `list`, `test`, `remove` | Connect and load | SurveyCTO servers |
+| `connection list-forms` | Connect and load | List a server's forms |
+| `dataset load`, `show` | Connect and load | Load data and preview it |
+| `dataset add file`, `dataset add scto` | Editing | Add a dataset |
+| `dataset list`, `edit`, `remove` | Editing | Manage datasets |
+| `dataset set-dictionary` | Editing | Choose a dataset's data dictionary |
+| `prep list` | Editing | List a dataset's prep steps |
+| `prep add column`, `transform`, `rename`, `drop-columns`, `drop-rows` | Editing | Add a prep step |
+| `prep remove` | Editing | Take a prep step away |
 
-After prep, in order: checks, results, corrections, backchecks. Each is its own
-pull request and adds its names here first.
+The planned pull requests, in order:
+
+1. **Connect and load.** Sign in to SurveyCTO and refresh data without the app.
+2. **Results.** Read the check results: what is wrong with today's data. Its
+   command names are still to be agreed.
+3. **Editing.** Change one dataset or prep step. It comes after results because
+   `project apply` can already make these changes from a file.
+4. **Corrections**, then **backchecks**.
 
 ### To agree on #526
 
