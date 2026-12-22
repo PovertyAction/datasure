@@ -30,7 +30,7 @@ from datasure.processing.prep import (
     _reapply_all_actions,
     prep_apply_action,
 )
-from datasure.utils.prep_utils import PrepActionResult
+from datasure.utils.prep_utils import PrepActionResult, PrepDescriptions
 
 
 @pytest.fixture(autouse=True)
@@ -1240,24 +1240,87 @@ class TestTransformColumnsOperation:
         prep_args = PrepActionResult(
             action="transform column(s)",
             source_columns=["text"],
-            method="replace by replacing",
+            method="replace",
             value=["hello", "hi"],
         )
         result, _ = op.execute(data, prep_args)
         assert result["text"].to_list() == ["hi world", "hi there"]
 
-    def test_string_replace_bad_value(self):
+    def test_string_replace_is_literal_and_replaces_all(self):
+        """The text is matched exactly, everywhere it appears."""
+        op = TransformColumnsOperation()
+        data = pl.DataFrame({"text": ["1.2.3", "abc", "", None]})
+        prep_args = PrepActionResult(
+            action="transform column(s)",
+            source_columns=["text"],
+            method="replace",
+            value=[".", "$1"],
+        )
+        result, _ = op.execute(data, prep_args)
+        assert result["text"].to_list() == ["1$12$13", "abc", "", None]
+
+    @pytest.mark.parametrize("value", [["only_one"], ["", "x"], []])
+    def test_string_replace_bad_value(self, value):
         """Test String replace bad value."""
         op = TransformColumnsOperation()
         data = pl.DataFrame({"text": ["hello"]})
         prep_args = PrepActionResult(
             action="transform column(s)",
             source_columns=["text"],
-            method="replace by replacing",
-            value=["only_one"],
+            method="replace",
+            value=value,
         )
-        with pytest.raises(ValidationError, match="Invalid replace format"):
+        with pytest.raises(ValidationError, match="needs two values"):
             op.execute(data, prep_args)
+
+    # --- Strip ---
+
+    def test_strip(self):
+        """Strip removes the characters from both ends and keeps the middle."""
+        op = TransformColumnsOperation()
+        data = pl.DataFrame({"text": ["#-a-#b-#", "ab", "##", None]})
+        prep_args = PrepActionResult(
+            action="transform column(s)",
+            source_columns=["text"],
+            method="strip",
+            value=["#-"],
+        )
+        result, _ = op.execute(data, prep_args)
+        assert result["text"].to_list() == ["a-#b", "ab", "", None]
+
+    @pytest.mark.parametrize("value", [None, [], [""]])
+    def test_strip_bad_value(self, value):
+        """Strip without characters is an error, not a silent trim."""
+        op = TransformColumnsOperation()
+        data = pl.DataFrame({"text": ["a"]})
+        prep_args = PrepActionResult(
+            action="transform column(s)",
+            source_columns=["text"],
+            method="strip",
+            value=value,
+        )
+        with pytest.raises(ValidationError, match="needs one value"):
+            op.execute(data, prep_args)
+
+    @pytest.mark.parametrize("method", list(PrepDescriptions.STRING_FUNCTIONS))
+    def test_every_text_function_the_form_offers_runs(self, method):
+        """The form's options come from STRING_FUNCTIONS, so none may be unknown."""
+        values = {
+            "replace": ["2026", "2025"],
+            "strip": ["2"],
+            "substring": [0, 4],
+            "extract pattern": ["([0-9]+)"],
+        }
+        op = TransformColumnsOperation()
+        data = pl.DataFrame({"text": ["2026-01-02", "2026-01-03"]})
+        prep_args = PrepActionResult(
+            action="transform column(s)",
+            source_columns=["text"],
+            method=method,
+            value=values.get(method, []),
+        )
+        result, _ = op.execute(data, prep_args)
+        assert result.height == 2
 
     # --- Substring ---
 

@@ -928,6 +928,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Prep: replace and strip failed on text columns**: the form saves the step
+  as `replace`, but `TransformColumnsOperation` only knew `replace by
+  replacing`, and `strip` had no implementation, so both raised "Unknown
+  transformation function". `replace` now replaces every occurrence of the
+  exact text (no regex), as the Stata replication script already did, and
+  `strip` asks for the characters to remove. Both are translated in the
+  Python and Stata replication scripts
 - **Configuration setup with several SurveyCTO servers** (#513): the setup
   step drew `SurveyCTOUI.render_login_form` once per server, and its widgets
   had no keys, so a second server raised Streamlit's duplicate-element error.

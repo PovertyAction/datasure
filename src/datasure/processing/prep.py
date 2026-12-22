@@ -575,8 +575,12 @@ class TransformColumnsOperation(PrepOperation):
             return data.to_dummies(columns=[column_name])
 
         # String replacement
-        if func_name.startswith("replace by replacing"):
+        if func_name == PrepOperations.replace.value:
             return self._apply_string_replace(data, column_name, value)
+
+        # Character stripping
+        if func_name == PrepOperations.strip.value:
+            return self._apply_strip(data, column_name, value)
 
         # Substring extraction
         if func_name == "substring":
@@ -624,15 +628,31 @@ class TransformColumnsOperation(PrepOperation):
         column_name: str,
         value: list[str],
     ) -> pl.DataFrame:
-        """Apply string replacement."""
-        if len(value) != 2:
+        """Replace every occurrence of a text, matched exactly (not as a regex)."""
+        if len(value) != 2 or not value[0]:
             raise ValidationError(
-                "Invalid replace format. Expected 'replace by replacing X with Y'"
+                "'replace' needs two values: the text to find and its replacement."
             )
 
         old_text, new_text = value
         return data.with_columns(
-            pl.col(column_name).str.replace(old_text, new_text).alias(column_name)
+            pl.col(column_name)
+            .str.replace_all(old_text, new_text, literal=True)
+            .alias(column_name)
+        )
+
+    def _apply_strip(
+        self,
+        data: pl.DataFrame,
+        column_name: str,
+        value: list[str],
+    ) -> pl.DataFrame:
+        """Remove any of the given characters from both ends of each value."""
+        if len(value) != 1 or not value[0]:
+            raise ValidationError("'strip' needs one value: the characters to remove.")
+
+        return data.with_columns(
+            pl.col(column_name).str.strip_chars(value[0]).alias(column_name)
         )
 
     def _apply_substring(

@@ -510,6 +510,10 @@ Convert or modify existing column data:
   - Example: "2025-01-15 10:30:00" → datetime object
 - **String to Uppercase**: Convert all text to uppercase
 - **String to Lowercase**: Convert all text to lowercase
+- **Replace**: Replace every occurrence of a text with another text
+  - The text is matched exactly, including case; it isn't a regex
+- **Strip**: Remove characters you choose from the start and end of the text
+  - Example: stripping `#-` turns `#-A-12-#` into `A-12`
 - **Extract Pattern**: Extract specific patterns from text
   - Example: Extract phone numbers, IDs, codes
 - **Mathematical Operations**: Add, subtract, multiply, divide numeric values

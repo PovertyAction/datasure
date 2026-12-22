@@ -308,11 +308,17 @@ def _py_transform_column(args: dict, _desc: str) -> list[str]:
     if method == "get dummies":
         return [f"df = df.to_dummies(columns=[{col_src}])"]
 
-    if method.startswith("replace by replacing") and len(values) >= 2:
+    if method == "replace" and len(values) >= 2:
         old, new = values[0], values[1]
         return [
             f"df = df.with_columns(pl.col({col_src})"
-            f".str.replace({old!r}, {new!r}).alias({col_src}))"
+            f".str.replace_all({old!r}, {new!r}, literal=True).alias({col_src}))"
+        ]
+
+    if method == "strip" and values:
+        return [
+            f"df = df.with_columns(pl.col({col_src})"
+            f".str.strip_chars({values[0]!r}).alias({col_src}))"
         ]
 
     if method == "substring" and len(values) >= 2:

@@ -225,6 +225,16 @@ class TestTransformMatchesApp:
         result = _assert_same_as_app(tmp_path, raw, self._step(column, "to string"))
         assert result.schema[column] == pl.String
 
+    @pytest.mark.parametrize(
+        ("method", "value"),
+        [("replace", [".", "$1"]), ("replace", ['"', "'"]), ("strip", ['-."'])],
+    )
+    def test_replace_and_strip(self, tmp_path, method, value):
+        raw = pl.DataFrame({"code": ['-a.b.c."', "plain", None]})
+        step = self._step("code", method) | {"value": value}
+        result = _assert_same_as_app(tmp_path, raw, step)
+        assert result["code"][0] != raw["code"][0]
+
     def test_to_number(self, tmp_path):
         raw = pl.DataFrame({"n": ["1", "20", None]})
         result = _assert_same_as_app(tmp_path, raw, self._step("n", "to number"))
