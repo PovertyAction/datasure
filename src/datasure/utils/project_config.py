@@ -66,6 +66,7 @@ from datasure.utils.duckdb_utils import (
     duckdb_table_exists,
     missing_codes_table_name,
 )
+from datasure.utils.import_log import import_log_lock
 from datasure.utils.names import (
     NAME_MAX_LENGTH,
     STORED_NAME,
@@ -492,14 +493,15 @@ class ConfigApplyResult:
 
 def _append_import_log_row(project_id: str, entry: dict) -> None:
     """Append one row to the project's import_log table."""
-    import_log = duckdb_get_table(project_id, alias="import_log", db_name="logs")
-    new_row = pl.DataFrame([entry])
-    updated = (
-        pl.concat([import_log, new_row], how="diagonal")
-        if not import_log.is_empty()
-        else new_row
-    )
-    duckdb_save_table(project_id, updated, alias="import_log", db_name="logs")
+    with import_log_lock(project_id):
+        import_log = duckdb_get_table(project_id, alias="import_log", db_name="logs")
+        new_row = pl.DataFrame([entry])
+        updated = (
+            pl.concat([import_log, new_row], how="diagonal")
+            if not import_log.is_empty()
+            else new_row
+        )
+        duckdb_save_table(project_id, updated, alias="import_log", db_name="logs")
 
 
 def _seed_prep_log(project_id: str, alias: str, steps: list[dict]) -> None:

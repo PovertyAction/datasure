@@ -6,12 +6,17 @@ Shared by the Start page and the command line, so both make the same changes.
 import contextlib
 import hashlib
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import datetime
 from pathlib import Path
 
 from datasure.utils.cache_utils import get_cache_path
-from datasure.utils.project_registry import file_lock, read_registry, update_registry
+from datasure.utils.project_registry import (
+    file_lock,
+    read_registry,
+    try_lock,
+    update_registry,
+)
 
 PROJECTS_FILE: str = "projects.json"
 TRASH_DIR: str = ".trash"
@@ -84,6 +89,29 @@ def check_project_list() -> None:
 def _one_at_a_time() -> contextlib.AbstractContextManager:
     """Make create, delete and restore wait for each other."""
     return file_lock(get_cache_path("projects-change"))
+
+
+@contextlib.contextmanager
+def _held(project_id: str) -> Iterator[None]:
+    """Keep other commands from changing, moving or replacing the project."""
+    # Beside the project's folder, not in it, so the folder can still be moved
+    lock = try_lock(get_cache_path(f"{project_id}.lock"))
+    if lock is None:
+        raise ProjectError(
+            "Another command is changing this project, so this one did nothing. "
+            "Try again when it has finished."
+        )
+    with lock:
+        yield
+
+
+@contextlib.contextmanager
+def hold_project(project_id: str) -> Iterator[None]:
+    """Hold a project while changing it, so it can't be deleted meanwhile."""
+    with _held(project_id):
+        if project_id not in load_projects() or not get_cache_path(project_id).exists():
+            raise ProjectError("The project was deleted in the meantime.")
+        yield
 
 
 def update_projects(mutate: Callable[[dict], bool]) -> bool:
@@ -197,7 +225,7 @@ def trash_project(project_id: str) -> Path | None:
     again after an interruption finishes the job. Returns None if the folder
     was already gone and isn't in the trash.
     """
-    with _one_at_a_time():
+    with _held(project_id), _one_at_a_time():
         info = load_projects().get(project_id)
         if info is None:
             raise ProjectError(f"Project {project_id} was already deleted.")
@@ -249,7 +277,7 @@ def swap_project_folder(project_id: str, new_folder: Path, expected: dict) -> Pa
     change is lost. After an interruption, ``restore_project`` brings back the
     old folder.
     """
-    with _one_at_a_time():
+    with _held(project_id), _one_at_a_time():
         info = load_projects().get(project_id)
         folder = get_cache_path(project_id)
         if info is None or not folder.exists() or folder_state(folder) != expected:

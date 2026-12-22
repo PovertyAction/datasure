@@ -89,6 +89,8 @@ src/datasure/
 │                           #   Start page and the CLI (no Streamlit)
 │   ├── project_apply.py    #   `project apply`: run a setup file on a copy of the
 │                           #   project, then swap the copy in (CLI only)
+│   ├── surveycto_setup.py  #   `connection` and `dataset add scto`: sign in, list
+│                           #   forms, add one and load it (CLI only)
 │   ├── app_server.py       #   Find, start and stop running apps for the CLI:
 │                           #   each holds a lock in cache/apps (no Streamlit)
 │   ├── column_references.py #  Where check settings/corrections use columns (no Streamlit)

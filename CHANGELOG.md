@@ -29,6 +29,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the trash. Unlike the app's import, it can replace existing prep steps and
   pages. `project export` leaves corrections and backcheck decisions out unless
   `--with-corrections` is given; the app's export is unchanged
+- **SurveyCTO from the command line** (#526, `utils/surveycto_setup.py`):
+  `datasure connection add/list/list-forms/remove` and `datasure dataset add
+  scto FORM_ID`, which adds a form and downloads its data. The password is
+  typed at a hidden prompt or read with `--password-stdin`, tried, and saved in
+  the keyring only if it works. A failed download adds nothing. Changes to a
+  project's dataset list and connections, from the app or a command, now take
+  turns under a lock, so neither erases the other's
 - **Project Overview** (#432, `overview/settings.py`, `overview/builder.py`,
   `views/project_overview_view.py`): an opt-in page, registered first under
   "DQA Reports" in `app.py` when `SummaryReportSettings.shows_overview`

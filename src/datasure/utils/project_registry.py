@@ -28,6 +28,7 @@ import tempfile
 from collections.abc import Callable, Iterator
 from datetime import datetime
 from pathlib import Path
+from typing import IO
 
 if sys.platform == "win32":
     import msvcrt
@@ -70,6 +71,24 @@ def file_lock(projects_file: Path) -> Iterator[None]:
                 yield
             finally:
                 fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+def try_lock(path: Path) -> IO[bytes] | None:
+    """Lock a file without waiting; None if another process holds it.
+
+    Closing the returned file drops the lock.
+    """
+    fh = open(path, "a+b")  # noqa: SIM115
+    try:
+        if sys.platform == "win32":
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return None
+    return fh
 
 
 def _read_unlocked(projects_file: Path) -> dict:

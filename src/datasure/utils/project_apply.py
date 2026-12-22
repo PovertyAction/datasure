@@ -46,6 +46,7 @@ from datasure.utils.duckdb_utils import (
     duckdb_remove_table,
     duckdb_save_table,
 )
+from datasure.utils.import_log import record_load
 from datasure.utils.names import STORED_NAME, name_id, validation_message
 from datasure.utils.onboarding_utils import build_demo_datasets
 from datasure.utils.projects import ProjectError, folder_state, swap_project_folder
@@ -252,9 +253,9 @@ def _load_data(
             continue
         if ds.source == "SurveyCTO" and ds.server in signed_out:
             reason = (
-                f"needs a sign-in to the SurveyCTO server '{ds.server}'. Open the "
-                "project in the app, choose Import Data > Add connection, then "
-                "run this again."
+                f"needs a sign-in to the SurveyCTO server '{ds.server}'. Run "
+                f"'datasure connection add {ds.server} --username EMAIL' for this "
+                "project, then run this again."
             )
         elif not (reason := alias_clash(ds.alias.strip(), names)):
             reason = _load_dataset(project_id, ds, inputs, setups)
@@ -336,6 +337,7 @@ def _load_dataset(
         return f"couldn't be loaded: {e}"
     if not _rows(project_id, ds.alias.strip()):
         return "has no rows yet, so the rest can't be tested."
+    record_load(project_id, ds.alias.strip())
     return None
 
 

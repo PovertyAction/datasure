@@ -13,7 +13,13 @@ from datasure.processing.corrections import CorrectionProcessor
 
 # Loaded here, before any test runs: conftest fakes the DuckDB functions during
 # tests, and a module first loaded then would keep the fakes.
-from datasure.utils import app_server, project_apply, project_config, projects
+from datasure.utils import (
+    app_server,
+    import_log,
+    project_apply,
+    project_config,
+    projects,
+)
 from datasure.utils.config_utils import ConfigurationService
 from datasure.utils.duckdb_utils import duckdb_get_table
 
@@ -138,6 +144,11 @@ class TestApplyToAnEmptyProject:
         assert corrected["age"].to_list() == [30, 20]
         assert ConfigurationService(ENDLINE).get_page_names() == ["HFC"]
         assert _no_copies_left(folder)
+
+    def test_the_app_shows_when_the_data_was_loaded(self, apply):
+        apply(_setup(), NEW)
+        info = import_log.get_load_info(ENDLINE, ["survey"])["survey"]
+        assert info.loaded_at is not None
 
     def test_an_export_sets_up_another_project_the_same(self, apply, run):
         apply(_setup(corrections={"survey": [FIX_AGE]}), NEW)

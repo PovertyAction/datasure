@@ -4,8 +4,10 @@ This module provides secure credential storage for DataSure, replacing
 plaintext JSON credential storage with OS-level secure storage.
 """
 
+import functools
 import json
 import logging
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +15,7 @@ import keyring
 from keyring.errors import KeyringError, PasswordDeleteError
 
 from .cache_utils import get_cache_path
+from .project_registry import file_lock
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +100,21 @@ def _get_metadata_path(project_id: str) -> Path:
     return get_cache_path(project_id, "settings", CREDENTIAL_METADATA_FILE)
 
 
+def _one_writer(change: Callable) -> Callable:
+    """Run a function whose first argument is the project under a lock.
+
+    It reads, changes and saves the list of sign-ins, so two at once would
+    lose one.
+    """
+
+    @functools.wraps(change)
+    def _locked(project_id: str, *args, **kwargs):
+        with file_lock(get_cache_path(f"{project_id}-connections")):
+            return change(project_id, *args, **kwargs)
+
+    return _locked
+
+
 def store_mapbox_token(token: str) -> None:
     """Save the Mapbox API token in the system keyring.
 
@@ -132,6 +150,7 @@ def retrieve_mapbox_token() -> str | None:
         return None
 
 
+@_one_writer
 def store_scto_credentials(
     project_id: str,
     username: str,
@@ -342,6 +361,7 @@ def _keyring_password_absent(service_name: str, username: str) -> bool:
         return False
 
 
+@_one_writer
 def delete_stored_credentials(
     project_id: str, server: str, credential_type: str = "scto_login"
 ) -> dict[str, Any]:

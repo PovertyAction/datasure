@@ -138,7 +138,8 @@ It does not include survey data or remembered filters.
 You can also do this from the command line, with `datasure project export` and
 `datasure project apply`. There, a file is tested before anything changes, it can
 replace parts of an existing setup, and corrections are left out unless you ask
-for them. See [Sharing a setup](CLI.md#sharing-a-setup).
+for them. See [Sharing a setup](CLI.md#sharing-a-setup). To sign in to SurveyCTO
+from the command line, use `datasure connection add`.
 
 Corrections and back check mismatch attributions are record-level decisions:
 they apply to particular submissions rather than to the setup. The **Include

@@ -15,12 +15,13 @@ import pytest
 from datasure import cli_commands
 from datasure.cli import main
 from datasure.cli_commands import COMMANDS, GROUPS, VERBS, _all_args
-from datasure.utils import app_server, projects
+from datasure.utils import app_server, projects, surveycto_setup
 
 # Loaded here, before any test runs: conftest fakes the DuckDB functions during
 # tests, and a module first loaded then would keep the fakes.
 from datasure.utils.config_utils import ConfigurationService  # noqa: F401
 from datasure.utils.project_config import parse_project_config
+from datasure.utils.project_registry import try_lock
 
 
 @pytest.fixture(autouse=True)
@@ -93,7 +94,8 @@ class TestNoTwoCommandsCanBeConfused:
         assert not {c.path[0] for c in COMMANDS if len(c.path) == 1} & set(GROUPS)
 
     def test_only_listed_verbs(self):
-        assert {c.path[-1] for c in COMMANDS} == set(VERBS)
+        # The second word, as in "dataset add scto", or the only one
+        assert {c.path[:2][-1] for c in COMMANDS} == set(VERBS)
 
     def test_delete_is_only_for_projects(self):
         assert [c.path for c in COMMANDS if c.path[-1] == "delete"] == [
@@ -542,7 +544,7 @@ class TestReviewFindings:
         read, others = cli_commands._read_current, []
 
         def _read(path):
-            others.append(app_server._try_lock(cache / "cli.json.lock"))
+            others.append(try_lock(cache / "cli.json.lock"))
             return read(path)
 
         monkeypatch.setattr(cli_commands, "_read_current", _read)
@@ -596,6 +598,31 @@ class TestJsonIsAContract:
                     "warning",
                 },
             ),
+            (
+                "connection add other --username me@example.org -p First",
+                {"name", "id", "server", "username", "forms"},
+            ),
+            ("connection list -p First", {"server", "username"}),
+            ("connection list-forms -p First", {"form_id", "title", "encrypted"}),
+            (
+                "connection remove ipa -p First --yes",
+                {"name", "id", "server", "username"},
+            ),
+            (
+                "dataset add scto baseline -p First",
+                {
+                    "name",
+                    "id",
+                    "dataset",
+                    "server",
+                    "form_id",
+                    "title",
+                    "encrypted",
+                    "added",
+                    "rows",
+                    "warning",
+                },
+            ),
             ("open -p First", {"name", "id", "url", "started"}),
             ("stop", {"stopped", "port"}),
             (
@@ -621,9 +648,26 @@ class TestJsonIsAContract:
         app = {"pid": 1, "host": "localhost", "port": 8501}
         monkeypatch.setattr("webbrowser.open", lambda url: True)
         monkeypatch.setattr(app_server, "find_or_start_app", lambda port: (app, True))
+        self._fake_surveycto(monkeypatch)
         result = run_json(line)
         for row in result if isinstance(result, list) else [result]:
             assert set(row) == fields
+
+    @staticmethod
+    def _fake_surveycto(monkeypatch):
+        """Connect every project to one server with one form."""
+        form = {"form_id": "baseline", "title": "Baseline", "encrypted": False}
+        fakes = {
+            "connections": lambda pid: {"ipa": "me@example.org"},
+            "check_new_connection": lambda *args: None,
+            "add_connection": lambda *args: 1,
+            "remove_connection": lambda *args: None,
+            "list_forms": lambda *args: [form],
+            "_load_new_form": lambda *args: (2, None),
+        }
+        for name, fake in fakes.items():
+            monkeypatch.setattr(surveycto_setup, name, fake)
+        monkeypatch.setattr(cli_commands, "_read_password", lambda args: "x")
 
     def test_every_command_is_covered(self):
         marks = type(self).test_fields.pytestmark

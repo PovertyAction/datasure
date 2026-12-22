@@ -20,16 +20,10 @@ import sys
 import time
 import urllib.request
 from collections.abc import Iterator
-from pathlib import Path
 from typing import IO
 
 from datasure.utils.cache_utils import get_cache_path
-from datasure.utils.project_registry import file_lock
-
-if sys.platform == "win32":
-    import msvcrt
-else:
-    import fcntl
+from datasure.utils.project_registry import file_lock, try_lock
 
 DEFAULT_PORT = 8501
 _START_TIMEOUT_SECONDS = 60
@@ -38,28 +32,13 @@ _START_TIMEOUT_SECONDS = 60
 _held_lock: IO[bytes] | None = None
 
 
-def _try_lock(path: Path) -> IO[bytes] | None:
-    """Lock a file without waiting; None if another process holds it."""
-    fh = open(path, "a+b")  # noqa: SIM115
-    try:
-        if sys.platform == "win32":
-            fh.seek(0)
-            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        fh.close()
-        return None
-    return fh
-
-
 def register_app(host: str, port: int) -> None:
     """Record this process as a running app until it ends."""
     global _held_lock
     folder = get_cache_path("apps")
     with file_lock(folder):
         folder.mkdir(exist_ok=True)
-        _held_lock = _try_lock(folder / f"{os.getpid()}.lock")
+        _held_lock = try_lock(folder / f"{os.getpid()}.lock")
         (folder / f"{os.getpid()}.json").write_text(
             json.dumps({"pid": os.getpid(), "host": host, "port": port})
         )
@@ -70,7 +49,7 @@ def _list_apps() -> list[dict]:
     apps = []
     for lock_file in sorted(get_cache_path("apps").glob("*.lock")):
         record = lock_file.with_suffix(".json")
-        lock = _try_lock(lock_file)
+        lock = try_lock(lock_file)
         if lock is None:
             apps.append(json.loads(record.read_text()))
         else:

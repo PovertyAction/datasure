@@ -29,8 +29,8 @@ exist so that no two commands can be mistaken for each other:
    there in the same pull request. There are no aliases or second spellings.
 2. **One verb, one meaning, everywhere.** Verbs come from `VERBS` in
    `cli_commands.py`. Add a verb only if none there fits, and state its meaning.
-3. **`delete` is only for whole projects.** Anything smaller uses `remove`
-   (planned), so a mistyped group can't turn a small change into a lost project.
+3. **`delete` is only for whole projects.** Anything smaller uses `remove`,
+   so a mistyped group can't turn a small change into a lost project.
 4. **Group names are singular:** `project`, `dataset`, `prep`. `projects list`
    is an error, not a second way to type it.
 5. **Names can't be shortened.** `project del` and `--y` are errors. A typo gets
@@ -73,8 +73,8 @@ Each command declares an `effect`, shown by `datasure commands`:
   brings it back. Deleting in the app is permanent.
 - Nothing is overwritten silently. Creating something that exists is an error,
   and replacing a file needs `--force`.
-- Planned commands that add one thing also take `-n`/`--dry-run`. `project apply`
-  doesn't need it, because without `--yes` it only tests.
+- Commands that add a dataset or a prep step also take `-n`/`--dry-run`.
+  `project apply` doesn't need it, because without `--yes` it only tests.
 
 ## Choosing the project
 
@@ -112,12 +112,11 @@ whole computer. Commands say so when they use a folder's own projects, and
 - An option that would have no effect is an error, as are two that disagree.
 - A damaged project list stops every command. It never looks like "no projects".
 - Anything that takes more than a moment says it has started.
-- Planned, for passwords: a hidden prompt, or `--password-stdin` for scripts.
-  Never an option or an environment variable, because other programs and the
+- Passwords are typed at a hidden prompt, or read with `--password-stdin` in
+  scripts. Never an option or an environment variable, because other programs and the
   terminal's history can show them.
-- Planned, for any prompt: it appears only when a person is at the terminal, and
-  `--no-input` turns it off. Without an answer, the command fails and names the
-  option to use.
+- A prompt appears only when a person is at the terminal. In a script, the
+  command fails and names the option to use, and never waits.
 
 ## Sharing a setup
 
@@ -154,8 +153,8 @@ So the test is the real run, and a project is never left half set up.
   one round's checks are used on the next round's form.
 - **`--yes` can't skip a problem.**
 - A new dataset from a file needs `--data ALIAS=PATH`, and an encrypted form needs
-  `--key ALIAS=PATH`. For SurveyCTO, sign in to the project in the app first,
-  until `connection add` exists.
+  `--key ALIAS=PATH`. For SurveyCTO, connect the project first with
+  `connection add`.
 - A replaced page keeps each person's view settings, and its backcheck decisions
   unless the file has its own.
 
@@ -210,6 +209,9 @@ Two commands can run at once, or a command can run while the app is open.
 | The project changes while a file is being applied | Nothing is applied, and the command says to run it again |
 | `project apply` is interrupted | The project is unchanged. If it stops during the final swap, `project restore` brings the old one back |
 | Applying a file while the app runs | Testing works. With `--yes` it is refused until `datasure stop` |
+| Two commands, or a command and the app, change the dataset list or the connections | Both changes are kept: each reads, changes and saves under a lock |
+| A project is deleted or replaced while a form is added to it | The delete is refused until the form has loaded |
+| `dataset add` fails or is stopped during the download | The dataset is taken off the list again. If the computer stops, it stays listed without data, and `Load data` in the app loads it |
 | Several apps are running | `stop` asks which one |
 | A file is read while being written (current project, app address) | The reader sees the old or the new file, never half of one |
 
@@ -219,12 +221,11 @@ These must be solved in the pull request shown, before its commands ship:
 
 | Risk | Plan | Where |
 | --- | --- | --- |
-| **Lost change.** Import and prep steps read a whole log, change it and write it back. If the app and a command do this together, the later write erases the earlier one. | One lock per project, outside its folder so the folder can still be moved. The shared function takes the lock, **reads from the database again**, changes and writes. A lock alone isn't enough: corrections are cached for 30 seconds, and the Remove prep step window saves the list it read when it opened. | Connect and load |
+| **Lost change.** Prep steps read a whole log, change it and write it back. If the app and a command do this together, the later write erases the earlier one. | One lock per project, as the dataset list has. The shared function takes the lock, **reads from the database again**, changes and writes. A lock alone isn't enough: corrections are cached for 30 seconds, and the Remove prep step window saves the list it read when it opened. | Editing |
 | **Busy data.** DuckDB lets one program write at a time, so the other gets an error. Today a command reports it and asks to retry. | Wait up to 5 seconds ([#455](https://github.com/PovertyAction/datasure/pull/455)). This doesn't fix lost changes. | #455, before Connect and load |
 | **Wrong prep step removed.** Step 3 may no longer be the same step if another change came first. | `prep list` shows a code for each step. `prep remove` needs the code and stops if it no longer matches; the app's Remove window must check it too. | Editing |
 | **Dataset half removed.** `remove_dataset` drops the table for a name that differs only in capitals, but keeps the dataset listed. A correct removal keeps its old prep steps and corrections, which a new dataset with that name would pick up. | Require the exact name, and clear or deliberately keep the old steps. | Editing |
 | **A load cut short.** `stop` ends the app even while it is loading data. | `stop` refuses during a load. | Connect and load |
-| **Delete or export during another command's change.** | Both take the project lock. | Connect and load |
 | **Failed download counted as loaded.** | A failed load exits `1` and keeps the old data ([#517](https://github.com/PovertyAction/datasure/issues/517), and the same for local files). | Connect and load |
 | **Shared report pages.** The app keeps one set of `output_view_N.py` files for all projects, and opening a project with fewer pages deletes the extras. | Stop sharing the files between projects. | Before commands that add check pages |
 
@@ -262,10 +263,13 @@ older or hosted copy, isn't detected. Close it before deleting a project.
 | `stop` | Built | Stop the app |
 | `commands` | Built | List every command |
 | `help` | Built | Explain a command |
-| `connection add`, `list`, `test`, `remove` | Connect and load | SurveyCTO servers |
-| `connection list-forms` | Connect and load | List a server's forms |
+| `connection add` | Built | Connect a project to a SurveyCTO server |
+| `connection list` | Built | List a project's servers |
+| `connection list-forms` | Built | List a server's forms, and show that the password works |
+| `connection remove` | Built | Disconnect a server |
+| `dataset add scto` | Built | Add a SurveyCTO form and load its data |
 | `dataset load`, `show` | Connect and load | Load data and preview it |
-| `dataset add file`, `dataset add scto` | Editing | Add a dataset |
+| `dataset add file` | Editing | Add a dataset from a file |
 | `dataset list`, `edit`, `remove` | Editing | Manage datasets |
 | `dataset set-dictionary` | Editing | Choose a dataset's data dictionary |
 | `prep list` | Editing | List a dataset's prep steps |
@@ -274,7 +278,8 @@ older or hosted copy, isn't detected. Close it before deleting a project.
 
 The planned pull requests, in order:
 
-1. **Connect and load.** Sign in to SurveyCTO and refresh data without the app.
+1. **Connect and load.** Refresh and preview data without the app. Signing in
+   and adding a form are built.
 2. **Results.** Read the check results: what is wrong with today's data. Its
    command names are still to be agreed.
 3. **Editing.** Change one dataset or prep step. It comes after results because

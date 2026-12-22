@@ -8,6 +8,7 @@ without a description, an example or help on an option fails the tests.
 import argparse
 import contextlib
 import difflib
+import getpass
 import json
 import logging
 import os
@@ -38,6 +39,9 @@ VERBS = {
     "list": "Show every item of a kind",
     "show": "Show one item in detail",
     "create": "Make a new, empty item; fails if it exists",
+    "add": "Put something into a project; fails if it is already there",
+    "remove": "Take something out of a project; never a whole project",
+    "list-forms": "Show the forms on a SurveyCTO server",
     "use": "Remember which project later commands work on",
     "export": "Write to a file outside DataSure",
     "apply": "Set up a project from a file; tests it first, and needs --yes to change",
@@ -409,6 +413,154 @@ def _show_apply(row: dict) -> str:
     )
 
 
+def _connect_project(args: argparse.Namespace, *, change: bool) -> tuple[str, dict]:
+    """Return the project's ID and the values that every result starts with."""
+    from datasure.utils.cache_utils import read_only_reason
+
+    project_id, info = _selected_project(args)
+    name = info.get("name", project_id)
+    if change and (reason := read_only_reason(project_id)):
+        raise ProjectError(f"'{name}' was not changed. {reason}")
+    # Failures are reported as errors; without this they also print as log lines
+    logging.getLogger("datasure").addHandler(logging.NullHandler())
+    return project_id, {"name": name, "id": project_id}
+
+
+def _progress(args: argparse.Namespace, text: str) -> None:
+    """Say that something slow has started."""
+    if not args.json:
+        print(text, file=sys.stderr, flush=True)
+
+
+def _person_at_terminal() -> bool:
+    """Whether a prompt can be answered; a script must fail, not wait forever."""
+    if not sys.stdin.isatty():
+        return False
+    if sys.platform != "win32":
+        return True
+    # Windows also calls its empty input, NUL, a terminal. Only a real one has
+    # a console mode.
+    import ctypes
+    import msvcrt
+
+    handle = ctypes.c_void_p(msvcrt.get_osfhandle(sys.stdin.fileno()))
+    mode = ctypes.c_ulong()
+    return bool(ctypes.windll.kernel32.GetConsoleMode(handle, ctypes.byref(mode)))
+
+
+def _read_password(args: argparse.Namespace) -> str:
+    """Read the password from standard input or a hidden prompt."""
+    if args.password_stdin:
+        password = sys.stdin.readline().rstrip("\r\n")
+    elif _person_at_terminal():
+        password = getpass.getpass(f"SurveyCTO password for {args.username}: ")
+    else:
+        raise UsageError(
+            "The password can't be asked for here, because this isn't an "
+            "interactive terminal. Run the command in a terminal window, or use "
+            "--password-stdin in a script."
+        )
+    if not password:
+        raise UsageError("No password was given, so nothing was saved.")
+    return password
+
+
+def _connection_add(args: argparse.Namespace) -> dict:
+    from datasure.utils import surveycto_setup
+
+    project_id, project = _connect_project(args, change=True)
+    surveycto_setup.check_new_connection(project_id, args.server, args.username)
+    password = _read_password(args)
+    _progress(args, f"Signing in to '{args.server}'...")
+    forms = surveycto_setup.add_connection(
+        project_id, args.server, args.username, password
+    )
+    return project | {
+        "server": args.server,
+        "username": args.username,
+        "forms": forms,
+    }
+
+
+def _show_connection_add(row: dict) -> str:
+    return (
+        f"Connected '{row['name']}' to '{row['server']}' as {row['username']}. "
+        f"It has {row['forms']} forms. The password is in your computer's keychain."
+        "\nTo see them: datasure connection list-forms --server "
+        f'{row["server"]} -p "{row["name"]}"'
+    )
+
+
+def _connection_list(args: argparse.Namespace) -> list:
+    from datasure.utils import surveycto_setup
+
+    project_id, _ = _connect_project(args, change=False)
+    saved = surveycto_setup.connections(project_id)
+    return [{"server": s, "username": u} for s, u in sorted(saved.items())]
+
+
+def _connection_list_forms(args: argparse.Namespace) -> list:
+    from datasure.utils import surveycto_setup
+
+    project_id, _ = _connect_project(args, change=False)
+    server, username = surveycto_setup.choose_connection(project_id, args.server)
+    _progress(args, f"Reading the forms on '{server}'...")
+    return surveycto_setup.list_forms(project_id, server, username)
+
+
+def _show_forms(rows: list) -> str:
+    if not rows:
+        return "This account can't see any forms on the server."
+    rows = [r | {"encrypted": "yes" if r["encrypted"] else ""} for r in rows]
+    return _table(rows, ("form_id", "encrypted", "title"))
+
+
+def _connection_remove(args: argparse.Namespace) -> dict:
+    from datasure.utils import surveycto_setup
+
+    project_id, project = _connect_project(args, change=True)
+    server, username = surveycto_setup.choose_connection(project_id, args.server)
+    if not args.yes:
+        raise UsageError(
+            f"This would disconnect '{project['name']}' from '{server}' and "
+            f"forget the password of {username}. Nothing was changed. To go "
+            "ahead, run the same command again with --yes."
+        )
+    surveycto_setup.remove_connection(project_id, server)
+    return project | {"server": server, "username": username}
+
+
+def _add_scto(args: argparse.Namespace) -> dict:
+    from datasure.utils import surveycto_setup
+
+    project_id, project = _connect_project(args, change=True)
+    _progress(
+        args,
+        f"Checking '{args.form}'..."
+        if args.dry_run
+        else f"Adding '{args.form}' and downloading its data...",
+    )
+    key = str(Path(args.private_key).resolve()) if args.private_key else None
+    return project | surveycto_setup.add_form(
+        project_id, args.form, args.server, args.alias, key, args.dry_run
+    )
+
+
+def _show_add_scto(row: dict) -> str:
+    what = f"form '{row['form_id']}' from '{row['server']}'"
+    if row["added"]:
+        text = (
+            f"Added {what} to '{row['name']}' as '{row['dataset']}', with "
+            f'{row["rows"]:,} rows.\nTo see it: datasure open -p "{row["name"]}"'
+        )
+    else:
+        text = (
+            f"This would add {what} to '{row['name']}' as '{row['dataset']}'. "
+            "Nothing was changed. To go ahead, leave out --dry-run."
+        )
+    return f"{text}\nWarning: {row['warning']}" if row["warning"] else text
+
+
 def _delete(args: argparse.Namespace) -> dict:
     from datasure.utils.cache_utils import read_only_reason
     from datasure.utils.secure_credentials import list_stored_credentials
@@ -519,8 +671,9 @@ def _commands(args: argparse.Namespace) -> list:
                     "name": a.options.get("metavar", a.flags[-1])
                     if not a.flags[0].startswith("-")
                     else a.flags[-1],
-                    "required": not a.flags[0].startswith("-")
-                    and a.options.get("nargs") not in ("*", "?"),
+                    "required": a.options.get("nargs") not in ("*", "?")
+                    if not a.flags[0].startswith("-")
+                    else a.options.get("required", False),
                     "help": a.options["help"],
                 }
                 | ({"choices": list(ch)} if (ch := a.options.get("choices")) else {})
@@ -548,6 +701,17 @@ def _help(args: argparse.Namespace) -> dict:
 # --- The commands --- #
 
 _NAME_HELP = "Project name (in quotes if it has spaces) or its 8-character ID"
+
+_SERVER_ARG = _arg(
+    "server",
+    metavar="SERVER",
+    help="Server name: for https://myserver.surveycto.com it is myserver",
+)
+_SERVER_OPTION = _arg(
+    "--server",
+    metavar="SERVER",
+    help="Connected server to use (needed only if the project has several)",
+)
 
 COMMANDS: tuple[Command, ...] = (
     Command(
@@ -727,6 +891,124 @@ COMMANDS: tuple[Command, ...] = (
         ),
     ),
     Command(
+        ("connection", "add"),
+        "Connect a project to a SurveyCTO server",
+        "Sign in to a SurveyCTO server, so the project can load its forms. It "
+        "asks for the password without showing it, tries it, and saves it in "
+        "your computer's keychain only if it works. Each project has its own "
+        "connections. The account needs permission to download data.",
+        (
+            "datasure connection add myserver --username me@example.org",
+            'datasure connection add myserver --username me@example.org -p "Endline"',
+        ),
+        "changes",
+        _connection_add,
+        _show_connection_add,
+        (
+            _SERVER_ARG,
+            _arg(
+                "--username",
+                metavar="EMAIL",
+                required=True,
+                help="Email address of the SurveyCTO account (required)",
+            ),
+            _arg(
+                "--password-stdin",
+                action="store_true",
+                help="Read the password from standard input, for scripts",
+            ),
+        ),
+        uses_project=True,
+    ),
+    Command(
+        ("connection", "list"),
+        "List a project's SurveyCTO servers",
+        "List the SurveyCTO servers a project is connected to, and the account "
+        "used for each. It never shows passwords.",
+        ("datasure connection list", 'datasure connection list -p "Endline" --json'),
+        "reads",
+        _connection_list,
+        lambda rows: (
+            _table(rows, ("server", "username"))
+            if rows
+            else "This project isn't connected to SurveyCTO."
+        ),
+        uses_project=True,
+    ),
+    Command(
+        ("connection", "list-forms"),
+        "List the forms on a SurveyCTO server",
+        "List the forms a connected account can see, with the form ID that "
+        "'datasure dataset add scto' needs. It also shows that the saved "
+        "password still works.",
+        (
+            "datasure connection list-forms",
+            'datasure connection list-forms --server myserver -p "Endline"',
+        ),
+        "reads",
+        _connection_list_forms,
+        _show_forms,
+        (_SERVER_OPTION,),
+        uses_project=True,
+    ),
+    Command(
+        ("connection", "remove"),
+        "Disconnect a project from a SurveyCTO server",
+        "Forget a server's account and password in one project. Its datasets "
+        "keep the data they have, but can't be refreshed until you connect "
+        "again. Without --yes, it only says what would be removed.",
+        ('datasure connection remove myserver -p "Endline" --yes',),
+        "deletes",
+        _connection_remove,
+        lambda row: f"Disconnected '{row['name']}' from '{row['server']}'.",
+        (
+            _SERVER_ARG,
+            _arg("--yes", action="store_true", help="Confirm the removal"),
+        ),
+        uses_project=True,
+    ),
+    Command(
+        ("dataset", "add", "scto"),
+        "Add a SurveyCTO form and load its data",
+        "Add a form from a connected SurveyCTO server to a project, and "
+        "download its data. Connect first with 'datasure connection add'. If "
+        "the form isn't found, its key is wrong or the download fails, nothing "
+        "is added. Media files and server datasets can only be added in the app.",
+        (
+            "datasure dataset add scto baseline_2026",
+            'datasure dataset add scto baseline_2026 --alias survey -p "Endline"',
+            "datasure dataset add scto baseline_2026 --private-key key.pem --dry-run",
+        ),
+        "changes",
+        _add_scto,
+        _show_add_scto,
+        (
+            _arg(
+                "form",
+                metavar="FORM_ID",
+                help="Form ID, from 'datasure connection list-forms'",
+            ),
+            _SERVER_OPTION,
+            _arg(
+                "--alias",
+                metavar="ALIAS",
+                help="Name for the dataset in this project (default: the form ID)",
+            ),
+            _arg(
+                "--private-key",
+                metavar="FILE",
+                help="Private key file (.pem); needed if the form is encrypted",
+            ),
+            _arg(
+                "-n",
+                "--dry-run",
+                action="store_true",
+                help="Check the form, name and key, but change nothing",
+            ),
+        ),
+        uses_project=True,
+    ),
+    Command(
         ("open",),
         "See a project in the app",
         "Open the project in your browser. It uses DataSure if it is already "
@@ -806,7 +1088,13 @@ COMMANDS: tuple[Command, ...] = (
     ),
 )
 
-GROUPS = {"project": "Create, choose, export, delete and restore projects"}
+# A group inside a group is named in full, after the one it is in
+GROUPS = {
+    "project": "Create, choose, export, delete and restore projects",
+    "connection": "Connect a project to SurveyCTO servers",
+    "dataset": "Work with a project's datasets",
+    "dataset add": "Add a dataset to a project",
+}
 
 _PROJECT_ARG = _arg(
     "-p",
@@ -877,9 +1165,12 @@ def add_commands(parser: argparse.ArgumentParser) -> None:
     top = parser.add_subparsers(title="commands", metavar="COMMAND")
     groups = {}
     for name, summary in GROUPS.items():
-        examples = [c.examples[0] for c in COMMANDS if c.path[0] == name]
-        group = top.add_parser(
-            name,
+        outer, _, word = name.rpartition(" ")
+        examples = [
+            c.examples[0] for c in COMMANDS if " ".join(c.path).startswith(f"{name} ")
+        ]
+        group = groups.get(outer, top).add_parser(
+            word,
             help=summary,
             description=_with_examples(f"{summary}.", examples),
             formatter_class=_Help,
@@ -888,7 +1179,7 @@ def add_commands(parser: argparse.ArgumentParser) -> None:
             title="commands", metavar="COMMAND", required=True
         )
     for command in COMMANDS:
-        parent = groups[command.path[0]] if len(command.path) > 1 else top
+        parent = groups.get(" ".join(command.path[:-1]), top)
         sub = parent.add_parser(
             command.path[-1],
             help=command.summary,
