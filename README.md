@@ -226,6 +226,16 @@ datasure --host 0.0.0.0 --port 8080
 datasure --help
 ```
 
+You can also manage projects from the command line. The app shows the same
+projects, so you can switch between the two at any time:
+
+```bash
+datasure project create "Baseline 2026" --use  # create it and make it current
+datasure project list                          # see every project
+datasure open                                  # see the current project in the app
+datasure help                                  # every command, with examples
+```
+
 ## Data Storage and Cache
 
 DataSure automatically manages data storage and caching for optimal performance:

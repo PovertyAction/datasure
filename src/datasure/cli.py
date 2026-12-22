@@ -12,6 +12,16 @@ from pathlib import Path
 
 import streamlit.web.cli as stcli
 
+from datasure.cli_commands import (
+    OVERVIEW,
+    PURPOSE,
+    CommandParser,
+    add_commands,
+    port_number,
+    run_command,
+)
+from datasure.utils.app_server import DEFAULT_PORT, register_app
+
 
 class _SuppressStaticSyncRouteError(logging.Filter):
     """Suppress spurious WinError 123 from Streamlit's static/:sync: routing on Windows.
@@ -32,28 +42,29 @@ class _SuppressStaticSyncRouteError(logging.Filter):
 
 def main():
     """Main CLI entry point for DataSure."""
-    parser = argparse.ArgumentParser(
-        description="DataSure - IPA Data Management System",
+    parser = CommandParser(
+        description=PURPOSE,
+        epilog=OVERVIEW,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    parser.set_defaults(command=None)
 
     parser.add_argument(
         "--host",
-        default="localhost",
         help="Host to bind the server to (default: localhost)",
     )
 
     parser.add_argument(
         "--port",
-        type=int,
-        default=8501,
+        dest="top_port",
+        metavar="PORT",
+        type=port_number,
         help="Port to bind the server to (default: 8501)",
     )
 
     parser.add_argument(
         "--logging",
         type=str,
-        default="info",
         help="Level of logging for Streamlit's internal logger: 'error', 'warning', 'info', or 'debug'. (default: info)",
     )
 
@@ -63,7 +74,26 @@ def main():
         version=f"DataSure {get_version()}",
     )
 
+    parser.add_argument(
+        "-p",
+        "--project",
+        dest="top_project",
+        metavar="NAME",
+        help="Project the command works on, by name or ID",
+    )
+
+    add_commands(parser)
     args = parser.parse_args()
+
+    if args.command is not None:
+        _merge_top_options(parser, args)
+        sys.exit(run_command(args))
+    if args.top_project is not None:
+        parser.error("-p needs a command, for example: datasure -p NAME open")
+
+    host = args.host or "localhost"
+    port = args.top_port or DEFAULT_PORT
+    log_level = args.logging or "info"
 
     # Find the app.py file in the package
     app_path = Path(__file__).parent / "app.py"
@@ -74,29 +104,53 @@ def main():
         sys.exit(1)
 
     # Launch Streamlit with the app.py file
-    browser_address = "localhost" if args.host == "0.0.0.0" else args.host
+    browser_address = "localhost" if host == "0.0.0.0" else host
 
     sys.argv = [
         "streamlit",
         "run",
         str(app_path),
         "--server.address",
-        args.host,
+        host,
         "--server.port",
-        str(args.port),
+        str(port),
         "--browser.serverAddress",
         browser_address,
         "--browser.serverPort",
-        str(args.port),
+        str(port),
         "--browser.gatherUsageStats",
         "false",
         "--logger.level",
-        str(args.logging),
+        str(log_level),
     ]
 
     logging.getLogger("uvicorn.error").addFilter(_SuppressStaticSyncRouteError())
 
+    register_app(host, port)
+
     sys.exit(stcli.main())
+
+
+def _merge_top_options(
+    parser: argparse.ArgumentParser, args: argparse.Namespace
+) -> None:
+    """Apply -p and --port typed before the command; stop on any other option.
+
+    An option that would have no effect, or two that disagree, is an error.
+    """
+    name = " ".join(args.command.path)
+    for option in ("host", "logging"):
+        if getattr(args, option) is not None:
+            parser.error(f"--{option} only applies when starting the app")
+    for option, early in (("project", args.top_project), ("port", args.top_port)):
+        if early is not None:
+            if not hasattr(args, option):
+                parser.error(f"--{option} doesn't apply to '{name}'")
+            if getattr(args, option) not in (None, early):
+                parser.error(f"--{option} was given twice, with different values")
+            setattr(args, option, early)
+    if getattr(args, "project", None) is not None and not args.project.strip():
+        parser.error("-p is empty; give it a project name")
 
 
 def get_version():

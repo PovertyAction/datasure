@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Project commands on the command line** (#526, `cli_commands.py`,
+  `utils/projects.py`, `utils/app_server.py`): `datasure project
+  list/create/use/show/export/delete/restore`, `open`, `stop`, `commands` and
+  `help`. A command works on the project from `-p`, then `DATASURE_PROJECT`,
+  then `project use`, and stops if none is set. Every command takes `--json`
+  and exits 0, 1 (failed) or 2 (mistyped). `project delete` moves the project
+  to `cache/.trash` and needs the app stopped; deleting in the app is still
+  permanent. `open` starts the
+  app in the background or reuses the one running on the same cache. Plain
+  `datasure` still starts the app. The project functions moved out of
+  `views/start_view.py` unchanged. Naming, help and overlap rules are in
+  `docs/CLI.md`
 - **Project Overview** (#432, `overview/settings.py`, `overview/builder.py`,
   `views/project_overview_view.py`): an opt-in page, registered first under
   "DQA Reports" in `app.py` when `SummaryReportSettings.shows_overview`

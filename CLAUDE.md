@@ -15,6 +15,7 @@ behavior changes.
 | Dev setup, code quality, error handling, view UI rules, testing, releases | [CONTRIBUTING.md](CONTRIBUTING.md) |
 | Every available command | `just --list` and the [Justfile](Justfile) |
 | Test/coverage/lint configuration | [pyproject.toml](pyproject.toml), [.pre-commit-config.yaml](.pre-commit-config.yaml) |
+| Command-line design: names, help, overlap rules, planned commands | [docs/CLI.md](docs/CLI.md) |
 | End-user workflow | [docs/USER_GUIDE.md](docs/USER_GUIDE.md) |
 | Known bugs, workarounds, recent fixes | [KNOWN_ISSUES.md](KNOWN_ISSUES.md) |
 | Release candidate testing | [docs/testing/release-test-plan.md](docs/testing/release-test-plan.md) |

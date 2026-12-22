@@ -1,4 +1,3 @@
-import hashlib
 import json
 import logging
 import shutil
@@ -31,16 +30,22 @@ from datasure.utils.project_config import (
     render_project_config_wizard,
 )
 from datasure.utils.project_registry import (
-    read_registry,
     stamp_last_used,
-    update_registry,
+)
+from datasure.utils.projects import (
+    PROJECTS_FILE,
+    get_project_id,
+    load_projects,
+    project_name_problem,
+    save_project,
+    update_projects,
+    valid_project_id,
 )
 from datasure.utils.ui_utils import confirm_dialog, queue_notice, show_queued_notices
 from datasure.utils.update_check import UPDATE_BANNER_DISMISSED_KEY, check_for_update
 
 logger = logging.getLogger(__name__)
 
-PROJECTS_FILE: str = "projects.json"
 UPGRADE_COMMAND: str = "uv tool upgrade datasure"
 
 # The update banner is a solid strip in IPA dark orange (#c8420a): white text
@@ -79,18 +84,6 @@ _UPDATE_BANNER_CSS = f"""<style>
     color: #fff !important;
 }}
 </style>"""
-
-
-def _validate_project_id(project_id: str) -> bool:
-    """Validate project ID to prevent path traversal attacks."""
-    # Project ID should only contain alphanumeric characters
-    return project_id.isalnum() and len(project_id) == 8
-
-
-def get_project_id(project_name: str) -> str:
-    """Generate a unique project ID."""
-    hash_val = hashlib.sha256(project_name.encode()).hexdigest()
-    return hash_val[:8]  # Return the first 8 characters of the hash as the project ID
 
 
 def _non_demo_projects(projects: dict) -> list[tuple[str, dict]]:
@@ -133,80 +126,20 @@ def _project_stats(project_id: str) -> tuple[int, int]:
 
 
 def valid_project_name(project_name: str) -> bool:
-    """Validate the project name."""
-    if not project_name:
-        st.error("Project name cannot be empty.")
-        return False
-    if len(project_name) < 3:
-        st.error("Project name must be at least 3 characters long.")
-        return False
-    if not all(c.isalnum() or c in "-_ " for c in project_name):
-        st.error(
-            "Project name can only contain alphanumeric characters, dash, underscore, and space."
-        )
-        return False
-    return True
-
-
-def load_projects() -> dict:
-    """Load available projects from the registry (``{}`` if missing or corrupt)."""
-    return read_registry(get_cache_path(PROJECTS_FILE))
-
-
-def _now_str() -> str:
-    """Return the current timestamp in the project metadata format."""
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-
-def _update_projects(mutate) -> bool:
-    """Read-modify-write the registry under its lock; see ``update_registry``."""
-    return update_registry(get_cache_path(PROJECTS_FILE), mutate)
-
-
-def save_project(project_name: str, project_id: str):
-    """Save a new project to the local directory."""
-    if not _validate_project_id(project_id):
-        raise ValueError(f"Invalid project ID: {project_id}")
-
-    project_path = get_cache_path(project_id)
-
-    project_info_path = project_path / "settings" / "project_info.json"
-    if not project_path.exists():
-        project_path.mkdir(parents=True, exist_ok=True)
-        (project_path / "data").mkdir(exist_ok=True)
-        (project_path / "settings").mkdir(exist_ok=True)
-        created_at = _now_str()
-        with open(project_info_path, "w") as f:
-            json.dump({"created_at": created_at}, f, indent=4)
-    else:
-        if project_info_path.exists():
-            with open(project_info_path) as f:
-                project_info = json.load(f)
-            created_at = project_info.get("created_at", _now_str())
-        else:
-            created_at = _now_str()
-            with open(project_info_path, "w") as f:
-                json.dump({"created_at": created_at}, f, indent=4)
-    new_project = {
-        "name": project_name,
-        "created_at": created_at,
-        "last_used": _now_str(),
-    }
-
-    def _register(projects: dict) -> bool:
-        projects[project_id] = new_project
-        return True
-
-    _update_projects(_register)
+    """Validate the project name, showing an error if it isn't allowed."""
+    problem = project_name_problem(project_name)
+    if problem:
+        st.error(problem)
+    return problem is None
 
 
 def delete_project(project_id: str):
     """Delete a project from the local directory."""
-    if not _validate_project_id(project_id):
+    if not valid_project_id(project_id):
         st.error(f"Invalid project ID: {project_id}")
         return
 
-    if _update_projects(lambda projects: projects.pop(project_id, None) is not None):
+    if update_projects(lambda projects: projects.pop(project_id, None) is not None):
         project_path = get_cache_path(project_id)
 
         if project_path.exists():

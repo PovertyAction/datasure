@@ -46,8 +46,8 @@ def _corrupt_path(projects_file: Path) -> Path:
 
 
 @contextlib.contextmanager
-def _registry_lock(projects_file: Path) -> Iterator[None]:
-    """Hold an exclusive cross-process lock on the registry.
+def file_lock(projects_file: Path) -> Iterator[None]:
+    """Hold an exclusive cross-process lock, on ``<path>.lock``.
 
     On Windows, ``msvcrt.locking`` retries for about 10 seconds and then
     raises ``OSError``. On POSIX, ``flock`` waits until the lock is free.
@@ -106,7 +106,7 @@ def read_registry(projects_file: Path) -> dict:
     if not projects_file.exists():
         return {}  # nothing to read; don't create a lock file just to look
     try:
-        with _registry_lock(projects_file):
+        with file_lock(projects_file):
             return _read_unlocked(projects_file)
     except json.JSONDecodeError:
         logger.exception("Project registry %s is corrupt", projects_file)
@@ -124,7 +124,7 @@ def update_registry(projects_file: Path, mutate: Callable[[dict], bool]) -> bool
     before the new registry is written, the corrupt file is kept as
     ``<registry>.corrupt`` so it can be recovered by hand.
     """
-    with _registry_lock(projects_file):
+    with file_lock(projects_file):
         corrupt = False
         try:
             projects = _read_unlocked(projects_file)

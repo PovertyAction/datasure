@@ -19,6 +19,9 @@ For contribution workflow, code quality rules, and the release process, see
 src/datasure/
 ├── app.py                  # Streamlit entry point: session state + st.navigation
 ├── cli.py                  # argparse CLI; launches Streamlit (localhost:8501)
+├── cli_commands.py         # Subcommands (project, open, stop, commands, help):
+│                           # COMMANDS drives parsing, help and `commands --json`.
+│                           # Rules and planned commands: docs/CLI.md
 ├── assets/                 # Logos and demo CSV data bundled with the package
 ├── checks/                 # Data quality check modules (one per check type)
 │   ├── catalogue.py        #   Every check on a check page: slug, label,
@@ -82,6 +85,10 @@ src/datasure/
 │   └── enums.py            # Prep action/method enums
 ├── utils/                  # Shared utilities (DuckDB, cache, config, charts,
 │                           # credentials, SurveyCTO API, UI helpers, ...)
+│   ├── projects.py         #   Create, find, trash and restore projects, for the
+│                           #   Start page and the CLI (no Streamlit)
+│   ├── app_server.py       #   Find, start and stop running apps for the CLI:
+│                           #   each holds a lock in cache/apps (no Streamlit)
 │   ├── column_references.py #  Where check settings/corrections use columns (no Streamlit)
 │   ├── correction_form.py  #   Shared correction form used across pages
 │   ├── dataset_list.py     #   Import page dataset list view model (no Streamlit)

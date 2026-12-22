@@ -94,6 +94,13 @@ class TestGetVersion:
         assert result == "unknown"
 
 
+@pytest.fixture(autouse=True)
+def _no_app_record():
+    """Keep the tests from recording themselves as the running app."""
+    with patch("datasure.cli.register_app"):
+        yield
+
+
 class TestMain:
     """Test the main CLI function."""
 
