@@ -187,6 +187,7 @@ class TestTheSkill:
                 "age": [20 + i for i in rows],
                 "land_acre": [2.0 + i % 4 for i in rows][:-1] + [90.0],
                 "gps_latitude": [10 + i / 1000 for i in rows],
+                "home_x": [10 + i / 1000 for i in rows],
                 "gps_longitude": [10 + i % 7 / 1000 for i in rows],
             }
         )
@@ -202,7 +203,7 @@ class TestTheSkill:
             },
             "check_tables": {
                 "outliers": [outliers],
-                "gps_columns": [gps],
+                "gps_columns": [gps, gps | {"alias": "x", "latitude_column": "home_x"}],
                 "backchecks": [backchecks],
             },
         }
@@ -223,4 +224,10 @@ class TestTheSkill:
         _, shown = run("report show HFC -p Farms")
         states = {c["check"]: c["state"] for c in shown["checks"]}
         assert [states[c] for c in ("outliers", "gps", "backchecks")] == ["flagged"] * 3
-        assert _columns(run("dataset show survey -p Farms")[1]).keys() >= {"age"}
+        columns = _columns(run("dataset show survey -p Farms")[1])
+        assert columns["age"]["min"] == 20
+        # Its name says nothing, but the report uses it as a location
+        assert (columns["home_x"]["may_identify"], columns["home_x"]["min"]) == (
+            True,
+            None,
+        )

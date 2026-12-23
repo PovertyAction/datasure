@@ -5,12 +5,15 @@ skip logic, constraint) with a summary of the data the checks read. It gives
 totals only, and nothing about the values of a column that may identify someone.
 """
 
+import math
+
 import polars as pl
 
 from datasure.checks.descriptive import compute_summary_stats
 from datasure.checks.gpschecks.compute import find_gps_columns
 from datasure.checks.page_loading import load_data_with_fallback
 from datasure.processing.data_dictionary import DataDictionary, dataset_dictionary
+from datasure.utils.column_references import find_page_references
 from datasure.utils.config_utils import ConfigurationService
 from datasure.utils.duckdb_utils import duckdb_get_aliases, load_missing_codes_from_db
 from datasure.utils.missing_codes import codes_by_label
@@ -41,7 +44,18 @@ def show_dataset(project_id: str, alias: str, column: str | None = None) -> dict
     dictionary = dataset_dictionary(project_id, alias)
     questions = _questions(dictionary) if dictionary else {}
     names = [column] if column else data.columns
-    for name in find_gps_columns(data.select(names)):
+    reports = [
+        row["page_name"]
+        for row in ConfigurationService(project_id).get_all_configurations().to_dicts()
+        if alias in (row["survey_data_name"], row.get("backcheck_data_name"))
+    ]
+    locations = {
+        ref.column
+        for report in reports
+        for ref in find_page_references(project_id, alias, report)
+        if ref.detail.startswith("GPS check")
+    }
+    for name in locations.union(find_gps_columns(data.select(names))):
         # Where a home is identifies the family, even if no form says so
         questions[name] = questions.get(name, _NO_QUESTION) | {"may_identify": True}
     summaries = _summaries(data.select(names), codes)
@@ -49,13 +63,7 @@ def show_dataset(project_id: str, alias: str, column: str | None = None) -> dict
         "dataset": alias,
         "rows": data.height,
         "dictionary": dictionary.mode if dictionary else None,
-        "reports": [
-            row["page_name"]
-            for row in ConfigurationService(project_id)
-            .get_all_configurations()
-            .to_dicts()
-            if alias in (row["survey_data_name"], row.get("backcheck_data_name"))
-        ],
+        "reports": reports,
         "missing_codes": [
             {"label": label, "codes": list(values)}
             for label, values in codes_by_label(codes).items()
@@ -143,7 +151,7 @@ def _summaries(data: pl.DataFrame, codes: pl.DataFrame) -> dict[str, dict]:
 
 
 def _finite(value: float | None) -> float | None:
-    return None if value is None or value != value else value
+    return None if value is None or math.isnan(value) else value
 
 
 def _holds(kind: pl.DataType) -> str:

@@ -195,7 +195,7 @@ column's question, type, choices, skip logic and limits, and a summary of its an
   null when the rule can't be worked out.
 - **It prints totals, never single answers.** A column that may identify someone
   (`may_identify`) has no numbers. The form marks these columns; columns that look like a
-  location are always marked. Without a form, nothing else is, and the smallest and
+  location, or that a report's GPS settings use, are always marked. Without a form, nothing else is, and the smallest and
   largest values are still real answers.
 
 The [`choose-checks`](../.claude/skills/choose-checks/SKILL.md) skill guides an agent
