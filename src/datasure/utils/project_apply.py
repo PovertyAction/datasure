@@ -51,6 +51,7 @@ from datasure.utils.import_log import record_load
 from datasure.utils.names import STORED_NAME, name_id, validation_message
 from datasure.utils.onboarding_utils import build_demo_datasets
 from datasure.utils.projects import ProjectError, folder_state, swap_project_folder
+from datasure.utils.report_fields import DATASET_FIELDS
 from datasure.utils.report_results import report_problems
 from datasure.utils.report_setup import field_problems
 from datasure.utils.view_state import VIEW_STATE_KEY, read_settings, write_settings
@@ -226,7 +227,7 @@ def _other_reports(
         row["page_name"]
         for row in ConfigurationService(project_id).get_all_configurations().to_dicts()
         if row["page_name"] not in in_file
-        and changing & {row["survey_data_name"], row.get("backcheck_data_name")}
+        and changing & {row.get(field) for field in DATASET_FIELDS}
         and not report_problems(project_id, row["page_name"])
     ]
 

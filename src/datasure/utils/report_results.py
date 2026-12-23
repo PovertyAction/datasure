@@ -33,6 +33,7 @@ from datasure.utils.column_references import (
 from datasure.utils.config_utils import ConfigurationService
 from datasure.utils.dataframe_utils import get_df_columns
 from datasure.utils.navigation import NavItem
+from datasure.utils.report_fields import DATASET_FIELDS
 from datasure.utils.report_setup import suggest
 
 
@@ -100,7 +101,7 @@ def column_problems(project_id: str, report: str) -> list[dict]:
     """
     config = ConfigurationService(project_id).get_configuration_by_page_name(report)
     problems = []
-    for field in ("survey_data_name", "backcheck_data_name", "tracking_data_name"):
+    for field in DATASET_FIELDS:
         if not (alias := config.get(field)):
             continue
         schema = load_data_with_fallback(project_id, alias).schema
