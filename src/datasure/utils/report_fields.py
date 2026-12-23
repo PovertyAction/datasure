@@ -116,6 +116,7 @@ REPORT_FIELDS: tuple[ReportField, ...] = (
         "Dataset with the targets per area, or the list of expected respondents",
     ),
 )
+DATASET_FIELDS = tuple(f.saved_as for f in REPORT_FIELDS if f.holds == "dataset")
 
 
 @dataclass(frozen=True)

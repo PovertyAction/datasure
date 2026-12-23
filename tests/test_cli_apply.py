@@ -438,6 +438,20 @@ class TestTheChecksMustWork:
         assert code == 1
         assert [p["item"] for p in result["problems"]] == ["Other"]
 
+    def test_nor_break_it_through_its_tracking_data(self, apply):
+        targets = _setup()["datasets"][0] | {"alias": "targets"}
+        other = _page("Other", tracking_data_name="targets") | {
+            "settings": {"progress": {"tracking_target": "age"}}
+        }
+        setup = _setup(
+            datasets=[*_setup()["datasets"], targets], prep_steps={}, pages=[other]
+        )
+        code, result = apply(setup, f"--data targets=data.csv {NEW}")
+        assert code == 0, result
+        code, result = apply(_setup(prep_steps={"targets": [DROP_AGE]}))
+        assert code == 1
+        assert [p["item"] for p in result["problems"]] == ["Other"]
+
     def test_a_report_already_broken_does_not_block_the_file(self, apply, monkeypatch):
         with monkeypatch.context() as m:
             m.setattr(project_apply, "report_problems", lambda *_: [])
