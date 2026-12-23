@@ -15,10 +15,11 @@ project's form.
 import json
 import shutil
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Container, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import Any
 
 import polars as pl
 import streamlit as st
@@ -504,60 +505,84 @@ def _compare(
     project_id: str, old: dict, new: dict, bundle: ProjectConfigBundle
 ) -> list[Change]:
     """Compare the setup before and after, as exported, so nothing is guessed."""
-    had = {d["alias"]: d for d in old["datasets"]}
-    in_file = {d.alias.strip(): d.model_dump() for d in bundle.datasets}
-    changes = []
-    for ds in new["datasets"]:
-        alias = ds["alias"]
-        detail = f"{_rows(project_id, alias):,} rows from {_source(ds)}"
-        if alias in in_file and _source(ds) != _source(in_file[alias]):
-            detail += f"; the file used {_source(in_file[alias])}"
-        changes.append(Change("keep" if alias in had else "add", "data", alias, detail))
-
-    def pages(setup: dict) -> dict:
-        return {p["config"]["page_name"]: p for p in setup["pages"]}
-
-    def steps(items: list) -> str:
-        return _count(items, "step")
-
-    parts = [
-        ("prep", old["prep_steps"], new["prep_steps"], steps, bundle.prep_steps),
-        (
-            "checks",
-            pages(old),
-            pages(new),
-            lambda page: f"on {page['config']['survey_data_name']}",
-            {p.config.get("page_name", "").strip() for p in bundle.pages},
+    return [
+        *_compare_data(project_id, old, new, bundle),
+        *_compare_items(
+            "prep",
+            old["prep_steps"],
+            new["prep_steps"],
+            bundle.prep_steps,
+            lambda steps: _count(steps, "step"),
         ),
-        (
+        *_compare_items(
+            "checks",
+            _pages_by_name(old),
+            _pages_by_name(new),
+            {p.config.get("page_name", "").strip() for p in bundle.pages},
+            lambda page: f"on {page['config']['survey_data_name']}",
+        ),
+        *_compare_items(
             "corrections",
             old["corrections"],
             new["corrections"],
-            lambda rows: _count(rows, "correction"),
             bundle.corrections,
+            lambda rows: _count(rows, "correction"),
         ),
+        *_compare_settings(old, new, bundle),
     ]
-    for part, was, now, describe, listed in parts:
-        for item, value in now.items():
-            detail = describe(value)
-            if item not in was:
-                action = "add"
-            elif value != was[item]:
-                action = "replace"
-                if describe(was[item]) != detail:
-                    detail = f"{describe(was[item])} -> {detail}"
-            else:
-                action = "same" if item in listed else "keep"
-            changes.append(Change(action, part, item, detail))
-    for part, key, item in (
-        ("missing codes", "missing_codes", "all pages"),
-        ("report", "summary_report", "settings"),
-    ):
-        if new[key]:
-            if new[key] == old[key]:
-                action = "same" if getattr(bundle, key) else "keep"
-            else:
-                action = "replace" if old[key] else "add"
-            detail = _count(new[key], "code") if key == "missing_codes" else ""
-            changes.append(Change(action, part, item, detail))
-    return changes
+
+
+def _action(was: object, now: object, in_file: bool) -> str:
+    """Name what happens to one item; ``was`` is None if the project lacked it."""
+    if was is None:
+        return "add"
+    if now != was:
+        return "replace"
+    return "same" if in_file else "keep"
+
+
+def _pages_by_name(setup: dict) -> dict:
+    return {p["config"]["page_name"]: p for p in setup["pages"]}
+
+
+def _compare_data(
+    project_id: str, old: dict, new: dict, bundle: ProjectConfigBundle
+) -> Iterator[Change]:
+    had = {d["alias"] for d in old["datasets"]}
+    in_file = {d.alias.strip(): _source(d.model_dump()) for d in bundle.datasets}
+    for ds in new["datasets"]:
+        alias, source = ds["alias"], _source(ds)
+        detail = f"{_rows(project_id, alias):,} rows from {source}"
+        if in_file.get(alias, source) != source:
+            detail += f"; the file used {in_file[alias]}"
+        yield Change("keep" if alias in had else "add", "data", alias, detail)
+
+
+def _compare_items(
+    part: str,
+    was: dict,
+    now: dict,
+    in_file: Container[str],
+    describe: Callable[[Any], str],
+) -> Iterator[Change]:
+    for item, value in now.items():
+        action = _action(was.get(item), value, item in in_file)
+        detail = describe(value)
+        if action == "replace" and describe(was[item]) != detail:
+            detail = f"{describe(was[item])} -> {detail}"
+        yield Change(action, part, item, detail)
+
+
+def _compare_settings(
+    old: dict, new: dict, bundle: ProjectConfigBundle
+) -> Iterator[Change]:
+    if codes := new["missing_codes"]:
+        action = _action(
+            old["missing_codes"] or None, codes, bool(bundle.missing_codes)
+        )
+        yield Change(action, "missing codes", "all pages", _count(codes, "code"))
+    if report := new["summary_report"]:
+        action = _action(
+            old["summary_report"] or None, report, bool(bundle.summary_report)
+        )
+        yield Change(action, "report", "settings", "")
