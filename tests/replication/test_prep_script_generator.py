@@ -370,7 +370,19 @@ class TestStataTransformColumn:
             {"source_columns": ["col"], "method": "replace", "value": ["old", "new"]},
             "",
         )
-        assert "subinstr" in lines[0]
+        assert lines == ['replace col = subinstr(col, "old", "new", .)']
+
+    def test_replace_a_quote(self):
+        lines = _stata_transform_column(
+            {"source_columns": ["col"], "method": "replace", "value": ['"', "x"]}, ""
+        )
+        assert lines == ['replace col = subinstr(col, char(34), "x", .)']
+
+    def test_strip(self):
+        lines = _stata_transform_column(
+            {"source_columns": ["col"], "method": "strip", "value": ["#]a"]}, ""
+        )
+        assert lines == [r'replace col = ustrregexra(col, "^[\#\]a]+|[\#\]a]+\z", "")']
 
     def test_substring_method(self):
         lines = _stata_transform_column(

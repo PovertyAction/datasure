@@ -6,6 +6,9 @@ Adding or editing a dataset only changes its row; "Load data" does the
 import. ``dataset_loads`` records when each dataset was last loaded.
 """
 
+import contextlib
+import functools
+from collections.abc import Callable
 from datetime import datetime
 
 import polars as pl
@@ -19,6 +22,7 @@ from datasure.processing.data_dictionary import (
     modes_for,
     save_overlay,
 )
+from datasure.utils.cache_utils import get_cache_path
 from datasure.utils.dataset_list import SURVEYCTO_SOURCE, LoadInfo
 from datasure.utils.duckdb_utils import (
     alias_clash,
@@ -34,6 +38,7 @@ from datasure.utils.duckdb_utils import (
     load_dataset_load_times,
     save_dataset_load,
 )
+from datasure.utils.project_registry import file_lock
 
 IMPORT_LOG = "import_log"
 # The import-log column holding each dataset's dictionary mode.
@@ -45,6 +50,26 @@ FLAG_COLUMNS = ("refresh", "load", "attachments")
 
 class DatasetExistsError(ValueError):
     """A new dataset's alias would share a table with an existing dataset."""
+
+
+def import_log_lock(project_id: str) -> contextlib.AbstractContextManager:
+    """Let one program at a time read, change and save the import log.
+
+    The app and a command would otherwise erase each other's change. It isn't
+    reentrant.
+    """
+    return file_lock(get_cache_path(f"{project_id}-datasets"))
+
+
+def _one_writer(change: Callable) -> Callable:
+    """Run a function whose first argument is the project under the log's lock."""
+
+    @functools.wraps(change)
+    def _locked(project_id: str, *args, **kwargs):
+        with import_log_lock(project_id):
+            return change(project_id, *args, **kwargs)
+
+    return _locked
 
 
 def _get_log(project_id: str) -> pl.DataFrame:
@@ -104,6 +129,7 @@ def _update_row(import_log: pl.DataFrame, alias: str, values: dict) -> pl.DataFr
     )
 
 
+@_one_writer
 def save_local_dataset(
     project_id: str, config: FileConfig, *, edit: bool = False
 ) -> None:
@@ -151,6 +177,7 @@ def _surveycto_values(config: FormConfig) -> dict:
     }
 
 
+@_one_writer
 def save_surveycto_dataset(
     project_id: str, config: FormConfig, *, edit: bool = False
 ) -> None:
@@ -174,6 +201,7 @@ def save_surveycto_dataset(
     _save_log(project_id, import_log)
 
 
+@_one_writer
 def set_dataset_flag(project_id: str, alias: str, column: str, value: bool) -> None:
     """Switch a dataset's Refresh, Load or Media (``attachments``) on or off."""
     if column not in FLAG_COLUMNS:
@@ -182,6 +210,7 @@ def set_dataset_flag(project_id: str, alias: str, column: str, value: bool) -> N
     _save_log(project_id, import_log)
 
 
+@_one_writer
 def save_dictionary_settings(
     project_id: str, alias: str, mode: str, template: Template | None
 ) -> None:
@@ -212,6 +241,7 @@ def save_dictionary_settings(
         save_overlay(project_id, alias, overlay)
 
 
+@_one_writer
 def remove_dataset(project_id: str, alias: str) -> None:
     """Remove a dataset: its import-log row, its imported, prepared and
     corrected data, its stored form definitions, its dictionary template, its Stata

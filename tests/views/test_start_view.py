@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from datasure.utils import projects
 from datasure.utils.demo_lifecycle import DEMO_RESET_FAILED_MESSAGE
 from datasure.utils.onboarding_utils import DEMO_PROJECT_ID
 from datasure.utils.update_check import UPDATE_BANNER_DISMISSED_KEY, UpdateInfo
@@ -48,6 +49,12 @@ with (
         "datasure.utils.cache_utils.get_cache_path",
         side_effect=lambda *parts: _fake_import_cache_dir.joinpath(*parts),
     ),
+    # Already imported above, so it holds its own reference to the function
+    patch.object(
+        projects,
+        "get_cache_path",
+        side_effect=lambda *parts: _fake_import_cache_dir.joinpath(*parts),
+    ),
     patch("datasure.utils.onboarding_utils.show_demo_intro"),
 ):
     import datasure.views.start_view as start_view
@@ -61,9 +68,10 @@ def _isolated_cache(tmp_path, monkeypatch):
     test files share the same underlying mock streamlit module and can leave
     `.columns`/`.container`/`.popover` reconfigured differently).
     """
-    monkeypatch.setattr(
-        start_view, "get_cache_path", lambda *parts: tmp_path.joinpath(*parts)
-    )
+    for module in (start_view, projects):
+        monkeypatch.setattr(
+            module, "get_cache_path", lambda *parts: tmp_path.joinpath(*parts)
+        )
     monkeypatch.setattr(_st, "columns", MagicMock(side_effect=_make_columns))
     monkeypatch.setattr(_st, "container", MagicMock())
     monkeypatch.setattr(_st, "popover", MagicMock())
@@ -73,16 +81,16 @@ def _isolated_cache(tmp_path, monkeypatch):
 
 
 class TestValidateProjectId:
-    """Test _validate_project_id."""
+    """Test valid_project_id."""
 
     def test_valid_id(self):
-        assert start_view._validate_project_id("abcd1234") is True
+        assert projects.valid_project_id("abcd1234") is True
 
     def test_too_short(self):
-        assert start_view._validate_project_id("abc123") is False
+        assert projects.valid_project_id("abc123") is False
 
     def test_non_alnum(self):
-        assert start_view._validate_project_id("abcd-234") is False
+        assert projects.valid_project_id("abcd-234") is False
 
 
 class TestGetProjectId:
@@ -101,7 +109,7 @@ class TestGetProjectId:
     def test_length_and_format(self):
         project_id = start_view.get_project_id("Any Project Name")
         assert len(project_id) == 8
-        assert start_view._validate_project_id(project_id)
+        assert projects.valid_project_id(project_id)
 
 
 class TestValidProjectName:
@@ -129,23 +137,23 @@ class TestValidProjectName:
 
 
 class TestNowStr:
-    """Test _now_str."""
+    """Test now_str."""
 
     def test_matches_expected_format(self):
         # Raises ValueError if the format doesn't match.
-        datetime.strptime(start_view._now_str(), "%Y-%m-%d %H:%M:%S")
+        datetime.strptime(projects.now_str(), "%Y-%m-%d %H:%M:%S")
 
 
 # === PROJECT REGISTRY PERSISTENCE TESTS === #
 
 
 class TestUpdateProjects:
-    """Test _update_projects (registry I/O itself is covered in
+    """Test update_projects (registry I/O itself is covered in
     tests/utils/test_project_registry.py).
     """
 
     def test_writes_json(self, tmp_path):
-        start_view._update_projects(
+        projects.update_projects(
             lambda p: p.update({"abcd1234": {"name": "X"}}) or True
         )
         written = json.loads((tmp_path / "projects.json").read_text())

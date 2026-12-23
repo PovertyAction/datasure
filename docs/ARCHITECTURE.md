@@ -19,6 +19,9 @@ For contribution workflow, code quality rules, and the release process, see
 src/datasure/
 ├── app.py                  # Streamlit entry point: session state + st.navigation
 ├── cli.py                  # argparse CLI; launches Streamlit (localhost:8501)
+├── cli_commands.py         # Subcommands (project, open, stop, commands, help):
+│                           # COMMANDS drives parsing, help and `commands --json`.
+│                           # Rules and planned commands: docs/CLI.md
 ├── assets/                 # Logos and demo CSV data bundled with the package
 ├── checks/                 # Data quality check modules (one per check type)
 │   ├── catalogue.py        #   Every check on a check page: slug, label,
@@ -82,6 +85,14 @@ src/datasure/
 │   └── enums.py            # Prep action/method enums
 ├── utils/                  # Shared utilities (DuckDB, cache, config, charts,
 │                           # credentials, SurveyCTO API, UI helpers, ...)
+│   ├── projects.py         #   Create, find, trash and restore projects, for the
+│                           #   Start page and the CLI (no Streamlit)
+│   ├── project_apply.py    #   `project apply`: run a setup file on a copy of the
+│                           #   project, then swap the copy in (CLI only)
+│   ├── surveycto_setup.py  #   `connection` and `dataset add scto`: sign in, list
+│                           #   forms, add one and load it (CLI only)
+│   ├── app_server.py       #   Find, start and stop running apps for the CLI:
+│                           #   each holds a lock in cache/apps (no Streamlit)
 │   ├── column_references.py #  Where check settings/corrections use columns (no Streamlit)
 │   ├── correction_form.py  #   Shared correction form used across pages
 │   ├── dataset_list.py     #   Import page dataset list view model (no Streamlit)
@@ -866,6 +877,11 @@ travel.
   ticked by default, and builds the bundle only once the dialog opens. Apply
   writes whatever the bundle holds; attribution rows for records that don't
   exist are kept but match nothing.
+- **Two ways to apply.** The app's `apply_project_config` skips what exists and
+  keeps whatever worked. The CLI's `project_apply.apply_setup` replaces what
+  differs and is all or nothing: it points `get_cache_path` at a temporary copy
+  (`cache_utils.use_cache_dir`) and swaps folders at the end. That redirect
+  covers the whole process, so the app must not use it.
 - **Import sources.** `ImportSourceEntry.source` is `"SurveyCTO"`,
   `"local storage"` or `"Demo Data"`; any other value fails
   `parse_project_config`, so a bundle that can't import is rejected before

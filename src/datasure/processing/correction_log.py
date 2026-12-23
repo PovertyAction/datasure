@@ -77,6 +77,12 @@ _LOG_BACKFILL_DEFAULTS: dict[str, str | None] = {
 }
 
 
+# What every saved correction has; the app's pages can't show one without them.
+REQUIRED_LOG_COLUMNS: frozenset[str] = frozenset(CORRECTION_LOG_SCHEMA) - frozenset(
+    _LOG_BACKFILL_DEFAULTS
+)
+
+
 def ensure_log_columns(df: pl.DataFrame) -> pl.DataFrame:
     """Backfill columns missing from logs persisted before those columns existed.
 

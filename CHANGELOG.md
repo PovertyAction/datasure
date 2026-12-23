@@ -9,6 +9,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Project commands on the command line** (#526, `cli_commands.py`,
+  `utils/projects.py`, `utils/app_server.py`): `datasure project
+  list/create/use/show/export/apply/delete/restore`, `open`, `stop`, `commands` and
+  `help`. A command works on the project from `-p`, then `DATASURE_PROJECT`,
+  then `project use`, and stops if none is set. Every command takes `--json`
+  and exits 0, 1 (failed) or 2 (mistyped). `project delete` moves the project
+  to `cache/.trash` and needs the app stopped; deleting in the app is still
+  permanent. `open` starts the
+  app in the background or reuses the one running on the same cache. Plain
+  `datasure` still starts the app. The project functions moved out of
+  `views/start_view.py` unchanged. Naming, help and overlap rules are in
+  `docs/CLI.md`
+- **Share a setup from the command line** (#526, `utils/project_apply.py`):
+  `datasure project apply FILE -p NAME` runs an exported setup on a temporary
+  copy of the project: data, prep steps, check pages, corrections. Without
+  `--yes` it only reports what would change. If anything fails, the project is
+  untouched. With `--yes` the copy replaces the project and the old one goes to
+  the trash. Unlike the app's import, it can replace existing prep steps and
+  pages. `project export` leaves corrections and backcheck decisions out unless
+  `--with-corrections` is given; the app's export is unchanged
+- **SurveyCTO from the command line** (#526, `utils/surveycto_setup.py`):
+  `datasure connection add/list/list-forms/remove` and `datasure dataset add
+  scto FORM_ID`, which adds a form and downloads its data. The password is
+  typed at a hidden prompt or read with `--password-stdin`, tried, and saved in
+  the keyring only if it works. A failed download adds nothing. Changes to a
+  project's dataset list and connections, from the app or a command, now take
+  turns under a lock, so neither erases the other's
 - **Project Overview** (#432, `overview/settings.py`, `overview/builder.py`,
   `views/project_overview_view.py`): an opt-in page, registered first under
   "DQA Reports" in `app.py` when `SummaryReportSettings.shows_overview`
@@ -928,6 +955,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Prep: replace and strip failed on text columns**: the form saves the step
+  as `replace`, but `TransformColumnsOperation` only knew `replace by
+  replacing`, and `strip` had no implementation, so both raised "Unknown
+  transformation function". `replace` now replaces every occurrence of the
+  exact text (no regex), as the Stata replication script already did, and
+  `strip` asks for the characters to remove. Both are translated in the
+  Python and Stata replication scripts
 - **Configuration setup with several SurveyCTO servers** (#513): the setup
   step drew `SurveyCTOUI.render_login_form` once per server, and its widgets
   had no keys, so a second server raised Streamlit's duplicate-element error.

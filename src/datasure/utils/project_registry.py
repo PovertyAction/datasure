@@ -28,6 +28,7 @@ import tempfile
 from collections.abc import Callable, Iterator
 from datetime import datetime
 from pathlib import Path
+from typing import IO
 
 if sys.platform == "win32":
     import msvcrt
@@ -46,8 +47,8 @@ def _corrupt_path(projects_file: Path) -> Path:
 
 
 @contextlib.contextmanager
-def _registry_lock(projects_file: Path) -> Iterator[None]:
-    """Hold an exclusive cross-process lock on the registry.
+def file_lock(projects_file: Path) -> Iterator[None]:
+    """Hold an exclusive cross-process lock, on ``<path>.lock``.
 
     On Windows, ``msvcrt.locking`` retries for about 10 seconds and then
     raises ``OSError``. On POSIX, ``flock`` waits until the lock is free.
@@ -70,6 +71,24 @@ def _registry_lock(projects_file: Path) -> Iterator[None]:
                 yield
             finally:
                 fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+def try_lock(path: Path) -> IO[bytes] | None:
+    """Lock a file without waiting; None if another process holds it.
+
+    Closing the returned file drops the lock.
+    """
+    fh = open(path, "a+b")  # noqa: SIM115
+    try:
+        if sys.platform == "win32":
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return None
+    return fh
 
 
 def _read_unlocked(projects_file: Path) -> dict:
@@ -106,7 +125,7 @@ def read_registry(projects_file: Path) -> dict:
     if not projects_file.exists():
         return {}  # nothing to read; don't create a lock file just to look
     try:
-        with _registry_lock(projects_file):
+        with file_lock(projects_file):
             return _read_unlocked(projects_file)
     except json.JSONDecodeError:
         logger.exception("Project registry %s is corrupt", projects_file)
@@ -124,7 +143,7 @@ def update_registry(projects_file: Path, mutate: Callable[[dict], bool]) -> bool
     before the new registry is written, the corrupt file is kept as
     ``<registry>.corrupt`` so it can be recovered by hand.
     """
-    with _registry_lock(projects_file):
+    with file_lock(projects_file):
         corrupt = False
         try:
             projects = _read_unlocked(projects_file)

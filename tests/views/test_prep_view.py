@@ -718,6 +718,19 @@ class TestBuildTransformValue:
         inputs.new_val = "new"
         assert _build_transform_value(inputs) == ["old", "new"]
 
+    def test_strip(self):
+        inputs = TransformInputs()
+        inputs.func = "strip"
+        inputs.strip_chars = "#-"
+        assert _build_transform_value(inputs) == ["#-"]
+
+    def test_strip_without_characters_is_incomplete(self):
+        inputs = TransformInputs()
+        inputs.func = "strip"
+        inputs.strip_chars = ""
+        args = _build_transform_result("col1", inputs)
+        assert _is_transform_column_incomplete(args) is True
+
     def test_extract_pattern(self):
         inputs = TransformInputs()
         inputs.func = "extract pattern"

@@ -198,6 +198,7 @@ class TransformInputs:
         self.func: str | None = None
         self.old_val: str | None = None
         self.new_val: str | None = None
+        self.strip_chars: str | None = None
         self.pattern: str | None = None
         self.start: int | None = None
         self.end: int | None = None
@@ -306,7 +307,7 @@ def _is_transform_column_incomplete(prep_args: dict) -> bool:
         return True
 
     value = prep_args.get("value")
-    # No values required (trim, strip, lower, upper, etc.) — complete
+    # No values required (trim, lower, upper, etc.) — complete
     if not value:
         return False
     # Values required — incomplete if any are None or empty string
@@ -442,13 +443,22 @@ def _render_string_function_inputs(
     if inputs.func == "replace":
         inputs.old_val = st.text_input(
             label="Enter value",
-            help="Enter value to replace",
+            help="Every occurrence of this exact text is replaced",
             key=f"st_sb_trf_val{step_index}",
         )
         inputs.new_val = st.text_input(
             label="Enter new value",
             help="Enter new value to replace with",
             key=f"st_sb_trf_new_val{step_index}",
+        )
+    elif inputs.func == "strip":
+        inputs.strip_chars = st.text_input(
+            label="Enter characters to remove",
+            help=(
+                "Each of these characters is removed from the start and end of "
+                "the text, in any order. The middle of the text is kept."
+            ),
+            key=f"st_sb_trf_strip{step_index}",
         )
     elif inputs.func == "substring":
         _render_substring_inputs(step_index, inputs)
@@ -588,6 +598,7 @@ def _build_transform_value(inputs: TransformInputs) -> list:
 
     value_builders = {
         "replace": lambda: [inputs.old_val, inputs.new_val],
+        "strip": lambda: [inputs.strip_chars],
         "extract pattern": lambda: [inputs.pattern],
         "substring": lambda: [inputs.start, inputs.end],
         "add": lambda: [inputs.numeric_val],

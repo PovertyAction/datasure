@@ -66,6 +66,7 @@ from datasure.utils.duckdb_utils import (
     duckdb_table_exists,
     missing_codes_table_name,
 )
+from datasure.utils.import_log import import_log_lock
 from datasure.utils.names import (
     NAME_MAX_LENGTH,
     STORED_NAME,
@@ -492,14 +493,15 @@ class ConfigApplyResult:
 
 def _append_import_log_row(project_id: str, entry: dict) -> None:
     """Append one row to the project's import_log table."""
-    import_log = duckdb_get_table(project_id, alias="import_log", db_name="logs")
-    new_row = pl.DataFrame([entry])
-    updated = (
-        pl.concat([import_log, new_row], how="diagonal")
-        if not import_log.is_empty()
-        else new_row
-    )
-    duckdb_save_table(project_id, updated, alias="import_log", db_name="logs")
+    with import_log_lock(project_id):
+        import_log = duckdb_get_table(project_id, alias="import_log", db_name="logs")
+        new_row = pl.DataFrame([entry])
+        updated = (
+            pl.concat([import_log, new_row], how="diagonal")
+            if not import_log.is_empty()
+            else new_row
+        )
+        duckdb_save_table(project_id, updated, alias="import_log", db_name="logs")
 
 
 def _seed_prep_log(project_id: str, alias: str, steps: list[dict]) -> None:
@@ -648,19 +650,21 @@ def _merge_missing_codes(project_id: str, rows: list[dict]) -> None:
     duckdb_save_table(project_id, merged, alias=table, db_name="logs")
 
 
-def _import_local_dataset(
-    project_id: str, ds: ImportSourceEntry, local_file_paths: dict[str, str]
-) -> tuple[bool, str | None]:
-    """Import a "local storage" dataset from the path the user supplied."""
-    path = local_file_paths.get(ds.alias)
+def register_local_dataset(
+    project_id: str, ds: ImportSourceEntry, path: str | None
+) -> FileConfig:
+    """List a "local storage" dataset in the project, without loading it.
+
+    Raises ``ValueError``, worded for the user, if it can't be imported.
+    """
     if not path:
-        return False, "No file path was provided"
+        raise ValueError("No file path was provided")
     try:
         file_config = FileConfig(
             alias=ds.alias, filename=path, sheet_name=ds.sheet_name
         )
     except ValidationError as e:
-        return False, validation_message(e)
+        raise ValueError(validation_message(e)) from e
     _append_import_log_row(
         project_id,
         {
@@ -678,19 +682,35 @@ def _import_local_dataset(
             "attachments": False,
         },
     )
+    return file_config
+
+
+def _import_local_dataset(
+    project_id: str, ds: ImportSourceEntry, local_file_paths: dict[str, str]
+) -> tuple[bool, str | None]:
+    """Import a "local storage" dataset from the path the user supplied."""
+    try:
+        file_config = register_local_dataset(
+            project_id, ds, local_file_paths.get(ds.alias)
+        )
+    except ValueError as e:
+        return False, str(e)
     load_local_data(
         project_id, file_config.alias, file_config.filename, file_config.sheet_name
     )
     return True, None
 
 
-def _import_surveycto_dataset(
+def register_surveycto_dataset(
     project_id: str, ds: ImportSourceEntry, setup: DatasetSetup
-) -> tuple[bool, str | None]:
-    """Download a SurveyCTO dataset with the project's stored credentials."""
+) -> FormConfig:
+    """List a SurveyCTO dataset in the project, without downloading it.
+
+    Raises ``ValueError``, worded for the user, if it can't be imported.
+    """
     username = _username_for(project_id, ds)
     if not ds.server or not username:
-        return False, "No SurveyCTO credentials were provided for this server"
+        raise ValueError("No SurveyCTO credentials were provided for this server")
     try:
         form_config = FormConfig.model_validate(
             {
@@ -706,7 +726,7 @@ def _import_surveycto_dataset(
             context=STORED_NAME if len(ds.alias.strip()) > NAME_MAX_LENGTH else None,
         )
     except ValidationError as e:
-        return False, validation_message(e)
+        raise ValueError(validation_message(e)) from e
     _append_import_log_row(
         project_id,
         {
@@ -724,6 +744,17 @@ def _import_surveycto_dataset(
             "attachments": form_config.attachments,
         },
     )
+    return form_config
+
+
+def _import_surveycto_dataset(
+    project_id: str, ds: ImportSourceEntry, setup: DatasetSetup
+) -> tuple[bool, str | None]:
+    """Download a SurveyCTO dataset with the project's stored credentials."""
+    try:
+        form_config = register_surveycto_dataset(project_id, ds, setup)
+    except ValueError as e:
+        return False, str(e)
     download_forms(project_id, [form_config])
     return True, None
 

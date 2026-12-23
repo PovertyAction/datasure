@@ -1,7 +1,26 @@
 """Cache directory utilities for DataSure."""
 
+import contextlib
 import os
+from collections.abc import Iterator
 from pathlib import Path
+
+_cache_dir_override: Path | None = None
+
+
+@contextlib.contextmanager
+def use_cache_dir(folder: Path) -> Iterator[None]:
+    """Make ``get_cache_path`` use another folder, in this whole process.
+
+    For the command line only, where one process does one thing. In the app it
+    would redirect every session at once.
+    """
+    global _cache_dir_override
+    previous, _cache_dir_override = _cache_dir_override, folder
+    try:
+        yield
+    finally:
+        _cache_dir_override = previous
 
 
 def get_cache_base_dir() -> Path:
@@ -73,7 +92,7 @@ def get_cache_path(*path_parts: str | Path) -> Path:
     >>> get_cache_path("project_id", "settings", "file.json")
     Path("/path/to/cache/project_id/settings/file.json")
     """
-    cache_base = get_cache_base_dir()
+    cache_base = _cache_dir_override or get_cache_base_dir()
     return cache_base.joinpath(*path_parts)
 
 

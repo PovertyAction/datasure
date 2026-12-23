@@ -356,7 +356,13 @@ def _stata_transform_column(args: dict, _desc: str) -> list[str]:
 
     if method == "replace" and len(values) >= 2:
         old, new = values[0], values[1]
-        return [f'replace {col} = subinstr({col}, "{old}", "{new}", .)']
+        return [
+            f"replace {col} = subinstr({col}, {_stata_str_literal(old)}, "
+            f"{_stata_str_literal(new)}, .)"
+        ]
+
+    if method == "strip" and values:
+        return [_stata_strip(col, values[0])]
 
     if method == "substring" and len(values) >= 2:
         start, end = int(values[0]) + 1, int(values[1])
@@ -412,6 +418,15 @@ def _stata_str_literal(text: str) -> str:
     if run or not parts:
         parts.append(f'"{run}"')
     return " + ".join(parts)
+
+
+def _stata_strip(col: str, chars: str) -> str:
+    """Remove any of ``chars`` from both ends of a string column."""
+    char_class = "".join(
+        ch if ch.isalnum() or ch.isspace() else f"\\{ch}" for ch in chars
+    )
+    pattern = _stata_str_literal(rf"^[{char_class}]+|[{char_class}]+\z")
+    return f'replace {col} = ustrregexra({col}, {pattern}, "")'
 
 
 def _stata_concat(new_col: str, src_cols: list[str], separator: str) -> list[str]:

@@ -117,7 +117,7 @@ class PrepDescriptions:
     STRING_FUNCTIONS: ClassVar[dict[str, str]] = {
         PrepOperations.trim.value: "Remove extra spaces from the beginning and end of text values",
         PrepOperations.substring.value: "Extract a portion of text from a specific position (e.g., first 5 characters)",
-        PrepOperations.replace.value: "Find and replace specific text patterns with new values",
+        PrepOperations.replace.value: "Replace every occurrence of an exact text with a new value",
         PrepOperations.strip.value: "Remove specified characters from the beginning and end of text values",
         PrepOperations.lower.value: "Convert all text characters to lowercase",
         PrepOperations.upper.value: "Convert all text characters to uppercase",
