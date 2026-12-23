@@ -3,7 +3,7 @@
 The app's ``apply_project_config`` reports what failed and keeps the rest, and
 skips whatever the project already has. Here the whole file is run on a
 temporary copy of the project: load the data, replay the prep steps, set up the
-check pages, replay the corrections. If any of it fails, the project is left as
+reports, replay the corrections. If any of it fails, the project is left as
 it was. If all of it works, the copy takes the project's place and the old
 project goes to the trash, so it can be restored exactly.
 
@@ -51,22 +51,8 @@ from datasure.utils.import_log import record_load
 from datasure.utils.names import STORED_NAME, name_id, validation_message
 from datasure.utils.onboarding_utils import build_demo_datasets
 from datasure.utils.projects import ProjectError, folder_state, swap_project_folder
+from datasure.utils.report_setup import field_problems
 from datasure.utils.view_state import VIEW_STATE_KEY, read_settings, write_settings
-
-# The columns a page needs, by the dataset they are in.
-_PAGE_COLUMNS = {
-    "survey_data_name": (
-        "survey_key",
-        "survey_id",
-        "survey_date",
-        "enumerator",
-        "team",
-        "formversion",
-        "duration",
-    ),
-    "backcheck_data_name": ("backcheck_date", "backchecker", "backchecker_team"),
-    "tracking_data_name": (),
-}
 
 
 @dataclass(frozen=True)
@@ -204,9 +190,9 @@ def _run(
     _stop_on(_run_prep(project_id, prepped, aliases))
     _stop_on(
         [
-            Problem("checks", page.config.get("page_name") or "?", reason)
+            Problem("reports", page.config.get("page_name") or "?", reason)
             for page in bundle.pages
-            if (reason := _set_up_page(project_id, page, aliases))
+            if (reason := _set_up_page(project_id, page))
         ]
     )
     _stop_on(
@@ -272,13 +258,13 @@ def _load_data(
 
 
 def _input_problems(inputs: SetupInputs, new: list[ImportSourceEntry]) -> list[Problem]:
-    """Check --data and --key against the datasets that need them."""
+    """Check --data and --key-file against the datasets that need them."""
     needs = {
         "--data": (
             inputs.data_files,
             {d.alias: d for d in new if d.source == "local storage"},
         ),
-        "--key": (
+        "--key-file": (
             inputs.key_files,
             {d.alias: d for d in new if d.source == "SurveyCTO"},
         ),
@@ -367,10 +353,8 @@ def _run_prep(
     return problems
 
 
-def _set_up_page(
-    project_id: str, page: ProjectPageBundle, aliases: set[str]
-) -> str | None:
-    """Add or replace a check page; return why it can't work, if it can't."""
+def _set_up_page(project_id: str, page: ProjectPageBundle) -> str | None:
+    """Add or replace a report; return why it can't work, if it can't."""
     service = ConfigurationService(project_id)
     saved = service.get_all_configurations()
     names = service.get_page_names()
@@ -385,8 +369,8 @@ def _set_up_page(
         return validation_message(e)
     if not replacing and (clash := service.page_name_clash(checked.page_name)):
         return clash
-    if problem := _page_data_problem(project_id, checked, aliases):
-        return problem
+    if problems := field_problems(project_id, checked.to_dict()):
+        return " ".join(f"{p.field.saved_as}: {p.reason}" for p in problems)
 
     rows = saved.to_dicts()
     if replacing:
@@ -404,27 +388,6 @@ def _set_up_page(
             update={"check_tables": {k: v for k, v in page.check_tables.items() if v}}
         )
     config._write_check_tables(project_id, checked.page_name, page)
-    return None
-
-
-def _page_data_problem(
-    project_id: str, page: CheckConfiguration, aliases: set[str]
-) -> str | None:
-    """Check that a page's datasets and columns exist after the prep steps."""
-    processor = CorrectionProcessor(project_id)
-    values = page.to_dict()
-    for dataset_field, column_fields in _PAGE_COLUMNS.items():
-        alias = values[dataset_field]
-        if not alias:
-            continue
-        if alias not in aliases:
-            return f"uses the dataset '{alias}', which isn't in the project."
-        columns = processor.get_uncorrected_data(alias).columns
-        missing = [
-            values[c] for c in column_fields if values[c] and values[c] not in columns
-        ]
-        if missing:
-            return f"uses columns that '{alias}' doesn't have: {', '.join(missing)}."
     return None
 
 
@@ -515,7 +478,7 @@ def _compare(
             lambda steps: _count(steps, "step"),
         ),
         *_compare_items(
-            "checks",
+            "reports",
             _pages_by_name(old),
             _pages_by_name(new),
             {p.config.get("page_name", "").strip() for p in bundle.pages},
@@ -585,4 +548,4 @@ def _compare_settings(
         action = _action(
             old["summary_report"] or None, report, bool(bundle.summary_report)
         )
-        yield Change(action, "report", "settings", "")
+        yield Change(action, "project overview", "settings", "")

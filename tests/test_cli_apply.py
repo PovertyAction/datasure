@@ -129,7 +129,7 @@ class TestApplyToAnEmptyProject:
         assert _actions(result) == {
             ("data", "survey"): "add",
             ("prep", "survey"): "add",
-            ("checks", "HFC"): "add",
+            ("reports", "HFC"): "add",
         }
         assert projects.folder_state(project) == before
         assert _no_copies_left(folder)
@@ -210,8 +210,8 @@ class TestApplyToAProjectWithASetup:
         assert _actions(result) == {
             ("data", "survey"): "keep",
             ("prep", "survey"): "replace",
-            ("checks", "HFC"): "keep",
-            ("checks", "Second"): "add",
+            ("reports", "HFC"): "keep",
+            ("reports", "Second"): "add",
             ("corrections", "survey"): "keep",
         }
         assert _steps() == 2
@@ -227,7 +227,7 @@ class TestApplyToAProjectWithASetup:
         )
         code, result = apply(_setup(pages=[_page(enumerator=None)]))
         assert code == 0
-        assert _actions(result)[("checks", "HFC")] == "replace"
+        assert _actions(result)[("reports", "HFC")] == "replace"
         assert service.get_page_names() == ["HFC", "B"]
         assert service.get_configuration_by_page_name("HFC")["enumerator"] is None
         exported = project_config.export_project_config(ENDLINE, "")
@@ -270,7 +270,7 @@ class TestProblemsChangeNothing:
             ({}, "", "data", "needs its file on this computer: --data survey=PATH"),
             ({}, "--data survey=gone.csv", "data", "gone.csv"),
             ({}, f"{NEW} --data other=data.csv", "data", "doesn't take --data"),
-            ({}, f"{NEW} --key survey=k.pem", "data", "doesn't take --key"),
+            ({}, f"{NEW} --key-file survey=k.pem", "data", "doesn't take --key-file"),
             (
                 {
                     "prep_steps": {
@@ -283,12 +283,12 @@ class TestProblemsChangeNothing:
             ),
             ({"prep_steps": {"survey": [{"action": "?"}]}}, NEW, "prep", "survey"),
             ({"prep_steps": {"other": [DROP_NOTES]}}, NEW, "prep", "isn't a dataset"),
-            ({"pages": [_page(team="team")]}, NEW, "checks", "doesn't have: team"),
+            ({"pages": [_page(team="team")]}, NEW, "reports", "no column 'team'"),
             (
                 {"pages": [_page(survey_data_name="other")]},
                 NEW,
-                "checks",
-                "isn't in the project",
+                "reports",
+                "isn't a dataset in the project",
             ),
             (
                 {"corrections": {"survey": [FIX_AGE | {"KEY": "uuid:9"}]}},
