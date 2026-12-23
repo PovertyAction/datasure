@@ -45,7 +45,8 @@ class FieldProblem:
 # --- Checking --- #
 
 
-def _suggest(value: str, options: list[str]) -> str:
+def suggest(value: str, options: list[str]) -> str:
+    """Return a hint naming the option closest to a mistyped value, or nothing."""
     by_lower = {o.lower(): o for o in options}
     close = difflib.get_close_matches(value.lower(), by_lower, n=1)
     return f" Did you mean '{by_lower[close[0]]}'?" if close else ""
@@ -66,7 +67,7 @@ def field_problems(project_id: str, values: dict) -> list[FieldProblem]:
         if f.holds != "dataset" or not alias:
             continue
         if alias not in aliases:
-            hint = _suggest(alias, aliases) or f" It has: {', '.join(aliases)}."
+            hint = suggest(alias, aliases) or f" It has: {', '.join(aliases)}."
             reason = f"'{alias}' isn't a dataset in the project."
             problems.append(FieldProblem(f, reason + (hint if aliases else "")))
         elif alias in used:
@@ -100,7 +101,7 @@ def _column_problem(
     if column in fitting:
         return None
     if column not in have.all_columns:
-        hint = _suggest(column, have.all_columns)
+        hint = suggest(column, have.all_columns)
         return f"'{alias}' has no column '{column}'.{hint}"
     if column in have.datetime_columns:
         holds = "a date"
@@ -158,7 +159,7 @@ def _find(service: ConfigurationService, name: str, *, exact: bool = False) -> d
         n for n in names if not exact and n.lower() == name.strip().lower()
     ]
     if not same:
-        hint = _suggest(name, names)
+        hint = suggest(name, names)
         if not hint:
             hint = f" It has: {', '.join(names)}." if names else " It has none yet."
         raise ProjectError(f"There is no report '{name}' in this project.{hint}")

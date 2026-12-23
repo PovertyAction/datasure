@@ -3,8 +3,8 @@
 The app's ``apply_project_config`` reports what failed and keeps the rest, and
 skips whatever the project already has. Here the whole file is run on a
 temporary copy of the project: load the data, replay the prep steps, set up the
-reports, replay the corrections. If any of it fails, the project is left as
-it was. If all of it works, the copy takes the project's place and the old
+reports, replay the corrections, run every check. If any of it fails, the project
+is left as it was. If all of it works, the copy takes the project's place and the old
 project goes to the trash, so it can be restored exactly.
 
 The file adds and replaces; it never removes. A dataset the project already has
@@ -51,6 +51,7 @@ from datasure.utils.import_log import record_load
 from datasure.utils.names import STORED_NAME, name_id, validation_message
 from datasure.utils.onboarding_utils import build_demo_datasets
 from datasure.utils.projects import ProjectError, folder_state, swap_project_folder
+from datasure.utils.report_results import report_problems
 from datasure.utils.report_setup import field_problems
 from datasure.utils.view_state import VIEW_STATE_KEY, read_settings, write_settings
 
@@ -187,6 +188,7 @@ def _run(
         for alias, steps in bundle.prep_steps.items()
         if steps != old["prep_steps"].get(alias)
     }
+    others = _other_reports(project_id, bundle, {*prepped, *bundle.corrections})
     _stop_on(_run_prep(project_id, prepped, aliases))
     _stop_on(
         [
@@ -209,6 +211,36 @@ def _run(
     config._merge_missing_codes(project_id, bundle.missing_codes)
     config._apply_summary_report(project_id, bundle.summary_report)
     _stop_on(_run_corrections(project_id, bundle, old, set(prepped), aliases))
+    _stop_on(_run_checks(project_id, bundle, others))
+
+
+def _other_reports(
+    project_id: str, bundle: ProjectConfigBundle, changing: set[str]
+) -> list[str]:
+    """Return the working reports not in the file whose data it changes.
+
+    A report that is already broken isn't the file's fault, so it is left out.
+    """
+    in_file = {page.config.get("page_name") for page in bundle.pages}
+    return [
+        row["page_name"]
+        for row in ConfigurationService(project_id).get_all_configurations().to_dicts()
+        if row["page_name"] not in in_file
+        and changing & {row["survey_data_name"], row.get("backcheck_data_name")}
+        and not report_problems(project_id, row["page_name"])
+    ]
+
+
+def _run_checks(
+    project_id: str, bundle: ProjectConfigBundle, others: list[str]
+) -> list[Problem]:
+    """Run every check of the file's reports, and of others on data it changed."""
+    names = [page.config["page_name"].strip() for page in bundle.pages]
+    return [
+        Problem("reports", name, reason)
+        for name in [*names, *others]
+        for reason in report_problems(project_id, name)
+    ]
 
 
 def _load_data(

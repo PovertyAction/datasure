@@ -630,7 +630,8 @@ def _report_show(args: argparse.Namespace) -> dict:
         one = report_results.check_records(project_id, setup["report"], args.check)
         return project | {"report": setup["report"]} | one
     checks = report_results.check_results(project_id, setup["report"])
-    return project | setup | {"checks": checks}
+    problems = report_results.column_problems(project_id, setup["report"])
+    return project | setup | {"checks": checks, "column_problems": problems}
 
 
 def _show_report(row: dict) -> str:
@@ -640,6 +641,11 @@ def _show_report(row: dict) -> str:
         f"{row['report']} (in '{row['name']}')\n{_report_fields_text(row)}\n\n"
         f"{_results_table(row['checks'])}"
     )
+    if row["column_problems"]:
+        text += "\n\nWarning: these columns in the checks' settings don't work:\n"
+        text += "\n".join(
+            f"  {p['used_by']}: {p['reason']}" for p in row["column_problems"]
+        )
     lists = [c.name for c in REPORT_CHECKS if c.lists]
     flagged = [
         c["check"]
@@ -1059,7 +1065,8 @@ COMMANDS: tuple[Command, ...] = (
         "Set up a project from a file someone exported",
         "Set up a project from a file written by 'datasure project export'. It "
         "runs the whole file on a copy of the project: load the data, run the "
-        "prep steps, set up the reports, then apply any corrections. "
+        "prep steps, set up the reports, apply any corrections, then run every "
+        "check. "
         "Without --yes, it only says what would change. If any part doesn't "
         "work, the project is left as it was, even with --yes. The file adds "
         "and replaces but never removes, and a dataset the project already has "

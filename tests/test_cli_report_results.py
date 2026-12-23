@@ -144,7 +144,7 @@ def test_a_check_without_rules_says_so(run):
     assert checks["outliers"]["state"] == "not_set_up"
     assert checks["gps"]["state"] == "not_set_up"
     assert checks["backchecks"]["state"] == "ready"
-    assert "Choose what to check" in checks["backchecks"]["detail"]
+    assert "No result yet" in checks["backchecks"]["detail"]
     assert checks["descriptive"]["value"] is None
     for check in ("outliers", "gps", "backchecks"):
         assert run(f"{SHOW} --check {check}")["records"] == []

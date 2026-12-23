@@ -21,6 +21,7 @@ from datasure.utils import (
     app_server,
     import_log,
     projects,
+    report_results,  # noqa: F401
     report_setup,
     surveycto_setup,
 )
@@ -635,7 +636,7 @@ class TestJsonIsAContract:
                 },
             ),
             ("report list -p First", {"report", "survey", "backcheck", "tracking"}),
-            ("report show HFC -p First", REPORT_FIELDS | {"checks"}),
+            ("report show HFC -p First", REPORT_FIELDS | {"checks", "column_problems"}),
             (
                 "report show HFC --check duplicates -p First",
                 {"name", "id", "report", "records"} | CHECK_FIELDS,
@@ -707,6 +708,17 @@ class TestJsonIsAContract:
         self._add_a_report()
         checks = run_json("report show HFC -p First")["checks"]
         assert all(set(check) == CHECK_FIELDS for check in checks)
+
+    def test_column_problem_fields(self, run, run_json):
+        run("project create First")
+        self._add_a_report()
+        data = pl.DataFrame({"KEY": ["a"]})
+        project_id = projects.get_project_id("First")
+        duckdb_save_table(project_id, data.rename({"KEY": "K"}), "survey", "raw")
+        problems = run_json("report show HFC -p First")["column_problems"]
+        assert [set(p) for p in problems] == [
+            {"used_by", "dataset", "column", "reason"}
+        ]
 
     def test_record_fields(self, run, run_json):
         run("project create First")

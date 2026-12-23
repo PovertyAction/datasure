@@ -162,9 +162,15 @@ So the test is the real run, and a project is never left half set up.
 is an export from a similar project. The test names any part that is missing or
 that DataSure can't read.
 
-**Limits.** The test checks the columns chosen for a report, such as the key and the
-enumerator, but not the columns chosen inside each check. Applying needs free
-space for a second copy of the project, and the old copy stays in
+**Every check must work.** The test ends by running the checks of each report in the
+file, and of other reports whose data the file changes. It refuses a column chosen
+inside a check that isn't in the data, and an outlier column that isn't numeric.
+Most of these don't look like errors in the app: Backchecks, for example, skips a
+column it can't find. A report that was already broken doesn't block the file.
+
+**Limits.** A rule that works but makes no sense, such as a wrong limit, isn't
+noticed. GPS columns without coordinates only show as "no result yet" in
+`report show`. Applying needs free space for a second copy of the project, and the old copy stays in
 `cache/.trash` until you delete it.
 
 ## Reports
@@ -210,6 +216,9 @@ In `--json`, each check has these values:
 | `detail` | What the number counts, or why there is none |
 | `outstanding` | What is left to look at: a count, or for `missing` the percent of columns that are empty |
 | `resolved` | How many were corrected, accepted or given a cause; null if the check doesn't count them |
+
+`column_problems` lists the columns used inside the checks that aren't in the data or
+have the wrong type, with `used_by`, `dataset`, `column` and `reason`.
 
 A failed check has the state `error` and the others still show, so the exit code
 stays `0`: read `state`. `--check` adds `records`, a list with `key`, `id`,
@@ -267,16 +276,16 @@ Two commands can run at once, or a command can run while the app is open.
 
 ### Not protected yet
 
-These must be solved in the pull request shown, before its commands ship:
+These must be solved before the commands shown ship:
 
-| Risk | Plan | Where |
+| Risk | Plan | Before |
 | --- | --- | --- |
-| **Lost change.** Prep steps read a whole log, change it and write it back. If the app and a command do this together, the later write erases the earlier one. | One lock per project, as the dataset list has. The shared function takes the lock, **reads from the database again**, changes and writes. A lock alone isn't enough: corrections are cached for 30 seconds, and the Remove prep step window saves the list it read when it opened. | Editing |
-| **Busy data.** DuckDB lets one program write at a time, so the other gets an error. Today a command reports it and asks to retry. | Wait up to 5 seconds ([#455](https://github.com/PovertyAction/datasure/pull/455)). This doesn't fix lost changes. | #455, before Connect and load |
-| **Wrong prep step removed.** Step 3 may no longer be the same step if another change came first. | `prep list` shows a code for each step. `prep remove` needs the code and stops if it no longer matches; the app's Remove window must check it too. | Editing |
-| **Dataset half removed.** `remove_dataset` drops the table for a name that differs only in capitals, but keeps the dataset listed. A correct removal keeps its old prep steps and corrections, which a new dataset with that name would pick up. | Require the exact name, and clear or deliberately keep the old steps. | Editing |
-| **A load cut short.** `stop` ends the app even while it is loading data. | `stop` refuses during a load. | Connect and load |
-| **Failed download counted as loaded.** | A failed load exits `1` and keeps the old data ([#517](https://github.com/PovertyAction/datasure/issues/517), and the same for local files). | Connect and load |
+| **Lost change.** Prep steps read a whole log, change it and write it back. If the app and a command do this together, the later write erases the earlier one. | One lock per project, as the dataset list has. The shared function takes the lock, **reads from the database again**, changes and writes. A lock alone isn't enough: corrections are cached for 30 seconds, and the Remove prep step window saves the list it read when it opened. | Editing datasets and prep steps |
+| **Busy data.** DuckDB lets one program write at a time, so the other gets an error. Today a command reports it and asks to retry. | Wait up to 5 seconds ([#455](https://github.com/PovertyAction/datasure/pull/455)). This doesn't fix lost changes. | Any command |
+| **Wrong prep step removed.** Step 3 may no longer be the same step if another change came first. | `prep list` shows a code for each step. `prep remove` needs the code and stops if it no longer matches; the app's Remove window must check it too. | Editing datasets and prep steps |
+| **Dataset half removed.** `remove_dataset` drops the table for a name that differs only in capitals, but keeps the dataset listed. A correct removal keeps its old prep steps and corrections, which a new dataset with that name would pick up. | Require the exact name, and clear or deliberately keep the old steps. | Editing datasets and prep steps |
+| **A load cut short.** `stop` ends the app even while it is loading data. | `stop` refuses during a load. | `dataset load` |
+| **Failed download counted as loaded.** | A failed load exits `1` and keeps the old data ([#517](https://github.com/PovertyAction/datasure/issues/517), and the same for local files). | `dataset load` |
 
 An app that wasn't started with this version's `datasure` command, such as an
 older or hosted copy, isn't detected. Close it before deleting a project.
@@ -322,24 +331,25 @@ older or hosted copy, isn't detected. Close it before deleting a project.
 | `report show` | Built | Show the columns a report uses, and every check's result |
 | `report edit` | Built | Change them |
 | `report remove` | Built | Take a report off a project |
-| `dataset load`, `show` | Connect and load | Load data and preview it |
-| `dataset add file` | Editing | Add a dataset from a file |
-| `dataset list`, `edit`, `remove` | Editing | Manage datasets |
-| `dataset set-dictionary` | Editing | Choose a dataset's data dictionary |
-| `prep list` | Editing | List a dataset's prep steps |
-| `prep add column`, `transform`, `rename`, `drop-columns`, `drop-rows` | Editing | Add a prep step |
-| `prep remove` | Editing | Take a prep step away |
+| `dataset show` | Third draft | Show a dataset's questions and values |
+| `dataset load` | Idea | Load data again |
+| `dataset add file` | Idea | Add a dataset from a file |
+| `dataset list`, `edit`, `remove` | Idea | Manage datasets |
+| `dataset set-dictionary` | Idea | Choose a dataset's data dictionary |
+| `prep list` | Idea | List a dataset's prep steps |
+| `prep add column`, `transform`, `rename`, `drop-columns`, `drop-rows` | Idea | Add a prep step |
+| `prep remove` | Idea | Take a prep step away |
 
-The planned pull requests, in order:
+This design is tested in three draft pull requests, and no more are planned:
 
-1. **Connect and load.** Refresh and preview data without the app. Signing in
-   and adding a form are built.
-2. **Reports and results.** Setting up a report and reading its results are built.
-   Next, `project apply` refuses a file that breaks a check. The rules inside each
-   check follow in their own pull request.
-3. **Editing.** Change one dataset or prep step. It comes after results because
-   `project apply` can already make these changes from a file.
-4. **Corrections**, then **backchecks**.
+1. **Projects, connections and forms** (#537): get data in, and share a setup.
+2. **Reports** (#538): set up the checks, read their results, and have `project apply`
+   refuse a file that breaks one.
+3. **Choosing the checks:** `dataset show`, and a skill that helps a person or an agent
+   choose them.
+
+"Idea" marks a command the design has room for, but nobody is building. Until then,
+`project apply` can add a dataset, a prep step or a check's rules from a file.
 
 ### To agree on #526
 

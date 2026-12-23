@@ -20,10 +20,20 @@ from datasure.checks.health_period import DeltaWindow
 from datasure.checks.id_duplicates import find_duplicate_groups
 from datasure.checks.missing import columns_all_missing
 from datasure.checks.outliers.review import COLUMN_NAME_COL, flagged_only
-from datasure.checks.page_loading import load_check_data, load_page_config
+from datasure.checks.page_loading import (
+    load_check_data,
+    load_data_with_fallback,
+    load_page_config,
+)
+from datasure.utils.column_references import (
+    DESCRIPTIVE,
+    NUMERIC_CHECK,
+    find_page_references,
+)
 from datasure.utils.config_utils import ConfigurationService
 from datasure.utils.dataframe_utils import get_df_columns
 from datasure.utils.navigation import NavItem
+from datasure.utils.report_setup import suggest
 
 
 def _context(project_id: str, report: str) -> CheckContext:
@@ -44,8 +54,7 @@ def _result(row: HealthRow) -> dict:
     headline = row.headline
     detail = row.detail
     if row.state is RowState.READY:
-        # Ready, but the check's own settings leave it nothing to work on
-        detail = "No result yet. Choose what to check in the check's settings."
+        detail = "No result yet. Its settings choose nothing it can use in the data."
     elif headline and headline.value == NO_NUMBER:
         detail = "Describes the data; there is nothing to flag."
     return {
@@ -81,6 +90,51 @@ def check_records(project_id: str, report: str, check: str) -> dict:
     result = _results(ctx, items)[0]
     flagged = result["state"] == RowState.FLAGGED
     return result | {"records": list(_RECORDS[check](ctx)) if flagged else []}
+
+
+def column_problems(project_id: str, report: str) -> list[dict]:
+    """Return the columns the checks use that are missing or can't work.
+
+    The checks don't always fail on these: Backchecks skips a column that
+    isn't there, and GPS Checks only says it isn't set up.
+    """
+    config = ConfigurationService(project_id).get_configuration_by_page_name(report)
+    problems = []
+    for field in ("survey_data_name", "backcheck_data_name", "tracking_data_name"):
+        if not (alias := config.get(field)):
+            continue
+        schema = load_data_with_fallback(project_id, alias).schema
+        for ref in find_page_references(project_id, alias, report):
+            # Descriptive Stats leaves out what isn't there, on purpose
+            if ref.by_pattern or ref.detail == DESCRIPTIVE:
+                continue
+            if ref.column not in schema:
+                reason = f"'{alias}' has no column '{ref.column}'."
+                reason += suggest(ref.column, list(schema))
+            elif ref.detail == NUMERIC_CHECK and not schema[ref.column].is_numeric():
+                reason = f"'{ref.column}' doesn't hold numbers."
+            else:
+                continue
+            problems.append(
+                {
+                    "used_by": ref.detail,
+                    "dataset": alias,
+                    "column": ref.column,
+                    "reason": reason,
+                }
+            )
+    return problems
+
+
+def report_problems(project_id: str, report: str) -> list[str]:
+    """Return why a report's checks can't work: wrong columns, else what failed."""
+    if columns := column_problems(project_id, report):
+        return [f"{p['used_by']}: {p['reason']}" for p in columns]
+    return [
+        f"{c['check']} check: {c['detail']}"
+        for c in check_results(project_id, report)
+        if c["state"] == RowState.ERROR
+    ]
 
 
 # --- What each check flags --- #
