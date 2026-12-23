@@ -8,12 +8,11 @@ from datetime import datetime, timedelta
 import polars as pl
 import pytest
 
-from datasure.cli import main
-from datasure.connectors.local import FileConfig
-
 # Loaded here, before any test runs: conftest fakes the DuckDB functions during
 # tests, and a module first loaded then would keep the fakes.
 from datasure.checks.catalogue import CHECK_CATALOGUE, DEFAULT_CHECK
+from datasure.cli import main
+from datasure.connectors.local import FileConfig
 from datasure.utils import import_log, projects, report_results
 from datasure.utils.duckdb_utils import duckdb_save_table
 from datasure.utils.report_fields import REPORT_CHECKS
