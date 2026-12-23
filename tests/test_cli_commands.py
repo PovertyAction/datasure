@@ -10,16 +10,26 @@ from pathlib import Path
 from typing import ClassVar
 from unittest.mock import MagicMock
 
+import polars as pl
 import pytest
 
 from datasure import cli_commands
 from datasure.cli import main
 from datasure.cli_commands import COMMANDS, GROUPS, VERBS, _all_args
-from datasure.utils import app_server, projects, surveycto_setup
+from datasure.connectors.local import FileConfig
+from datasure.utils import (
+    app_server,
+    import_log,
+    projects,
+    report_results,  # noqa: F401
+    report_setup,
+    surveycto_setup,
+)
 
 # Loaded here, before any test runs: conftest fakes the DuckDB functions during
 # tests, and a module first loaded then would keep the fakes.
 from datasure.utils.config_utils import ConfigurationService  # noqa: F401
+from datasure.utils.duckdb_utils import duckdb_save_table
 from datasure.utils.project_config import parse_project_config
 from datasure.utils.project_registry import try_lock
 
@@ -567,6 +577,8 @@ class TestReviewFindings:
 
 
 PROJECT_FIELDS = {"name", "id", "created_at", "last_used", "folder"}
+REPORT_FIELDS = {"name", "id", "report", "fields", "overrides"}
+CHECK_FIELDS = {"check", "state", "value", "detail", "outstanding", "resolved"}
 
 
 class TestJsonIsAContract:
@@ -579,7 +591,7 @@ class TestJsonIsAContract:
             ("project list --trash", {"name", "id", "trash_id"}),
             ("project create Third", {"name", "id", "folder", "current"}),
             ("project use First", PROJECT_FIELDS | {"overridden_by"}),
-            ("project show -p First", PROJECT_FIELDS | {"datasets", "check_pages"}),
+            ("project show -p First", PROJECT_FIELDS | {"datasets", "reports"}),
             ("project export -p First", {"name", "id", "file", "record_level"}),
             (
                 "project delete First --yes",
@@ -623,6 +635,21 @@ class TestJsonIsAContract:
                     "warning",
                 },
             ),
+            ("report list -p First", {"report", "survey", "backcheck", "tracking"}),
+            ("report show HFC -p First", REPORT_FIELDS | {"checks", "column_problems"}),
+            (
+                "report show HFC --check duplicates -p First",
+                {"name", "id", "report", "records"} | CHECK_FIELDS,
+            ),
+            (
+                "report add New --survey survey --key KEY -p First",
+                REPORT_FIELDS | {"added"},
+            ),
+            (
+                "report edit HFC --target 5 -p First",
+                REPORT_FIELDS | {"changes", "changed"},
+            ),
+            ("report remove HFC -p First --yes", {"name", "id", "report"}),
             ("open -p First", {"name", "id", "url", "started"}),
             ("stop", {"stopped", "port"}),
             (
@@ -649,9 +676,72 @@ class TestJsonIsAContract:
         monkeypatch.setattr("webbrowser.open", lambda url: True)
         monkeypatch.setattr(app_server, "find_or_start_app", lambda port: (app, True))
         self._fake_surveycto(monkeypatch)
+        if line.startswith("report"):
+            self._add_a_report()
         result = run_json(line)
         for row in result if isinstance(result, list) else [result]:
             assert set(row) == fields
+
+    def test_report_fields(self, run, run_json):
+        run("project create First")
+        self._add_a_report()
+        assert set(run_json("report show HFC -p First")["fields"]) == {
+            "survey",
+            "key",
+            "id",
+            "date",
+            "enumerator",
+            "team",
+            "form_version",
+            "duration",
+            "target",
+            "backcheck",
+            "backcheck_date",
+            "backchecker",
+            "backchecker_team",
+            "backcheck_target",
+            "tracking",
+        }
+
+    def test_check_fields(self, run, run_json):
+        run("project create First")
+        self._add_a_report()
+        checks = run_json("report show HFC -p First")["checks"]
+        assert all(set(check) == CHECK_FIELDS for check in checks)
+
+    def test_column_problem_fields(self, run, run_json):
+        run("project create First")
+        self._add_a_report()
+        data = pl.DataFrame({"KEY": ["a"]})
+        project_id = projects.get_project_id("First")
+        duckdb_save_table(project_id, data.rename({"KEY": "K"}), "survey", "raw")
+        problems = run_json("report show HFC -p First")["column_problems"]
+        assert [set(p) for p in problems] == [
+            {"used_by", "dataset", "column", "reason"}
+        ]
+
+    def test_record_fields(self, run, run_json):
+        run("project create First")
+        self._add_a_report()
+        data = pl.DataFrame({"KEY": ["a"], "empty": pl.Series([None], dtype=pl.String)})
+        duckdb_save_table(projects.get_project_id("First"), data, "survey", "raw")
+        records = run_json("report show HFC --check missing -p First")["records"]
+        assert [set(r) for r in records] == [
+            {"key", "id", "enumerator", "column", "value", "reason"}
+        ]
+
+    @staticmethod
+    def _add_a_report():
+        """Give the project First a dataset and a report on it."""
+        project_id = projects.get_project_id("First")
+        Path("survey.csv").write_text("KEY\na\n")
+        import_log.save_local_dataset(
+            project_id,
+            FileConfig(alias="survey", filename=str(Path("survey.csv").resolve())),
+        )
+        duckdb_save_table(project_id, pl.DataFrame({"KEY": ["a"]}), "survey", "raw")
+        values = {"survey_data_name": "survey", "survey_key": "KEY"}
+        report_setup.add_report(project_id, "HFC", values, dry_run=False)
 
     @staticmethod
     def _fake_surveycto(monkeypatch):
@@ -686,7 +776,7 @@ class TestShowAndExport:
     def test_show_empty_project(self, run, run_json):
         run("project create First --use")
         row = run_json("project show")
-        assert (row["datasets"], row["check_pages"]) == ([], [])
+        assert (row["datasets"], row["reports"]) == ([], [])
 
     def test_export_writes_a_file_datasure_reads(self, run, tmp_path):
         run("project create First --use")

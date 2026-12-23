@@ -31,7 +31,7 @@ exist so that no two commands can be mistaken for each other:
    `cli_commands.py`. Add a verb only if none there fits, and state its meaning.
 3. **`delete` is only for whole projects.** Anything smaller uses `remove`,
    so a mistyped group can't turn a small change into a lost project.
-4. **Group names are singular:** `project`, `dataset`, `prep`. `projects list`
+4. **Group names are singular:** `project`, `dataset`, `report`. `projects list`
    is an error, not a second way to type it.
 5. **Names can't be shortened.** `project del` and `--y` are errors. A typo gets
    a suggestion ("Did you mean 'delete'?"), which is never run for you.
@@ -138,8 +138,8 @@ into a prep step, so read it before sharing it.
 **What `apply` does:**
 
 1. It copies the project, data included, to a temporary folder.
-2. It runs the whole file on the copy, in this order: data, prep steps, check
-   pages, corrections. It stops at the first part that has a problem and lists
+2. It runs the whole file on the copy, in this order: data, prep steps,
+   reports, corrections. It stops at the first part that has a problem and lists
    every problem in that part.
 3. Without `--yes`, or after any problem, it discards the copy.
 4. With `--yes`, the copy takes the project's place, and the old project goes to
@@ -153,19 +153,76 @@ So the test is the real run, and a project is never left half set up.
   one round's checks are used on the next round's form.
 - **`--yes` can't skip a problem.**
 - A new dataset from a file needs `--data ALIAS=PATH`, and an encrypted form needs
-  `--key ALIAS=PATH`. For SurveyCTO, connect the project first with
+  `--key-file ALIAS=PATH`. For SurveyCTO, connect the project first with
   `connection add`.
-- A replaced page keeps each person's view settings, and its backcheck decisions
+- A replaced report keeps each person's view settings, and its backcheck decisions
   unless the file has its own.
 
 **Writing a file by hand** (or having an agent do it) works too. The easiest start
 is an export from a similar project. The test names any part that is missing or
 that DataSure can't read.
 
-**Limits.** The test checks the columns chosen for a page, such as the key and the
-enumerator, but not the columns chosen inside each check. Applying needs free
-space for a second copy of the project, and the old copy stays in
+**Every check must work.** The test ends by running the checks of each report in the
+file, and of other reports whose data the file changes. It refuses a column chosen
+inside a check that isn't in the data, and an outlier column that isn't numeric.
+Most of these don't look like errors in the app: Backchecks, for example, skips a
+column it can't find. A report that was already broken doesn't block the file.
+
+**Limits.** A rule that works but makes no sense, such as a wrong limit, isn't
+noticed. GPS columns without coordinates only show as "no result yet" in
+`report show`. Applying needs free space for a second copy of the project, and the old copy stays in
 `cache/.trash` until you delete it.
+
+## Reports
+
+A **report** is the full set of checks on one survey: one page under **DQA
+Reports** in the app, one row on Configure Checks. `report add` registers what
+identifies the interviews and, if there is one, the backcheck:
+
+```bash
+datasure report add "Baseline HFC" --survey survey --key KEY --id hhid \
+  --date submissiondate --enumerator enum_id --backcheck backcheck --backchecker bcer_id
+```
+
+- **It is checked before it is saved.** Every column must exist and hold the kind of
+  value the app's form would offer, and the key can't have blanks or repeats. All
+  problems are listed at once.
+- **`report edit` changes only what you give**, and `--clear team` empties a field. It
+  prints the old values, so a change can be put back.
+- **`report show` runs every check** and gives its state, its number and what the
+  number counts, from the functions behind the app's Summary. It changes nothing.
+  `datasure help checks` says what each check does and needs.
+- **`report show --check outliers` lists what one check flags**, one row per interview
+  and answer, leaving out flags already accepted in the app. This prints survey
+  answers; without `--check` only totals are shown. It never prints a home's location.
+- **A flag is a question for the field team, not an error**, and the text says so.
+- **A check can have its own setting.** Choosing another enumerator in the Outliers
+  settings, for example, wins over the report's, also after `report edit`. `report show`
+  lists these, and `report edit` warns about them.
+- **`report remove` keeps the settings of its checks**, as the app does. A new report
+  with the same name uses them again.
+- A report can't be renamed here. The app can, but the settings of its checks stay
+  behind under the old name.
+- `REPORT_FIELDS` in `report_fields.py` is the only list of fields. The options, checks
+  and `--json` names come from it.
+
+In `--json`, each check has these values:
+
+| Name | Holds |
+| --- | --- |
+| `check` | The check's name, the same as in the app's address (`?check=outliers`) |
+| `state` | `flagged`, `no_issues`, `ready` (no result until the check's settings are chosen), `not_set_up`, `not_applicable` or `error` |
+| `value` | The number as the app shows it, or null |
+| `detail` | What the number counts, or why there is none |
+| `outstanding` | What is left to look at: a count, or for `missing` the percent of columns that are empty |
+| `resolved` | How many were corrected, accepted or given a cause; null if the check doesn't count them |
+
+`column_problems` lists the columns used inside the checks that aren't in the data or
+have the wrong type, with `used_by`, `dataset`, `column` and `reason`.
+
+A failed check has the state `error` and the others still show, so the exit code
+stays `0`: read `state`. `--check` adds `records`, a list with `key`, `id`,
+`enumerator`, `column`, `value` and `reason`, null where one means nothing.
 
 ## Output for people and for scripts
 
@@ -212,22 +269,23 @@ Two commands can run at once, or a command can run while the app is open.
 | Two commands, or a command and the app, change the dataset list or the connections | Both changes are kept: each reads, changes and saves under a lock |
 | A project is deleted or replaced while a form is added to it | The delete is refused until the form has loaded |
 | `dataset add` fails or is stopped during the download | The dataset is taken off the list again. If the computer stops, it stays listed without data, and `Load data` in the app loads it |
+| Two commands, or a command and the app, change the reports | Both changes are kept: each reads, changes and saves under a lock. `report edit` stops if the report changed while it was being checked |
+| A report is added while the app has the project open, or another project's opening deletes shared `output_view_N.py` files | The app creates the missing files before it builds its menu. All the files have the same content |
 | Several apps are running | `stop` asks which one |
 | A file is read while being written (current project, app address) | The reader sees the old or the new file, never half of one |
 
 ### Not protected yet
 
-These must be solved in the pull request shown, before its commands ship:
+These must be solved before the commands shown ship:
 
-| Risk | Plan | Where |
+| Risk | Plan | Before |
 | --- | --- | --- |
-| **Lost change.** Prep steps read a whole log, change it and write it back. If the app and a command do this together, the later write erases the earlier one. | One lock per project, as the dataset list has. The shared function takes the lock, **reads from the database again**, changes and writes. A lock alone isn't enough: corrections are cached for 30 seconds, and the Remove prep step window saves the list it read when it opened. | Editing |
-| **Busy data.** DuckDB lets one program write at a time, so the other gets an error. Today a command reports it and asks to retry. | Wait up to 5 seconds ([#455](https://github.com/PovertyAction/datasure/pull/455)). This doesn't fix lost changes. | #455, before Connect and load |
-| **Wrong prep step removed.** Step 3 may no longer be the same step if another change came first. | `prep list` shows a code for each step. `prep remove` needs the code and stops if it no longer matches; the app's Remove window must check it too. | Editing |
-| **Dataset half removed.** `remove_dataset` drops the table for a name that differs only in capitals, but keeps the dataset listed. A correct removal keeps its old prep steps and corrections, which a new dataset with that name would pick up. | Require the exact name, and clear or deliberately keep the old steps. | Editing |
-| **A load cut short.** `stop` ends the app even while it is loading data. | `stop` refuses during a load. | Connect and load |
-| **Failed download counted as loaded.** | A failed load exits `1` and keeps the old data ([#517](https://github.com/PovertyAction/datasure/issues/517), and the same for local files). | Connect and load |
-| **Shared report pages.** The app keeps one set of `output_view_N.py` files for all projects, and opening a project with fewer pages deletes the extras. | Stop sharing the files between projects. | Before commands that add check pages |
+| **Lost change.** Prep steps read a whole log, change it and write it back. If the app and a command do this together, the later write erases the earlier one. | One lock per project, as the dataset list has. The shared function takes the lock, **reads from the database again**, changes and writes. A lock alone isn't enough: corrections are cached for 30 seconds, and the Remove prep step window saves the list it read when it opened. | Editing datasets and prep steps |
+| **Busy data.** DuckDB lets one program write at a time, so the other gets an error. Today a command reports it and asks to retry. | Wait up to 5 seconds ([#455](https://github.com/PovertyAction/datasure/pull/455)). This doesn't fix lost changes. | Any command |
+| **Wrong prep step removed.** Step 3 may no longer be the same step if another change came first. | `prep list` shows a code for each step. `prep remove` needs the code and stops if it no longer matches; the app's Remove window must check it too. | Editing datasets and prep steps |
+| **Dataset half removed.** `remove_dataset` drops the table for a name that differs only in capitals, but keeps the dataset listed. A correct removal keeps its old prep steps and corrections, which a new dataset with that name would pick up. | Require the exact name, and clear or deliberately keep the old steps. | Editing datasets and prep steps |
+| **A load cut short.** `stop` ends the app even while it is loading data. | `stop` refuses during a load. | `dataset load` |
+| **Failed download counted as loaded.** | A failed load exits `1` and keeps the old data ([#517](https://github.com/PovertyAction/datasure/issues/517), and the same for local files). | `dataset load` |
 
 An app that wasn't started with this version's `datasure` command, such as an
 older or hosted copy, isn't detected. Close it before deleting a project.
@@ -268,23 +326,30 @@ older or hosted copy, isn't detected. Close it before deleting a project.
 | `connection list-forms` | Built | List a server's forms, and show that the password works |
 | `connection remove` | Built | Disconnect a server |
 | `dataset add scto` | Built | Add a SurveyCTO form and load its data |
-| `dataset load`, `show` | Connect and load | Load data and preview it |
-| `dataset add file` | Editing | Add a dataset from a file |
-| `dataset list`, `edit`, `remove` | Editing | Manage datasets |
-| `dataset set-dictionary` | Editing | Choose a dataset's data dictionary |
-| `prep list` | Editing | List a dataset's prep steps |
-| `prep add column`, `transform`, `rename`, `drop-columns`, `drop-rows` | Editing | Add a prep step |
-| `prep remove` | Editing | Take a prep step away |
+| `report add` | Built | Add a report on a survey, and its backcheck |
+| `report list` | Built | List a project's reports |
+| `report show` | Built | Show the columns a report uses, and every check's result |
+| `report edit` | Built | Change them |
+| `report remove` | Built | Take a report off a project |
+| `dataset show` | Third draft | Show a dataset's questions and values |
+| `dataset load` | Idea | Load data again |
+| `dataset add file` | Idea | Add a dataset from a file |
+| `dataset list`, `edit`, `remove` | Idea | Manage datasets |
+| `dataset set-dictionary` | Idea | Choose a dataset's data dictionary |
+| `prep list` | Idea | List a dataset's prep steps |
+| `prep add column`, `transform`, `rename`, `drop-columns`, `drop-rows` | Idea | Add a prep step |
+| `prep remove` | Idea | Take a prep step away |
 
-The planned pull requests, in order:
+This design is tested in three draft pull requests, and no more are planned:
 
-1. **Connect and load.** Refresh and preview data without the app. Signing in
-   and adding a form are built.
-2. **Results.** Read the check results: what is wrong with today's data. Its
-   command names are still to be agreed.
-3. **Editing.** Change one dataset or prep step. It comes after results because
-   `project apply` can already make these changes from a file.
-4. **Corrections**, then **backchecks**.
+1. **Projects, connections and forms** (#537): get data in, and share a setup.
+2. **Reports** (#538): set up the checks, read their results, and have `project apply`
+   refuse a file that breaks one.
+3. **Choosing the checks:** `dataset show`, and a skill that helps a person or an agent
+   choose them.
+
+"Idea" marks a command the design has room for, but nobody is building. Until then,
+`project apply` can add a dataset, a prep step or a check's rules from a file.
 
 ### To agree on #526
 

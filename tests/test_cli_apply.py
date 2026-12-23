@@ -129,7 +129,7 @@ class TestApplyToAnEmptyProject:
         assert _actions(result) == {
             ("data", "survey"): "add",
             ("prep", "survey"): "add",
-            ("checks", "HFC"): "add",
+            ("reports", "HFC"): "add",
         }
         assert projects.folder_state(project) == before
         assert _no_copies_left(folder)
@@ -200,6 +200,8 @@ class TestApplyToAProjectWithASetup:
         assert apply(setup, NEW)[0] == 0
 
     def test_replaces_what_differs_and_keeps_the_rest(self, apply):
+        # The second file drops this column, so no report may use it
+        assert apply(_setup(pages=[_page(enumerator=None)]))[0] == 0
         setup = _setup(
             prep_steps={"survey": [DROP_NOTES, DROP_AGE | {"column_names": ["enum"]}]},
             pages=[_page("Second", enumerator=None)],
@@ -210,8 +212,8 @@ class TestApplyToAProjectWithASetup:
         assert _actions(result) == {
             ("data", "survey"): "keep",
             ("prep", "survey"): "replace",
-            ("checks", "HFC"): "keep",
-            ("checks", "Second"): "add",
+            ("reports", "HFC"): "keep",
+            ("reports", "Second"): "add",
             ("corrections", "survey"): "keep",
         }
         assert _steps() == 2
@@ -227,7 +229,7 @@ class TestApplyToAProjectWithASetup:
         )
         code, result = apply(_setup(pages=[_page(enumerator=None)]))
         assert code == 0
-        assert _actions(result)[("checks", "HFC")] == "replace"
+        assert _actions(result)[("reports", "HFC")] == "replace"
         assert service.get_page_names() == ["HFC", "B"]
         assert service.get_configuration_by_page_name("HFC")["enumerator"] is None
         exported = project_config.export_project_config(ENDLINE, "")
@@ -270,7 +272,7 @@ class TestProblemsChangeNothing:
             ({}, "", "data", "needs its file on this computer: --data survey=PATH"),
             ({}, "--data survey=gone.csv", "data", "gone.csv"),
             ({}, f"{NEW} --data other=data.csv", "data", "doesn't take --data"),
-            ({}, f"{NEW} --key survey=k.pem", "data", "doesn't take --key"),
+            ({}, f"{NEW} --key-file survey=k.pem", "data", "doesn't take --key-file"),
             (
                 {
                     "prep_steps": {
@@ -283,12 +285,12 @@ class TestProblemsChangeNothing:
             ),
             ({"prep_steps": {"survey": [{"action": "?"}]}}, NEW, "prep", "survey"),
             ({"prep_steps": {"other": [DROP_NOTES]}}, NEW, "prep", "isn't a dataset"),
-            ({"pages": [_page(team="team")]}, NEW, "checks", "doesn't have: team"),
+            ({"pages": [_page(team="team")]}, NEW, "reports", "no column 'team'"),
             (
                 {"pages": [_page(survey_data_name="other")]},
                 NEW,
-                "checks",
-                "isn't in the project",
+                "reports",
+                "isn't a dataset in the project",
             ),
             (
                 {"corrections": {"survey": [FIX_AGE | {"KEY": "uuid:9"}]}},
@@ -362,6 +364,99 @@ class TestProblemsChangeNothing:
         code, result = run("project apply bad.json -p Endline --yes")
         assert code == 1
         assert says in result["error"]
+
+
+def _outliers(column: str) -> dict:
+    """Return the outliers rules of a report, as an export writes them."""
+    rule = {
+        "search_type": "exact",
+        "pattern": None,
+        "column_name": [column],
+        "grouped_columns": False,
+        "locked": True,
+        "outlier_enabled": True,
+        "outlier_method": "Interquartile Range (IQR)",
+        "outlier_multiplier": 1.5,
+        "outlier_threshold": 1,
+        "hard_min": 0.0,
+        "soft_min": None,
+        "soft_max": 120.0,
+        "hard_max": None,
+    }
+    return {"check_tables": {"outliers": [rule]}}
+
+
+class TestTheChecksMustWork:
+    @pytest.mark.parametrize(
+        ("rules", "says"),
+        [
+            (_outliers("agee"), "no column 'agee'. Did you mean 'age'?"),
+            (_outliers("enum"), "'enum' doesn't hold numbers"),
+            (
+                {"settings": {"duplicates": {"survey_id": "hhid"}}},
+                "Duplicates settings: survey ID: 'survey' has no column 'hhid'",
+            ),
+        ],
+    )
+    def test_a_column_that_would_not_work(self, rules, says, apply, run):
+        code, result = apply(_setup(pages=[_page() | rules]), NEW)
+        assert code == 1
+        assert says in result["problems"][0]["reason"]
+        assert run("project show -p Endline")[1]["reports"] == []
+
+    def test_rules_that_work(self, apply, run):
+        assert apply(_setup(pages=[_page() | _outliers("age")]), NEW)[0] == 0
+        checks = run("report show HFC -p Endline")[1]["checks"]
+        assert next(c for c in checks if c["check"] == "outliers")["outstanding"]
+
+    def test_an_unlocked_pattern_is_looked_up_in_this_data(self, apply):
+        """Its saved columns are those of the form it was made on."""
+        rule = {
+            "search_type": "contains",
+            "pattern": "ag",
+            "column_name": ["age_old"],
+            "locked": False,
+        }
+        rules = {"check_tables": {"duplicates": [rule]}}
+        assert apply(_setup(pages=[_page() | rules]), NEW)[0] == 0
+
+    def test_a_check_that_fails(self, apply, monkeypatch):
+        def _fail(*_args, **_kwargs):
+            raise ValueError("it broke")
+
+        monkeypatch.setattr("datasure.checks.catalogue.missing_headline", _fail)
+        code, result = apply(_setup(), NEW)
+        assert code == 1
+        assert "missing check" in result["problems"][0]["reason"]
+        assert "it broke" in result["problems"][0]["reason"]
+
+    def test_a_file_can_not_break_a_report_it_does_not_have(self, apply):
+        other = _page("Other") | _outliers("age")
+        assert apply(_setup(pages=[other]), NEW)[0] == 0
+        code, result = apply(_setup(prep_steps={"survey": [DROP_AGE]}))
+        assert code == 1
+        assert [p["item"] for p in result["problems"]] == ["Other"]
+
+    def test_nor_break_it_through_its_tracking_data(self, apply):
+        targets = _setup()["datasets"][0] | {"alias": "targets"}
+        other = _page("Other", tracking_data_name="targets") | {
+            "settings": {"progress": {"tracking_target": "age"}}
+        }
+        setup = _setup(
+            datasets=[*_setup()["datasets"], targets], prep_steps={}, pages=[other]
+        )
+        code, result = apply(setup, f"--data targets=data.csv {NEW}")
+        assert code == 0, result
+        code, result = apply(_setup(prep_steps={"targets": [DROP_AGE]}))
+        assert code == 1
+        assert [p["item"] for p in result["problems"]] == ["Other"]
+
+    def test_a_report_already_broken_does_not_block_the_file(self, apply, monkeypatch):
+        with monkeypatch.context() as m:
+            m.setattr(project_apply, "report_problems", lambda *_: [])
+            other = _page("Other") | _outliers("agee")
+            assert apply(_setup(pages=[other]), NEW)[0] == 0
+        assert apply(_setup(prep_steps={"survey": [DROP_AGE]}))[0] == 0
 
 
 class TestApplyIsSafe:

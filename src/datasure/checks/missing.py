@@ -1295,6 +1295,16 @@ def missing_report(
     missing_matrix(missing_data=missing_data, color_map=sns_colormap)
 
 
+def columns_all_missing(project_id: str, data: pl.DataFrame) -> list[str]:
+    """Return the columns `missing_headline` counts as all missing."""
+    if data.is_empty():
+        return []
+    missing_data = _compute_missing_data_paired(
+        data, load_missing_codes_from_db(project_id)
+    )
+    return [column.name for column in missing_data if (column > 0).all()]
+
+
 def missing_headline(project_id: str, data: pl.DataFrame) -> CheckHeadline:
     """Return the missing values headline for Summary's check health row.
 

@@ -28,6 +28,7 @@ from datasure.utils import app_server, projects
 from datasure.utils.cache_utils import get_cache_base_dir, get_cache_path
 from datasure.utils.project_registry import file_lock
 from datasure.utils.projects import ProjectError
+from datasure.utils.report_fields import REPORT_CHECKS, REPORT_FIELDS
 
 CURRENT_FILE = "cli.json"
 ISSUES_URL = "https://github.com/PovertyAction/datasure/issues"
@@ -40,6 +41,7 @@ VERBS = {
     "show": "Show one item in detail",
     "create": "Make a new, empty item; fails if it exists",
     "add": "Put something into a project; fails if it is already there",
+    "edit": "Change an item that is already in a project",
     "remove": "Take something out of a project; never a whole project",
     "list-forms": "Show the forms on a SurveyCTO server",
     "use": "Remember which project later commands work on",
@@ -72,6 +74,7 @@ With none of these set, the command stops and lists your projects.
 
 More help:
   datasure help project create   one command in full
+  datasure help checks           what each check of a report does and needs
   datasure commands --json       every command, for scripts and agents
   https://github.com/PovertyAction/datasure/issues   questions and problems
 
@@ -96,6 +99,20 @@ def port_number(text: str) -> int:
     """Parse a port, for argparse."""
     if not (text.isdecimal() and 1 <= int(text) <= 65535):
         raise argparse.ArgumentTypeError(f"'{text}' isn't a port (1 to 65535)")
+    return int(text)
+
+
+def whole_number(text: str) -> int:
+    """Parse a target, for argparse."""
+    if not text.isdecimal():
+        raise argparse.ArgumentTypeError(f"'{text}' isn't a whole number")
+    return int(text)
+
+
+def percent(text: str) -> int:
+    """Parse a whole percentage, for argparse."""
+    if not (text.isdecimal() and int(text) <= 100):
+        raise argparse.ArgumentTypeError(f"'{text}' isn't a whole percent (0 to 100)")
     return int(text)
 
 
@@ -282,7 +299,7 @@ def _show_project(args: argparse.Namespace) -> dict:
     project_id, info = _selected_project(args)
     return _project_row(project_id, info) | {
         "datasets": duckdb_get_aliases(project_id, to_load=False),
-        "check_pages": ConfigurationService(project_id).get_page_names(),
+        "reports": ConfigurationService(project_id).get_page_names(),
     }
 
 
@@ -351,7 +368,7 @@ def _apply(args: argparse.Namespace) -> dict:
     if reason := read_only_reason(project_id):
         raise ProjectError(f"'{name}' was not changed. {reason}")
     inputs = {}
-    for option, pairs in (("--data", args.data), ("--key", args.key)):
+    for option, pairs in (("--data", args.data), ("--key-file", args.key_file)):
         inputs[option] = dict(pairs or [])
         if len(inputs[option]) != len(pairs or []):
             raise UsageError(f"{option} was given twice for the same dataset.")
@@ -378,7 +395,7 @@ def _apply(args: argparse.Namespace) -> dict:
     changes, previous = project_apply.apply_setup(
         project_id,
         bundle,
-        project_apply.SetupInputs(inputs["--data"], inputs["--key"]),
+        project_apply.SetupInputs(inputs["--data"], inputs["--key-file"]),
         save_while=_app_closed if args.yes else None,
     )
     return {
@@ -561,6 +578,191 @@ def _show_add_scto(row: dict) -> str:
     return f"{text}\nWarning: {row['warning']}" if row["warning"] else text
 
 
+def _list_reports(args: argparse.Namespace) -> list:
+    from datasure.utils import report_setup
+
+    project_id, _ = _connect_project(args, change=False)
+    return report_setup.list_reports(project_id)
+
+
+def _show_reports(rows: list) -> str:
+    if not rows:
+        return "This project has no reports yet. Add one with: datasure report add"
+    return _table(rows, ("report", "survey", "backcheck", "tracking"))
+
+
+def _given_fields(args: argparse.Namespace) -> dict:
+    """Return the report fields typed in the command, by their saved name."""
+    given = {f.saved_as: getattr(args, f.saved_as) for f in REPORT_FIELDS}
+    return {name: value for name, value in given.items() if value is not None}
+
+
+def _field_text(value: str | float | None) -> str:
+    return f"{value:g}" if isinstance(value, float) else str(value or "-")
+
+
+def _report_fields_text(row: dict) -> str:
+    """Show a report's fields, and the checks that don't follow them."""
+    fields = {k.replace("_", " "): v for k, v in row["fields"].items()}
+    width = max(map(len, fields))
+    lines = [f"  {k:<{width}}  {_field_text(v)}" for k, v in fields.items()]
+    if row["overrides"]:
+        lines.append(
+            "\nThese checks have their own setting, which they use instead. To "
+            "change it, open the check's settings in the app:"
+        )
+        lines += [
+            f"  {o['check']}: {o['field'].replace('_', ' ')} is {o['value'] or 'empty'}"
+            for o in row["overrides"]
+        ]
+    return "\n".join(lines)
+
+
+def _report_show(args: argparse.Namespace) -> dict:
+    from datasure.utils import report_setup
+
+    project_id, project = _connect_project(args, change=False)
+    setup = report_setup.show_report(project_id, args.name)
+    _progress(args, f"Running the checks of '{setup['report']}'...")
+    from datasure.utils import report_results
+
+    if args.check:
+        one = report_results.check_records(project_id, setup["report"], args.check)
+        return project | {"report": setup["report"]} | one
+    checks = report_results.check_results(project_id, setup["report"])
+    problems = report_results.column_problems(project_id, setup["report"])
+    return project | setup | {"checks": checks, "column_problems": problems}
+
+
+def _show_report(row: dict) -> str:
+    if "records" in row:
+        return _check_text(row)
+    text = (
+        f"{row['report']} (in '{row['name']}')\n{_report_fields_text(row)}\n\n"
+        f"{_results_table(row['checks'])}"
+    )
+    if row["column_problems"]:
+        text += "\n\nWarning: these columns in the checks' settings don't work:\n"
+        text += "\n".join(
+            f"  {p['used_by']}: {p['reason']}" for p in row["column_problems"]
+        )
+    lists = [c.name for c in REPORT_CHECKS if c.lists]
+    flagged = [
+        c["check"]
+        for c in row["checks"]
+        if c["state"] == "flagged" and c["check"] in lists
+    ]
+    if flagged:
+        text += (
+            f"\n\nTo list what a check flags:\n  datasure report show "
+            f'"{row["report"]}" -p "{row["name"]}" --check {flagged[0]}'
+        )
+    return f"{text}\n\nWhat each check does and needs: datasure help checks"
+
+
+def _results_table(checks: list[dict]) -> str:
+    rows = [c | {"state": c["state"].replace("_", " ")} for c in checks]
+    return _table(rows, ("check", "state", "value", "detail"))
+
+
+def _check_text(row: dict) -> str:
+    """Show one check's result and the records it flags."""
+    title = f"{row['report']} (in '{row['name']}')\n\n{_results_table([row])}"
+    if not row["records"]:
+        return title
+    names = ("key", "id", "enumerator", "column", "value", "reason")
+    # A column with nothing in it, such as value for GPS, only takes up room
+    used = tuple(n for n in names if any(r[n] is not None for r in row["records"]))
+    return (
+        f"{title}\n\n{_table(row['records'], used)}\n\nA flag is a question for "
+        "the field team, not an error. To review these, open the check in the app."
+    )
+
+
+def _report_add(args: argparse.Namespace) -> dict:
+    from datasure.utils import report_setup
+
+    project_id, project = _connect_project(args, change=True)
+    values = _given_fields(args)
+    return project | report_setup.add_report(
+        project_id, args.name, values, args.dry_run
+    )
+
+
+def _show_report_add(row: dict) -> str:
+    text = _report_fields_text(row)
+    if row["added"]:
+        return (
+            f"Added the report '{row['report']}' to '{row['name']}'.\n{text}\n"
+            f'To see it: datasure open -p "{row["name"]}"'
+        )
+    return (
+        f"This would add the report '{row['report']}' to '{row['name']}'.\n{text}\n"
+        "Nothing was changed. To go ahead, leave out --dry-run."
+    )
+
+
+def _report_edit(args: argparse.Namespace) -> dict:
+    from datasure.utils import report_setup
+
+    project_id, project = _connect_project(args, change=True)
+    values = _given_fields(args)
+    by_name = {f.name: f for f in REPORT_FIELDS}
+    clear = [by_name[name.replace("-", "_")] for name in args.clear or []]
+    if not values and not clear:
+        raise UsageError("Say what to change, for example: --enumerator enum_id")
+    for f in clear:
+        if f.saved_as in values:
+            raise UsageError(f"{f.option} is both given and cleared. Choose one.")
+    return project | report_setup.edit_report(
+        project_id, args.name, values, [f.saved_as for f in clear], args.dry_run
+    )
+
+
+def _show_report_edit(row: dict) -> str:
+    if not row["changes"]:
+        return f"'{row['report']}' is already set up like that. Nothing was changed."
+    did = "Changed" if row["changed"] else "This would change"
+    lines = [f"{did} the report '{row['report']}' in '{row['name']}':"]
+    lines += [
+        f"  {c['field'].replace('_', ' ')}: {_field_text(c['was'])} -> {_field_text(c['now'])}"
+        for c in row["changes"]
+    ]
+    changed = {c["field"] for c in row["changes"]}
+    lines += [
+        f"Warning: the {o['check']} check has its own setting for "
+        f"{o['field'].replace('_', ' ')} ({o['value'] or 'empty'}) and keeps using "
+        "it. To change it, open the check's settings in the app."
+        for o in row["overrides"]
+        if o["field"] in changed
+    ]
+    if not row["changed"]:
+        lines.append("Nothing was changed. To go ahead, leave out --dry-run.")
+    return "\n".join(lines)
+
+
+def _report_remove(args: argparse.Namespace) -> dict:
+    from datasure.utils import report_setup
+
+    project_id, project = _connect_project(args, change=True)
+    report_setup.check_removal(project_id, args.name)
+    if not args.yes:
+        raise UsageError(
+            f"This would remove the report '{args.name}' from '{project['name']}'. "
+            "Nothing was changed. To go ahead, run the same command again with --yes."
+        )
+    report_setup.remove_report(project_id, args.name)
+    return project | {"report": args.name}
+
+
+def _show_report_remove(row: dict) -> str:
+    return (
+        f"Removed the report '{row['report']}' from '{row['name']}'. The data and "
+        "corrections are untouched. The settings of its checks are kept, and a "
+        "new report with the same name uses them again."
+    )
+
+
 def _delete(args: argparse.Namespace) -> dict:
     from datasure.utils.cache_utils import read_only_reason
     from datasure.utils.secure_credentials import list_stored_credentials
@@ -685,7 +887,27 @@ def _commands(args: argparse.Namespace) -> list:
     ]
 
 
+def _checks_help() -> str:
+    lines = [
+        f"  {c.name}\n      {c.covers}\n      Needs: {c.needs}" for c in REPORT_CHECKS
+    ]
+    lists = [f"  {c.name:<12}{c.lists}" for c in REPORT_CHECKS if c.lists]
+    return "\n".join(
+        (
+            "The checks in every report. An option, such as --id, is one of "
+            "'datasure report add'.",
+            "",
+            *lines,
+            "",
+            "'datasure report show REPORT --check NAME' lists:",
+            *lists,
+        )
+    )
+
+
 def _help(args: argparse.Namespace) -> dict:
+    if args.command_words == ["checks"]:
+        return {"help": _checks_help()}
     parser = args.root_parser
     for word in args.command_words:
         children = _children(parser)
@@ -712,6 +934,32 @@ _SERVER_OPTION = _arg(
     metavar="SERVER",
     help="Connected server to use (needed only if the project has several)",
 )
+
+_DRY_RUN_ARG = _arg(
+    "-n",
+    "--dry-run",
+    action="store_true",
+    help="Check everything, but change nothing",
+)
+_REPORT_ARG = _arg("name", metavar="REPORT", help="Report name, in quotes if needed")
+
+
+def _report_field_args(*, adding: bool) -> tuple[Arg, ...]:
+    """Return an option for each field of a report."""
+    metavars = {"dataset": "DATASET", "number": "N", "percent": "N"}
+    types = {"number": whole_number, "percent": percent}
+    return tuple(
+        _arg(
+            f.option,
+            dest=f.saved_as,
+            metavar=metavars.get(f.holds, "COLUMN"),
+            type=types.get(f.holds, str),
+            required=adding and f.required,
+            help=f.help + (" (required)" if adding and f.required else ""),
+        )
+        for f in REPORT_FIELDS
+    )
+
 
 COMMANDS: tuple[Command, ...] = (
     Command(
@@ -766,7 +1014,7 @@ COMMANDS: tuple[Command, ...] = (
     Command(
         ("project", "show"),
         "Show what is in a project",
-        "Show a project's datasets, check pages, dates and folder.",
+        "Show a project's datasets, reports, dates and folder.",
         ("datasure project show", 'datasure project show -p "Endline" --json'),
         "reads",
         _show_project,
@@ -776,7 +1024,7 @@ COMMANDS: tuple[Command, ...] = (
     Command(
         ("project", "export"),
         "Save a project's setup to a file",
-        "Save the project's setup (datasets, prep steps, check pages and their "
+        "Save the project's setup (datasets, prep steps, reports and their "
         "settings) to a JSON file that DataSure can import into another project. "
         "To use it there, see 'datasure project apply'. It never includes the "
         "survey data or passwords. Corrections and backcheck decisions hold "
@@ -817,7 +1065,8 @@ COMMANDS: tuple[Command, ...] = (
         "Set up a project from a file someone exported",
         "Set up a project from a file written by 'datasure project export'. It "
         "runs the whole file on a copy of the project: load the data, run the "
-        "prep steps, set up the check pages, then apply any corrections. "
+        "prep steps, set up the reports, apply any corrections, then run every "
+        "check. "
         "Without --yes, it only says what would change. If any part doesn't "
         "work, the project is left as it was, even with --yes. The file adds "
         "and replaces but never removes, and a dataset the project already has "
@@ -842,7 +1091,7 @@ COMMANDS: tuple[Command, ...] = (
                 "each new dataset that isn't on SurveyCTO (repeat for several)",
             ),
             _arg(
-                "--key",
+                "--key-file",
                 metavar="ALIAS=PATH",
                 type=alias_path,
                 action="append",
@@ -999,13 +1248,111 @@ COMMANDS: tuple[Command, ...] = (
                 metavar="FILE",
                 help="Private key file (.pem); needed if the form is encrypted",
             ),
+            _DRY_RUN_ARG,
+        ),
+        uses_project=True,
+    ),
+    Command(
+        ("report", "add"),
+        "Add a report: the checks on one survey",
+        "Add a report, the full set of checks on one survey, by saying which "
+        "columns identify the interviews and, if there is one, the backchecks. "
+        "It fails unless every column exists and has the right kind of values. "
+        "A check runs when the columns it needs are given. In the app, each "
+        "report is a page under DQA Reports.",
+        (
+            'datasure report add "Baseline HFC" --survey survey --key KEY --id hhid',
+            'datasure report add "Baseline HFC" --survey survey --key KEY --id hhid '
+            "--enumerator enum_id --backcheck backcheck --backchecker bcer_id",
+        ),
+        "changes",
+        _report_add,
+        _show_report_add,
+        (
+            _arg("name", metavar="REPORT", help="Name for the new report"),
+            *_report_field_args(adding=True),
+            _DRY_RUN_ARG,
+        ),
+        uses_project=True,
+    ),
+    Command(
+        ("report", "list"),
+        "List a project's reports",
+        "List a project's reports and the datasets each one uses, in the order "
+        "the app shows them.",
+        ("datasure report list", 'datasure report list -p "Endline" --json'),
+        "reads",
+        _list_reports,
+        _show_reports,
+        uses_project=True,
+    ),
+    Command(
+        ("report", "show"),
+        "Show how a report is set up, and its results",
+        "Show the datasets and columns a report uses, then run every check and "
+        "show its result, as the report's Summary in the app does. It also lists "
+        "the checks that use another column or target, chosen in the check's own "
+        "settings. This shows totals only; --check also shows survey answers.",
+        (
+            'datasure report show "Baseline HFC"',
+            'datasure report show "Baseline HFC" -p "Endline" --json',
+            'datasure report show "Baseline HFC" --check outliers',
+        ),
+        "reads",
+        _report_show,
+        _show_report,
+        (
+            _REPORT_ARG,
             _arg(
-                "-n",
-                "--dry-run",
-                action="store_true",
-                help="Check the form, name and key, but change nothing",
+                "--check",
+                metavar="CHECK",
+                choices=tuple(c.name for c in REPORT_CHECKS if c.lists),
+                help="List what one check flags, with the answers: "
+                + ", ".join(c.name for c in REPORT_CHECKS if c.lists),
             ),
         ),
+        uses_project=True,
+    ),
+    Command(
+        ("report", "edit"),
+        "Change a report's columns or datasets",
+        "Change the fields you give and leave the rest as they are. It says what "
+        "each one was before, and fails unless the whole report still works. "
+        "To empty a field, use --clear. A report's name can't be changed here.",
+        (
+            'datasure report edit "Baseline HFC" --enumerator enum_id --target 1200',
+            'datasure report edit "Baseline HFC" --clear team --dry-run',
+        ),
+        "changes",
+        _report_edit,
+        _show_report_edit,
+        (
+            _REPORT_ARG,
+            *_report_field_args(adding=False),
+            _arg(
+                "--clear",
+                metavar="FIELD",
+                action="append",
+                choices=tuple(
+                    f.option.removeprefix("--") for f in REPORT_FIELDS if not f.required
+                ),
+                help="Field to empty, such as team; clearing backcheck clears its "
+                "columns too (repeat for several)",
+            ),
+            _DRY_RUN_ARG,
+        ),
+        uses_project=True,
+    ),
+    Command(
+        ("report", "remove"),
+        "Remove a report from a project",
+        "Take a report off a project. The data and corrections stay. The name "
+        "must match exactly. Without --yes, it only says what would be removed.",
+        ('datasure report remove "Baseline HFC" -p "Endline" --yes',),
+        "deletes",
+        _report_remove,
+        _show_report_remove,
+        (_REPORT_ARG, _arg("--yes", action="store_true", help="Confirm the removal")),
         uses_project=True,
     ),
     Command(
@@ -1072,8 +1419,14 @@ COMMANDS: tuple[Command, ...] = (
     Command(
         ("help",),
         "Explain a command",
-        "Show help for DataSure, a group of commands, or one command.",
-        ("datasure help", "datasure help project", "datasure help project create"),
+        "Show help for DataSure, a group of commands, or one command. 'help "
+        "checks' says what each check of a report does and needs.",
+        (
+            "datasure help",
+            "datasure help project",
+            "datasure help project create",
+            "datasure help checks",
+        ),
         "reads",
         _help,
         lambda row: row["help"],
@@ -1094,6 +1447,7 @@ GROUPS = {
     "connection": "Connect a project to SurveyCTO servers",
     "dataset": "Work with a project's datasets",
     "dataset add": "Add a dataset to a project",
+    "report": "Set up the reports that check a project's data, and see results",
 }
 
 _PROJECT_ARG = _arg(

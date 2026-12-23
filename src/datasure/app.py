@@ -140,8 +140,11 @@ if not st.session_state.st_project_id:
     _pages = {"": [start_page]}
 else:
     # get list of current config page_names
-    page_names = ConfigurationService(st.session_state.st_project_id).get_page_names()
+    _config_service = ConfigurationService(st.session_state.st_project_id)
+    page_names = _config_service.get_page_names()
     page_count = len(page_names)
+    # A command may have added a page while the app was open
+    _config_service.add_missing_page_files(page_count)
 
     if page_count >= 1:
         st.session_state.st_output_pages = []

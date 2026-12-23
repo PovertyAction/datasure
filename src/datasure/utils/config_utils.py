@@ -7,8 +7,10 @@ This module provides:
 """
 
 import re
+from contextlib import AbstractContextManager
 from pathlib import Path
 
+import pandas as pd
 import polars as pl
 import streamlit as st
 from pydantic import ValidationError
@@ -18,6 +20,7 @@ from datasure.models.schemas import (
     CheckConfiguration,
     SurveyColumnSelections,
 )
+from datasure.utils.cache_utils import get_cache_path
 from datasure.utils.dataframe_utils import get_df_columns
 from datasure.utils.duckdb_utils import duckdb_get_table, duckdb_save_table
 from datasure.utils.names import (
@@ -27,6 +30,7 @@ from datasure.utils.names import (
     name_clash,
     name_problem,
 )
+from datasure.utils.project_registry import file_lock
 
 # ============================================================================
 # CONSTANTS
@@ -86,6 +90,14 @@ class ConfigurationService:
             alias="check_config",
             db_name="logs",
         )
+
+    def _one_writer(self) -> AbstractContextManager:
+        """Lock the page list while it is read, changed and saved.
+
+        The app and a command can both be changing it. Without this, the later
+        save would undo the earlier one. It is not reentrant.
+        """
+        return file_lock(get_cache_path(f"{self.project_id}-reports"))
 
     def get_page_names(self) -> list[str]:
         """Get list of existing page names."""
@@ -168,6 +180,76 @@ class ConfigurationService:
         with open(new_page_path, "w") as new_page_file:
             new_page_file.write(template_content)
 
+    def add_missing_page_files(self, page_count: int) -> None:
+        """Create the output view files that ``page_count`` pages need.
+
+        A command adds a page without writing its file, and opening a project
+        with fewer pages deletes the files that this one still uses.
+        """
+        for page_number in range(1, page_count + 1):
+            self._add_page_file(page_number)
+
+    def save_new(self, config: CheckConfiguration) -> int:
+        """Save a new page's configuration and return its page number.
+
+        Raises ``ValueError`` if a page with that name was added meanwhile.
+        """
+        with self._one_writer():
+            clash = self.page_name_clash(config.page_name)
+            if clash:
+                raise ValueError(clash)
+            current_log = self.get_all_configurations()
+            config_log = _apply_config_schema(pl.DataFrame([config.to_dict()]))
+            if not current_log.is_empty():
+                current_log = _apply_config_schema(current_log)
+                # "diagonal": a list saved by an older version has fewer columns
+                config_log = pl.concat([current_log, config_log], how="diagonal")
+            self._save_log(config_log)
+        return config_log.height
+
+    def _save_log(self, config_log: pl.DataFrame) -> None:
+        duckdb_save_table(
+            self.project_id, config_log, alias="check_config", db_name="logs"
+        )
+
+    def save_edit(
+        self,
+        original_page_name: str,
+        config: CheckConfiguration,
+        expected: dict | None = None,
+    ) -> bool:
+        """Replace a page's configuration, keeping its place in the list.
+
+        Returns False, with nothing saved, if the page is gone or, when
+        ``expected`` is given, no longer has that configuration.
+        """
+        with self._one_writer():
+            current_log = self.get_all_configurations()
+            names = [] if current_log.is_empty() else current_log["page_name"].to_list()
+            if original_page_name not in names:
+                return False
+            row_idx = names.index(original_page_name)
+            if expected not in (None, current_log.row(row_idx, named=True)):
+                return False
+
+            new_row_df = _apply_config_schema(pl.DataFrame([config.to_dict()]))
+            current_log = _apply_config_schema(current_log)
+            before = current_log.slice(0, row_idx)
+            after = current_log.slice(row_idx + 1)
+            parts = [p for p in [before, new_row_df, after] if not p.is_empty()]
+            self._save_log(pl.concat(parts, how="diagonal"))
+        return True
+
+    def save_removal(self, page_name: str) -> int | None:
+        """Take a page off the list; return how many are left, None if it had none."""
+        with self._one_writer():
+            current_log = self.get_all_configurations()
+            if current_log.is_empty():
+                return None
+            updated_log = current_log.filter(pl.col("page_name") != page_name)
+            self._save_log(updated_log)
+        return updated_log.height
+
     def add_configuration(self, config: CheckConfiguration, rerun: bool = True) -> bool:
         """
         Add a new check configuration.
@@ -186,26 +268,8 @@ class ConfigurationService:
         -------
             bool: True if successful, False otherwise
         """
-        current_log = self.get_all_configurations()
-
-        new_config_df = _apply_config_schema(pl.DataFrame([config.to_dict()]))
-
-        if current_log.is_empty():
-            config_log = new_config_df
-        else:
-            current_log = _apply_config_schema(current_log)
-            config_log = pl.concat([current_log, new_config_df], how="vertical")
-
-        duckdb_save_table(
-            self.project_id,
-            config_log,
-            alias="check_config",
-            db_name="logs",
-        )
-
         # Create new output view file
-        page_number = config_log.height
-        self._add_page_file(page_number)
+        self._add_page_file(self.save_new(config))
 
         if rerun:
             st.rerun()
@@ -261,22 +325,9 @@ class ConfigurationService:
         -------
             bool: True if successful, False otherwise
         """
-        current_log = self.get_all_configurations()
-
-        if current_log.is_empty():
+        pages_after_removal = self.save_removal(page_name)
+        if pages_after_removal is None:
             return False
-
-        updated_log = current_log.filter(pl.col("page_name") != page_name)
-
-        duckdb_save_table(
-            self.project_id,
-            updated_log,
-            alias="check_config",
-            db_name="logs",
-        )
-
-        # Get the number of pages left ater removal
-        pages_after_removal = updated_log.height
 
         # remove output view file
         self._remove_page_file(pages_after_removal + 1)
@@ -358,31 +409,8 @@ class ConfigurationService:
         -------
             bool: True if successful, False otherwise
         """
-        current_log = self.get_all_configurations()
-
-        if current_log.is_empty():
+        if not self.save_edit(original_page_name, config):
             return False
-
-        page_names = current_log["page_name"].to_list()
-        if original_page_name not in page_names:
-            return False
-
-        row_idx = page_names.index(original_page_name)
-        new_row_df = _apply_config_schema(pl.DataFrame([config.to_dict()]))
-        current_log = _apply_config_schema(current_log)
-
-        before = current_log.slice(0, row_idx)
-        after = current_log.slice(row_idx + 1)
-
-        parts = [p for p in [before, new_row_df, after] if not p.is_empty()]
-        updated_log = pl.concat(parts, how="vertical")
-
-        duckdb_save_table(
-            self.project_id,
-            updated_log,
-            alias="check_config",
-            db_name="logs",
-        )
 
         st.rerun()
 
@@ -396,6 +424,24 @@ class DatasetService:
         """Initialize service with project ID."""
         self.project_id = project_id
 
+    def read(self, dataset_alias: str) -> pd.DataFrame:
+        """Return a dataset as prepared, or as loaded if it was never prepared.
+
+        Prepare Data makes the prepared copy when it is first opened, so a
+        dataset with no prep steps may not have one. Has no columns if the
+        dataset has no data at all.
+        """
+        for db_name in ("prep", "raw"):
+            data = duckdb_get_table(
+                project_id=self.project_id,
+                alias=dataset_alias,
+                db_name=db_name,
+                type="pd",
+            )
+            if len(data.columns):
+                break
+        return data
+
     def get_dataset_columns(
         self, dataset_alias: str
     ) -> tuple[list[str], list[str], list[str]]:
@@ -406,14 +452,7 @@ class DatasetService:
         -------
             tuple: (string_columns, numeric_columns, datetime_columns)
         """
-        survey_df = duckdb_get_table(
-            project_id=self.project_id,
-            alias=dataset_alias,
-            db_name="prep",
-            type="pd",
-        )
-
-        column_info = get_df_columns(survey_df)
+        column_info = get_df_columns(self.read(dataset_alias))
         datetime_columns = column_info.datetime_columns
         numeric_columns = column_info.numeric_columns
         categorical_columns = column_info.categorical_columns
@@ -436,12 +475,7 @@ class DatasetService:
         -------
             tuple: (is_valid, error_message)
         """
-        df = duckdb_get_table(
-            project_id=self.project_id,
-            alias=dataset_alias,
-            db_name="prep",
-            type="pd",
-        )
+        df = self.read(dataset_alias)
 
         null_count = int(df[column_name].isna().sum())
         if null_count > 0:
@@ -946,7 +980,12 @@ def _handle_configuration_submission(
         return
 
     if validated_config:
-        success = config_service.add_configuration(validated_config)
+        try:
+            success = config_service.add_configuration(validated_config)
+        except ValueError as e:
+            # A command added a page with this name after the form checked it
+            st.error(str(e))
+            return
         if success:
             st.success(f"Check configuration '{page_name}' added successfully.")
         else:

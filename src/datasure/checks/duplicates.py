@@ -2510,13 +2510,13 @@ def duplicates_status(
     if not survey_id:
         return StatusResult(
             CheckStatus.NOT_SET_UP,
-            "Select a survey ID column in the settings below to find duplicate IDs.",
+            "Select a survey ID column in the check's settings to find duplicate IDs.",
         )
     if survey_id not in columns:
         return StatusResult(
             CheckStatus.NOT_SET_UP,
             f"The survey ID column '{survey_id}' is not in this dataset. "
-            "Select another in the settings below.",
+            "Select another in the check's settings.",
         )
     return READY
 

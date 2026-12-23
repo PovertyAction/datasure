@@ -37,11 +37,16 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class ColumnReference:
-    """One place that uses ``column``: ``source`` says where, ``detail`` how."""
+    """One place that uses ``column``: ``source`` says where, ``detail`` how.
+
+    ``by_pattern``: the check looks its columns up again by a pattern, so
+    ``column`` is only what the pattern matched when it was saved.
+    """
 
     column: str
     source: str
     detail: str
+    by_pattern: bool = False
 
 
 # Page config fields naming a column of the page's survey dataset.
@@ -71,6 +76,9 @@ _LIST_TABLES = {
     OUTLIERS_TABLE: "Outliers check",
     BACKCHECKS_TABLE: "Backchecks",
 }
+
+NUMERIC_CHECK = _LIST_TABLES[OUTLIERS_TABLE]
+DESCRIPTIVE = "Descriptive stats"
 
 _GPS_FIELDS = {
     "gps_column": "GPS column",
@@ -157,6 +165,18 @@ def find_column_references(
     return references
 
 
+def find_page_references(
+    project_id: str, alias: str, page_name: str
+) -> list[ColumnReference]:
+    """Return every column of ``alias`` that one check page uses."""
+    return [
+        ref
+        for page in _pages(project_id)
+        if page.get("page_name") == page_name
+        for ref in _page_references(project_id, alias, page)
+    ]
+
+
 def format_references(references: Iterable[ColumnReference]) -> str:
     """Return a Markdown list with one line per column and where it's used."""
     by_column: dict[str, list[str]] = {}
@@ -202,8 +222,8 @@ def _dataset_references(
 
     for prefix, label in _LIST_TABLES.items():
         if is_survey or prefix == BACKCHECKS_TABLE:
-            for column in _table_lists(project_id, prefix, page_name, "column_name"):
-                yield ColumnReference(column, source, label)
+            for column, by_pattern in _listed_columns(project_id, prefix, page_name):
+                yield ColumnReference(column, source, label, by_pattern)
 
     if is_survey:
         yield from _gps_references(project_id, page_name, source)
@@ -215,15 +235,23 @@ def _check_table(project_id: str, prefix: str, page_name: str) -> pl.DataFrame:
     return duckdb_get_table(project_id, check_table_name(prefix, page_name), "logs")
 
 
-def _table_lists(
-    project_id: str, prefix: str, page_name: str, field: str
-) -> Iterator[str]:
-    """Yield each column named in a check table's list column."""
-    table = _check_table(project_id, prefix, page_name)
-    if field not in table.columns:
-        return
-    for value in table[field].to_list():
-        yield from _names(value)
+def _listed_columns(
+    project_id: str, prefix: str, page_name: str
+) -> Iterator[tuple[str, bool]]:
+    """Yield each column a check table names, and whether a pattern chose it.
+
+    A locked row keeps the columns its pattern matched when it was saved.
+    Backchecks have no lock: their patterns are always looked up again. Outliers
+    keeps them locked or not, so its columns never count as chosen by a pattern.
+    """
+    for row in _check_table(project_id, prefix, page_name).to_dicts():
+        by_pattern = (
+            prefix != OUTLIERS_TABLE
+            and bool(row.get("pattern"))
+            and not row.get("locked")
+        )
+        for column in _names(row.get("column_name")):
+            yield column, by_pattern
 
 
 def _gps_references(
@@ -245,7 +273,7 @@ def _descriptive_references(
     if "Selected" in table.columns:
         table = table.filter(pl.col("Selected").fill_null(False))
     for column in table["column"].drop_nulls().to_list():
-        yield ColumnReference(str(column), source, "Descriptive stats")
+        yield ColumnReference(str(column), source, DESCRIPTIVE)
 
 
 def _page_settings(project_id: str, page_name: str) -> dict | None:

@@ -1149,38 +1149,21 @@ class TestDatasetService:
         service = DatasetService("test_project_456")
         assert service.project_id == "test_project_456"
 
+    @pytest.mark.parametrize("prepared", [True, False])
     @patch("datasure.utils.config_utils.duckdb_get_table")
-    @patch("datasure.utils.config_utils.get_df_columns")
-    def test_get_dataset_columns(self, mock_get_df_columns, mock_get_table):
-        """Test getting categorized columns from a dataset."""
-        # Mock the dataframe
-        mock_df = Mock()
-        mock_get_table.return_value = mock_df
+    def test_get_dataset_columns(self, mock_get_table, prepared):
+        """Columns come from the prepared data, or the loaded data without it."""
+        data = pd.DataFrame(
+            {"day": pd.to_datetime(["2026-01-01"]), "age": [1.5], "enum": ["a"]}
+        )
+        tables = {"prep": data if prepared else pd.DataFrame(), "raw": data}
+        mock_get_table.side_effect = lambda **kwargs: tables[kwargs["db_name"]]
 
-        # Mock get_df_columns return value (returns an object with attributes)
-        mock_column_info = Mock()
-        mock_column_info.datetime_columns = ["date1"]
-        mock_column_info.numeric_columns = ["num1", "num2", "num3"]
-        mock_column_info.categorical_columns = ["col1", "col2"]
-        mock_get_df_columns.return_value = mock_column_info
-
-        service = DatasetService("test_project")
         # Function returns 3 values: datetime_cols, numeric_cols, categorical_cols
-        datetime_cols, numeric_cols, categorical_cols = service.get_dataset_columns(
-            "survey_1"
-        )
+        columns = DatasetService("test_project").get_dataset_columns("survey_1")
 
-        mock_get_table.assert_called_once_with(
-            project_id="test_project",
-            alias="survey_1",
-            db_name="prep",
-            type="pd",
-        )
-        mock_get_df_columns.assert_called_once_with(mock_df)
-
-        assert datetime_cols == ["date1"]
-        assert numeric_cols == ["num1", "num2", "num3"]
-        assert categorical_cols == ["col1", "col2"]
+        assert columns == (["day"], ["age"], ["enum"])
+        assert mock_get_table.call_count == (1 if prepared else 2)
 
     def test_get_available_aliases_excluding_none(self):
         """Test filtering aliases with empty exclusion list."""
