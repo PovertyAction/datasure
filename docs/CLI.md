@@ -162,6 +162,14 @@ So the test is the real run, and a project is never left half set up.
 is an export from a similar project. The test names any part that is missing or
 that DataSure can't read.
 
+**What the rules flag.** For each report in the file, the test counts the answers each
+check flags in each column, before and with the file, so a rule can be judged before it
+is saved. An answer that breaks two rules counts once here, and twice in the number of
+the Outliers check. Missing counts columns with no answers, and GPS counts interviews.
+
+**A rule DataSure can't read is refused.** That includes a misspelled setting or kind of
+rule, which would otherwise be left out without a word.
+
 **Every check must work.** The test ends by running the checks of each report in the
 file, and of other reports whose data the file changes. It refuses a column chosen
 inside a check that isn't in the data, and an outlier column that isn't numeric.
@@ -172,6 +180,26 @@ column it can't find. A report that was already broken doesn't block the file.
 noticed. GPS columns without coordinates only show as "no result yet" in
 `report show`. Applying needs free space for a second copy of the project, and the old copy stays in
 `cache/.trash` until you delete it.
+
+## Looking at a dataset
+
+`dataset show` gives what is needed to choose a report's columns and checks: each
+column's question, type, choices, skip logic and limits, and a summary of its answers.
+
+- The questions come from the SurveyCTO form or the dataset's data dictionary. Without
+  one, they are null.
+- The numbers are those of Descriptive Stats, on the data the checks read, with the
+  project's missing codes left out.
+- `asked` and `blank_when_asked` count only the interviews where the skip logic asks the
+  question. They are counted on the data as loaded, before prep and corrections, and are
+  null when the rule can't be worked out.
+- **It prints totals, never single answers.** A column that may identify someone
+  (`may_identify`) has no numbers. The form marks these columns; columns that look like a
+  location are always marked. Without a form, nothing else is, and the smallest and
+  largest values are still real answers.
+
+The [`choose-checks`](../.claude/skills/choose-checks/SKILL.md) skill guides an agent
+from here to a tested set of rules.
 
 ## Reports
 
@@ -331,7 +359,7 @@ older or hosted copy, isn't detected. Close it before deleting a project.
 | `report show` | Built | Show the columns a report uses, and every check's result |
 | `report edit` | Built | Change them |
 | `report remove` | Built | Take a report off a project |
-| `dataset show` | Third draft | Show a dataset's questions and values |
+| `dataset show` | Built | Show a dataset's questions, and a summary of each |
 | `dataset load` | Idea | Load data again |
 | `dataset add file` | Idea | Add a dataset from a file |
 | `dataset list`, `edit`, `remove` | Idea | Manage datasets |

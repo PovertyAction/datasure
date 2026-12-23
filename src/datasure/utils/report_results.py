@@ -5,6 +5,7 @@ app's Summary, and the flagged records from what those functions counted, so
 the app and the commands show the same thing.
 """
 
+from collections import Counter
 from collections.abc import Callable, Iterator
 from datetime import date
 
@@ -90,6 +91,25 @@ def check_records(project_id: str, report: str, check: str) -> dict:
     result = _results(ctx, items)[0]
     flagged = result["state"] == RowState.FLAGGED
     return result | {"records": list(_RECORDS[check](ctx)) if flagged else []}
+
+
+def flag_counts(project_id: str, report: str) -> dict[tuple[str, str | None], int]:
+    """Count the answers each check flags, by check and column.
+
+    An answer that breaks two rules counts once here, and twice in the number
+    of the Outliers check. Missing counts columns with no answers, all together.
+    """
+    ctx = _context(project_id, report)
+    items = tuple(item for item in nav_items(ctx) if item.slug in _RECORDS)
+    flagged = dict.fromkeys(
+        (result["check"], r["column"], r["key"])
+        for result in _results(ctx, items)
+        if result["state"] == RowState.FLAGGED
+        for r in _RECORDS[result["check"]](ctx)
+    )
+    return Counter(
+        (check, None if key is None else column) for check, column, key in flagged
+    )
 
 
 def column_problems(project_id: str, report: str) -> list[dict]:

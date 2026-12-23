@@ -59,6 +59,7 @@ from datasure.utils.duckdb_utils import (
     DESCRIPTIVE_COLUMNS_TABLE,
     LEGACY_DESCRIPTIVE_SELECTION_TABLE,
     OUTLIERS_TABLE,
+    RULE_COLUMNS,
     alias_clash,
     check_table_name,
     duckdb_get_table,
@@ -595,7 +596,15 @@ def _write_check_tables(
     for prefix, rows in page.check_tables.items():
         if prefix not in CHECK_TABLE_PREFIXES or not rows:
             continue
-        df = _rows_to_table(rows, page.check_table_schemas.get(prefix))
+        schema = page.check_table_schemas.get(prefix)
+        if columns := RULE_COLUMNS.get(prefix):
+            # Not the file's types for these: a rule added by hand can use a
+            # column that was empty, and saved as text, when it was exported
+            known = {col: _encode_dtype(t) for col, t in columns.items()}
+            schema = known | {
+                col: t for col, t in (schema or {}).items() if col not in known
+            }
+        df = _rows_to_table(rows, schema)
         duckdb_save_table(
             project_id, df, alias=check_table_name(prefix, page_name), db_name="logs"
         )

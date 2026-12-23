@@ -392,7 +392,7 @@ def _apply(args: argparse.Namespace) -> dict:
                 raise ProjectError(in_use)
             yield
 
-    changes, previous = project_apply.apply_setup(
+    changes, flags, previous = project_apply.apply_setup(
         project_id,
         bundle,
         project_apply.SetupInputs(inputs["--data"], inputs["--key-file"]),
@@ -404,6 +404,7 @@ def _apply(args: argparse.Namespace) -> dict:
         "file": str(file),
         "applied": previous is not None,
         "changes": [asdict(change) for change in changes],
+        "flags": [asdict(count) for count in flags],
         "undo_trash_id": previous.name if previous else None,
         "warning": bundle_version_warning(bundle),
     }
@@ -413,6 +414,12 @@ def _show_apply(row: dict) -> str:
     lines = [{**c, "action": c["action"].upper()} for c in row["changes"]]
     table = _table(lines, ("action", "part", "item", "detail"))
     name = row["name"]
+    if row["flags"]:
+        counts = [
+            {k: "-" if v is None else v for k, v in f.items()} for f in row["flags"]
+        ]
+        table += "\n\nWhat each check flags, before (was) and with this file (now):\n"
+        table += _table(counts, ("report", "check", "column", "was", "now"))
     if row["warning"]:
         table += f"\n\nWarning: {row['warning']}"
     if all(c["action"] in ("same", "keep") for c in row["changes"]):
@@ -576,6 +583,64 @@ def _show_add_scto(row: dict) -> str:
             "Nothing was changed. To go ahead, leave out --dry-run."
         )
     return f"{text}\nWarning: {row['warning']}" if row["warning"] else text
+
+
+def _dataset_show(args: argparse.Namespace) -> dict:
+    project_id, project = _connect_project(args, change=False)
+    _progress(args, f"Reading '{args.name}'...")
+    from datasure.utils import dataset_profile
+
+    return project | dataset_profile.show_dataset(project_id, args.name, args.column)
+
+
+def _show_dataset(row: dict) -> str:
+    title = f"{row['dataset']} (in '{row['name']}'), {row['rows']:,} rows"
+    codes = "; ".join(
+        f"{c['label']}: {', '.join(c['codes'])}" for c in row["missing_codes"]
+    )
+    title += f"\nMissing codes: {codes or 'none set'}"
+    if row["dictionary"] is None:
+        title += "\nIt has no form or data dictionary, so its questions aren't known."
+    if len(row["columns"]) == 1:
+        return f"{title}\n\n{_column_text(row['columns'][0])}"
+    rows = [
+        {k: "" if v is None else _value_text(v) for k, v in c.items()}
+        | {"question": _shortened(c["label"] or "")}
+        for c in row["columns"]
+    ]
+    shown = ("column", "type", "holds", "answered", "blank", "min", "median", "max")
+    if row["dictionary"] is None:
+        shown = tuple(n for n in shown if n != "type")
+    else:
+        shown += ("question",)
+    return (
+        f"{title}\n\n{_table(rows, shown)}\n\nOne column in full:\n  datasure "
+        f'dataset show {row["dataset"]} -p "{row["name"]}" --column COLUMN'
+    )
+
+
+def _shortened(text: str) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= 50 else f"{text[:47]}..."
+
+
+def _column_text(column: dict) -> str:
+    """Show everything known about one column, one line each."""
+    shown = {k: v for k, v in column.items() if v is not None and k != "choices"}
+    width = max(map(len, shown))
+    lines = [
+        f"{k.replace('_', ' '):<{width}}  {_value_text(v)}" for k, v in shown.items()
+    ]
+    if column["choices"]:
+        lines.append("choices")
+        lines += [f"  {c['value']}  {c['label']}" for c in column["choices"]]
+    return "\n".join(lines)
+
+
+def _value_text(value: object) -> str:
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    return f"{value:g}" if isinstance(value, float) else str(value)
 
 
 def _list_reports(args: argparse.Namespace) -> list:
@@ -1253,6 +1318,29 @@ COMMANDS: tuple[Command, ...] = (
         uses_project=True,
     ),
     Command(
+        ("dataset", "show"),
+        "Show a dataset's questions and a summary of each",
+        "Show each column of a dataset: its question, type, choices, skip logic "
+        "and limits, if it came from a SurveyCTO form or has a data dictionary, "
+        "and how many answers it has, with the range of the numbers. Use it to "
+        "choose a report's columns and checks. It shows totals, never single "
+        "answers, and no numbers for columns that the form marks as possibly "
+        "identifying someone, or that look like a location.",
+        (
+            'datasure dataset show survey -p "Endline"',
+            "datasure dataset show survey --column age",
+            "datasure dataset show survey --json",
+        ),
+        "reads",
+        _dataset_show,
+        _show_dataset,
+        (
+            _arg("name", metavar="DATASET", help="Dataset name in the project"),
+            _arg("--column", metavar="COLUMN", help="Show only this column, in full"),
+        ),
+        uses_project=True,
+    ),
+    Command(
         ("report", "add"),
         "Add a report: the checks on one survey",
         "Add a report, the full set of checks on one survey, by saying which "
@@ -1547,7 +1635,7 @@ def add_commands(parser: argparse.ArgumentParser) -> None:
 
 def _table(rows: list[dict], columns: tuple[str, ...]) -> str:
     cells = [[c.replace("_", " ").upper() for c in columns]]
-    cells += [[str(row[c] or "") for c in columns] for row in rows]
+    cells += [["" if row[c] is None else str(row[c]) for c in columns] for row in rows]
     widths = [max(len(line[i]) for line in cells) for i in range(len(columns))]
     return "\n".join(
         "  ".join(c.ljust(w) for c, w in zip(line, widths, strict=True)).rstrip()
