@@ -39,6 +39,38 @@ CHECK_TABLE_PREFIXES: tuple[str, ...] = (
     BC_ATTRIBUTION_TABLE,
 )
 
+# The columns of the tables that hold rules. An optional value, such as a limit,
+# can be empty in every row, so its type can't be worked out from the rows.
+RULE_COLUMNS: dict[str, dict[str, pl.DataType | type[pl.DataType]]] = {
+    OUTLIERS_TABLE: {
+        "search_type": pl.String,
+        "pattern": pl.String,
+        "column_name": pl.List(pl.String),
+        "grouped_columns": pl.Boolean,
+        "locked": pl.Boolean,
+        "outlier_enabled": pl.Boolean,
+        "outlier_method": pl.String,
+        "outlier_multiplier": pl.Float64,
+        "outlier_threshold": pl.Int64,
+        "hard_min": pl.Float64,
+        "soft_min": pl.Float64,
+        "soft_max": pl.Float64,
+        "hard_max": pl.Float64,
+    },
+    BACKCHECKS_TABLE: {
+        "search_type": pl.String,
+        "pattern": pl.String,
+        "column_name": pl.List(pl.String),
+        "category": pl.Int64,
+        "ok_range_type": pl.String,
+        "ok_range_values": pl.List(pl.Float64),
+        "ttest": pl.Boolean,
+        "prtest": pl.Boolean,
+        "signrank": pl.Boolean,
+        "reliability": pl.Boolean,
+    },
+}
+
 
 def check_table_name(prefix: str, page_name: str) -> str:
     """Return the ``logs`` table name of a page's check table.

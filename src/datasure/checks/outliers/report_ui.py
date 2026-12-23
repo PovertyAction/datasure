@@ -80,6 +80,7 @@ from datasure.utils.correction_form import (
 from datasure.utils.dataframe_utils import ColumnByType
 from datasure.utils.duckdb_utils import (
     OUTLIERS_TABLE,
+    RULE_COLUMNS,
     check_table_name,
     duckdb_get_table,
     duckdb_save_table,
@@ -1389,24 +1390,8 @@ def _update_outlier_column_config(
         "hard_max": constraint_settings.hard_max if constraint_settings else None,
     }
 
-    schema = {
-        "search_type": pl.Utf8,
-        "pattern": pl.Utf8,
-        "column_name": pl.List(pl.Utf8),
-        "grouped_columns": pl.Boolean,
-        "locked": pl.Boolean,
-        "outlier_enabled": pl.Boolean,
-        "outlier_method": pl.Utf8,
-        "outlier_multiplier": pl.Float64,
-        "outlier_threshold": pl.Int64,
-        "hard_min": pl.Float64,
-        "soft_min": pl.Float64,
-        "soft_max": pl.Float64,
-        "hard_max": pl.Float64,
-    }
-
     # Append new configurations to existing polars DataFrame
-    new_config_df = pl.DataFrame(new_config, schema=schema)
+    new_config_df = pl.DataFrame(new_config, schema=RULE_COLUMNS[OUTLIERS_TABLE])
     if not existing_config.is_empty():
         formatted_existing_config = _ensure_column_formats(existing_config)
         updated_config = pl.concat(

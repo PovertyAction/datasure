@@ -19,6 +19,7 @@ from datasure.utils import (
     project_apply,
     project_config,
     projects,
+    report_results,  # noqa: F401
 )
 from datasure.utils.config_utils import ConfigurationService
 from datasure.utils.duckdb_utils import duckdb_get_table
@@ -506,3 +507,77 @@ class TestApplyIsSafe:
         code, result = apply(_setup(corrections={"survey": [FIX_AGE]}))
         assert (code, _actions(result)[("corrections", "survey")]) == (0, "add")
         assert CorrectionProcessor(ENDLINE).get_correction_log("survey").height == 1
+
+
+RULE = {
+    "search_type": "exact",
+    "pattern": None,
+    "column_name": ["age"],
+    "grouped_columns": False,
+    "locked": True,
+    "outlier_enabled": False,
+    "outlier_method": None,
+    "outlier_multiplier": None,
+    "outlier_threshold": None,
+    "hard_min": None,
+    "soft_min": None,
+    "soft_max": 100.0,
+    "hard_max": None,
+}
+
+
+def _ruled(rule: dict, kind: str = "outliers") -> dict:
+    return _setup(pages=[_page() | {"check_tables": {kind: [rule]}}])
+
+
+class TestRules:
+    @pytest.fixture(autouse=True)
+    def mock_database_functions(self):
+        """Use real DuckDB files instead of the conftest mocks."""
+
+    @pytest.fixture
+    def exported(self, apply, run, folder):
+        """A project with one limit, and its export."""
+        code, result = apply(_ruled(RULE), NEW)
+        assert code == 0, result
+        assert _counts(result) == {("outliers", "age"): (None, 1)}
+        run("project export -p Endline -o out.json")
+        return json.loads((folder / "out.json").read_text())
+
+    def test_the_first_value_of_an_empty_setting(self, apply, exported):
+        """Even if the file says the empty column holds text."""
+        page = exported["pages"][0]
+        page["check_table_schemas"]["outliers"]["soft_min"] = "String"
+        page["check_tables"]["outliers"][0]["soft_min"] = 40
+        code, result = apply(exported, "")
+        assert code == 0, result
+        assert _counts(result) == {("outliers", "age"): (1, 2)}
+
+    def test_a_rule_that_stops_flagging_shows_zero(self, apply, exported):
+        exported["pages"][0]["check_tables"]["outliers"][0]["soft_max"] = 300
+        _, result = apply(exported, "")
+        assert _counts(result) == {("outliers", "age"): (1, 0)}
+
+    @pytest.mark.parametrize(
+        ("change", "says"),
+        [
+            ({"soft_mn": 18}, "no setting 'soft_mn'. Did you mean 'soft_min'?"),
+            ({"soft_min": "18"}, "'soft_min' can't be \"18\"; it takes a number."),
+            ({"column_name": "age"}, "it takes a list of names."),
+            ({"locked": 1}, "it takes true or false."),
+        ],
+    )
+    def test_a_rule_it_cannot_read_is_a_problem(self, apply, exported, change, says):
+        exported["pages"][0]["check_tables"]["outliers"][0] |= change
+        code, result = apply(exported, "")
+        assert code == 1
+        assert says in result["error"]
+
+    def test_a_kind_of_rule_that_does_not_exist(self, apply):
+        code, result = apply(_ruled(RULE, "outlier"), NEW)
+        assert code == 1
+        assert "Did you mean 'outliers'?" in result["error"]
+
+
+def _counts(result: dict) -> dict:
+    return {(f["check"], f["column"]): (f["was"], f["now"]) for f in result["flags"]}

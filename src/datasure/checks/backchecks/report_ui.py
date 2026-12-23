@@ -79,6 +79,7 @@ from datasure.utils.dataframe_utils import (
 )
 from datasure.utils.duckdb_utils import (
     BACKCHECKS_TABLE,
+    RULE_COLUMNS,
     check_table_name,
     duckdb_get_table,
     duckdb_save_table,
@@ -357,21 +358,8 @@ def _update_backcheck_column_config(
         "reliability": backcheck_test_options.reliability,
     }
 
-    schema = {
-        "search_type": pl.Utf8,
-        "pattern": pl.Utf8,
-        "column_name": pl.List(pl.Utf8),
-        "category": pl.Int64,
-        "ok_range_type": pl.Utf8,
-        "ok_range_values": pl.List(pl.Float64),
-        "ttest": pl.Boolean,
-        "prtest": pl.Boolean,
-        "signrank": pl.Boolean,
-        "reliability": pl.Boolean,
-    }
-
     # Append new configuration to existing polars DataFrame
-    new_config_df = pl.DataFrame(new_config, schema=schema)
+    new_config_df = pl.DataFrame(new_config, schema=RULE_COLUMNS[BACKCHECKS_TABLE])
     if not existing_config.is_empty():
         updated_config = pl.concat([existing_config, new_config_df], how="vertical")
     else:

@@ -41,6 +41,7 @@ from datasure.utils.cache_utils import get_cache_path, use_cache_dir
 from datasure.utils.config_utils import ConfigurationService, _apply_config_schema
 from datasure.utils.duckdb_utils import (
     CHECK_TABLE_PREFIXES,
+    RULE_COLUMNS,
     alias_clash,
     check_table_name,
     duckdb_get_table,
@@ -52,8 +53,8 @@ from datasure.utils.names import STORED_NAME, name_id, validation_message
 from datasure.utils.onboarding_utils import build_demo_datasets
 from datasure.utils.projects import ProjectError, folder_state, swap_project_folder
 from datasure.utils.report_fields import DATASET_FIELDS
-from datasure.utils.report_results import report_problems
-from datasure.utils.report_setup import field_problems
+from datasure.utils.report_results import flag_counts, report_problems
+from datasure.utils.report_setup import field_problems, suggest
 from datasure.utils.view_state import VIEW_STATE_KEY, read_settings, write_settings
 
 
@@ -69,6 +70,21 @@ class Change:
     part: str
     item: str
     detail: str
+
+
+@dataclass(frozen=True)
+class Flags:
+    """How many answers one check flags in one column, before and after.
+
+    ``was`` is None if the report is new. ``column`` is None for GPS, which flags
+    interviews, and Missing, which flags columns.
+    """
+
+    report: str
+    check: str
+    column: str | None
+    was: int | None
+    now: int
 
 
 @dataclass(frozen=True)
@@ -115,15 +131,15 @@ def apply_setup(
     bundle: ProjectConfigBundle,
     inputs: SetupInputs,
     save_while: Callable[[], AbstractContextManager] | None,
-) -> tuple[list[Change], Path | None]:
+) -> tuple[list[Change], list[Flags], Path | None]:
     """Run a setup file on a copy of the project, and maybe keep the result.
 
     ``save_while`` is entered for the moment the copy takes the project's
     place, to keep the app out; None only tests the file.
 
-    Returns what changes, and where the previous project went (None if nothing
-    was saved). Raises ``ProjectError`` listing every problem found, with the
-    project untouched.
+    Returns what changes, what the file's reports flag, and where the previous
+    project went (None if nothing was saved). Raises ``ProjectError`` listing every
+    problem found, with the project untouched.
     """
     folder = get_cache_path(project_id)
     before_copy = folder_state(folder)
@@ -133,13 +149,16 @@ def apply_setup(
             # The "uuid" prep step reads it from here; not needed after #456
             st.session_state["st_project_id"] = project_id
             old = _as_json(project_id)
+            was = _flags(project_id, bundle, old)
             _run(project_id, bundle, inputs, old)
-            changes = _compare(project_id, old, _as_json(project_id), bundle)
+            new = _as_json(project_id)
+            changes = _compare(project_id, old, new, bundle)
+            flags = _compare_flags(was, _flags(project_id, bundle, new))
         st.cache_data.clear()
         if save_while is None or all(c.action in ("same", "keep") for c in changes):
-            return changes, None
+            return changes, flags, None
         with save_while():
-            return changes, swap_project_folder(project_id, copy, before_copy)
+            return changes, flags, swap_project_folder(project_id, copy, before_copy)
 
 
 @contextmanager
@@ -212,6 +231,7 @@ def _run(
     config._merge_missing_codes(project_id, bundle.missing_codes)
     config._apply_summary_report(project_id, bundle.summary_report)
     _stop_on(_run_corrections(project_id, bundle, old, set(prepped), aliases))
+    st.cache_data.clear()  # results from before the file, used to compare
     _stop_on(_run_checks(project_id, bundle, others))
 
 
@@ -404,6 +424,8 @@ def _set_up_page(project_id: str, page: ProjectPageBundle) -> str | None:
         return clash
     if problems := field_problems(project_id, checked.to_dict()):
         return " ".join(f"{p.field.saved_as}: {p.reason}" for p in problems)
+    if problems := _rule_problems(page):
+        return " ".join(problems)
 
     rows = saved.to_dicts()
     if replacing:
@@ -422,6 +444,59 @@ def _set_up_page(project_id: str, page: ProjectPageBundle) -> str | None:
         )
     config._write_check_tables(project_id, checked.page_name, page)
     return None
+
+
+def _rule_problems(page: ProjectPageBundle) -> list[str]:
+    """Return what DataSure would ignore or can't read in a report's rules.
+
+    A misspelled name would otherwise leave the report without the rule.
+    """
+    problems = []
+    for kind, rows in page.check_tables.items():
+        if kind not in CHECK_TABLE_PREFIXES:
+            hint = suggest(kind, list(CHECK_TABLE_PREFIXES))
+            problems.append(f"There are no rules called '{kind}'.{hint}")
+        if not (columns := RULE_COLUMNS.get(kind)):
+            continue
+        # An older version's extra columns come with their type
+        known = {*columns, *page.check_table_schemas.get(kind, {})}
+        for number, row in enumerate(rows, 1):
+            where = f"{kind} rule {number}"
+            for name, value in row.items():
+                if name not in known:
+                    hint = suggest(name, list(columns))
+                    problems.append(f"{where} has no setting '{name}'.{hint}")
+                elif name in columns and not _fits(value, columns[name]):
+                    problems.append(
+                        f"{where}: '{name}' can't be {json.dumps(value)}; it takes "
+                        f"{_TAKES[columns[name]]}."
+                    )
+    return problems
+
+
+_TAKES = {
+    pl.String: "text",
+    pl.Boolean: "true or false",
+    pl.Int64: "a whole number",
+    pl.Float64: "a number",
+    pl.List(pl.String): "a list of names",
+    pl.List(pl.Float64): "a list of numbers",
+}
+
+
+def _fits(value: object, dtype: pl.DataType) -> bool:
+    if value is None:
+        return True
+    # Polars would take "age" as a list of letters, and true as the number 1
+    if isinstance(value, list) != isinstance(dtype, pl.List):
+        return False
+    if isinstance(value, bool) != (dtype == pl.Boolean):
+        return False
+    try:
+        pl.Series([value], dtype=dtype)
+    except (TypeError, pl.exceptions.PolarsError):
+        return False
+    return True
 
 
 def _clear_page(project_id: str, page_name: str, page: ProjectPageBundle) -> None:
@@ -485,6 +560,30 @@ def _run_corrections(
 
 
 # --- Saying what changed --- #
+
+
+def _flags(project_id: str, bundle: ProjectConfigBundle, setup: dict) -> dict:
+    """Count what each report in the file flags now, if the project has it."""
+    in_file = {page.config.get("page_name", "").strip() for page in bundle.pages}
+    return {
+        name: flag_counts(project_id, name)
+        for name in _pages_by_name(setup)
+        if name in in_file
+    }
+
+
+def _compare_flags(was: dict[str, dict], now: dict[str, dict]) -> list[Flags]:
+    return [
+        Flags(
+            report,
+            check,
+            column,
+            was[report].get((check, column), 0) if report in was else None,
+            counts.get((check, column), 0),
+        )
+        for report, counts in now.items()
+        for check, column in dict.fromkeys([*counts, *was.get(report, ())])
+    ]
 
 
 def _count(items: list, noun: str) -> str:

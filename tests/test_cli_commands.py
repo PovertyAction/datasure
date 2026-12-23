@@ -19,6 +19,7 @@ from datasure.cli_commands import COMMANDS, GROUPS, VERBS, _all_args
 from datasure.connectors.local import FileConfig
 from datasure.utils import (
     app_server,
+    dataset_profile,  # noqa: F401
     import_log,
     projects,
     report_results,  # noqa: F401
@@ -606,6 +607,7 @@ class TestJsonIsAContract:
                     "file",
                     "applied",
                     "changes",
+                    "flags",
                     "undo_trash_id",
                     "warning",
                 },
@@ -633,6 +635,19 @@ class TestJsonIsAContract:
                     "added",
                     "rows",
                     "warning",
+                },
+            ),
+            (
+                "dataset show survey -p First",
+                {
+                    "name",
+                    "id",
+                    "dataset",
+                    "rows",
+                    "dictionary",
+                    "reports",
+                    "missing_codes",
+                    "columns",
                 },
             ),
             ("report list -p First", {"report", "survey", "backcheck", "tracking"}),
@@ -676,7 +691,7 @@ class TestJsonIsAContract:
         monkeypatch.setattr("webbrowser.open", lambda url: True)
         monkeypatch.setattr(app_server, "find_or_start_app", lambda port: (app, True))
         self._fake_surveycto(monkeypatch)
-        if line.startswith("report"):
+        if line.startswith(("report", "dataset show")):
             self._add_a_report()
         result = run_json(line)
         for row in result if isinstance(result, list) else [result]:
@@ -702,6 +717,36 @@ class TestJsonIsAContract:
             "backcheck_target",
             "tracking",
         }
+
+    def test_dataset_column_fields(self, run, run_json):
+        run("project create First")
+        self._add_a_report()
+        columns = run_json("dataset show survey -p First")["columns"]
+        assert [set(c) for c in columns] == [
+            {
+                "column",
+                "label",
+                "type",
+                "choices",
+                "required",
+                "asked_when",
+                "constraint",
+                "may_identify",
+                "asked",
+                "blank_when_asked",
+                "holds",
+                "answered",
+                "blank",
+                "different_values",
+                "mean",
+                "std",
+                "min",
+                "q1",
+                "median",
+                "q3",
+                "max",
+            }
+        ]
 
     def test_check_fields(self, run, run_json):
         run("project create First")
