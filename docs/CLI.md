@@ -183,6 +183,13 @@ datasure report add "Baseline HFC" --survey survey --key KEY --id hhid \
   problems are listed at once.
 - **`report edit` changes only what you give**, and `--clear team` empties a field. It
   prints the old values, so a change can be put back.
+- **`report show` runs every check** and gives its state, its number and what the
+  number counts, from the functions behind the app's Summary. It changes nothing.
+  `datasure help checks` says what each check does and needs.
+- **`report show --check outliers` lists what one check flags**, one row per interview
+  and answer, leaving out flags already accepted in the app. This prints survey
+  answers; without `--check` only totals are shown. It never prints a home's location.
+- **A flag is a question for the field team, not an error**, and the text says so.
 - **A check can have its own setting.** Choosing another enumerator in the Outliers
   settings, for example, wins over the report's, also after `report edit`. `report show`
   lists these, and `report edit` warns about them.
@@ -192,6 +199,21 @@ datasure report add "Baseline HFC" --survey survey --key KEY --id hhid \
   behind under the old name.
 - `REPORT_FIELDS` in `report_fields.py` is the only list of fields. The options, checks
   and `--json` names come from it.
+
+In `--json`, each check has these values:
+
+| Name | Holds |
+| --- | --- |
+| `check` | The check's name, the same as in the app's address (`?check=outliers`) |
+| `state` | `flagged`, `no_issues`, `ready` (no result until the check's settings are chosen), `not_set_up`, `not_applicable` or `error` |
+| `value` | The number as the app shows it, or null |
+| `detail` | What the number counts, or why there is none |
+| `outstanding` | What is left to look at: a count, or for `missing` the percent of columns that are empty |
+| `resolved` | How many were corrected, accepted or given a cause; null if the check doesn't count them |
+
+A failed check has the state `error` and the others still show, so the exit code
+stays `0`: read `state`. `--check` adds `records`, a list with `key`, `id`,
+`enumerator`, `column`, `value` and `reason`, null where one means nothing.
 
 ## Output for people and for scripts
 
@@ -297,7 +319,7 @@ older or hosted copy, isn't detected. Close it before deleting a project.
 | `dataset add scto` | Built | Add a SurveyCTO form and load its data |
 | `report add` | Built | Add a report on a survey, and its backcheck |
 | `report list` | Built | List a project's reports |
-| `report show` | Built | Show the columns a report uses |
+| `report show` | Built | Show the columns a report uses, and every check's result |
 | `report edit` | Built | Change them |
 | `report remove` | Built | Take a report off a project |
 | `dataset load`, `show` | Connect and load | Load data and preview it |
@@ -312,10 +334,9 @@ The planned pull requests, in order:
 
 1. **Connect and load.** Refresh and preview data without the app. Signing in
    and adding a form are built.
-2. **Reports and results.** Setting up a report is built. Next, `report show` gives
-   every check's result, `--check outliers` lists one check's flagged records, and
-   `project apply` refuses a file that breaks a check. The rules inside each check
-   follow in their own pull request.
+2. **Reports and results.** Setting up a report and reading its results are built.
+   Next, `project apply` refuses a file that breaks a check. The rules inside each
+   check follow in their own pull request.
 3. **Editing.** Change one dataset or prep step. It comes after results because
    `project apply` can already make these changes from a file.
 4. **Corrections**, then **backchecks**.

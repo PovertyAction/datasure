@@ -577,6 +577,7 @@ class TestReviewFindings:
 
 PROJECT_FIELDS = {"name", "id", "created_at", "last_used", "folder"}
 REPORT_FIELDS = {"name", "id", "report", "fields", "overrides"}
+CHECK_FIELDS = {"check", "state", "value", "detail", "outstanding", "resolved"}
 
 
 class TestJsonIsAContract:
@@ -634,7 +635,11 @@ class TestJsonIsAContract:
                 },
             ),
             ("report list -p First", {"report", "survey", "backcheck", "tracking"}),
-            ("report show HFC -p First", REPORT_FIELDS),
+            ("report show HFC -p First", REPORT_FIELDS | {"checks"}),
+            (
+                "report show HFC --check duplicates -p First",
+                {"name", "id", "report", "records"} | CHECK_FIELDS,
+            ),
             (
                 "report add New --survey survey --key KEY -p First",
                 REPORT_FIELDS | {"added"},
@@ -696,6 +701,22 @@ class TestJsonIsAContract:
             "backcheck_target",
             "tracking",
         }
+
+    def test_check_fields(self, run, run_json):
+        run("project create First")
+        self._add_a_report()
+        checks = run_json("report show HFC -p First")["checks"]
+        assert all(set(check) == CHECK_FIELDS for check in checks)
+
+    def test_record_fields(self, run, run_json):
+        run("project create First")
+        self._add_a_report()
+        data = pl.DataFrame({"KEY": ["a"], "empty": pl.Series([None], dtype=pl.String)})
+        duckdb_save_table(projects.get_project_id("First"), data, "survey", "raw")
+        records = run_json("report show HFC --check missing -p First")["records"]
+        assert [set(r) for r in records] == [
+            {"key", "id", "enumerator", "column", "value", "reason"}
+        ]
 
     @staticmethod
     def _add_a_report():

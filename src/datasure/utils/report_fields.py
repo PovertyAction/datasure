@@ -116,3 +116,67 @@ REPORT_FIELDS: tuple[ReportField, ...] = (
         "Dataset with the targets per area, or the list of expected respondents",
     ),
 )
+
+
+@dataclass(frozen=True)
+class ReportCheck:
+    """One check of a report, as the commands describe it.
+
+    ``name`` is the check's name in the app's address (``?check=outliers``).
+    ``lists`` says what ``report show --check`` lists, or None when the check
+    describes the data and flags nothing.
+    """
+
+    name: str
+    covers: str
+    needs: str
+    lists: str | None = None
+
+
+REPORT_CHECKS: tuple[ReportCheck, ...] = (
+    ReportCheck(
+        "progress",
+        "Interviews done, against the target and over time",
+        "Nothing; --target and --date show more",
+    ),
+    ReportCheck(
+        "missing",
+        "Questions with no answer, counting your missing codes as no answer",
+        "Nothing",
+        "columns that are empty in every interview",
+    ),
+    ReportCheck(
+        "duplicates",
+        "Several interviews with the same ID",
+        "--id",
+        "interviews that share an ID",
+    ),
+    ReportCheck(
+        "outliers",
+        "Unusual numbers, and numbers outside limits you set (constraints)",
+        "Columns chosen in the check's settings",
+        "values that are unusual or outside a limit",
+    ),
+    ReportCheck(
+        "gps",
+        "Interviews located far from the others",
+        "GPS columns chosen in the check's settings",
+        "interviews far from the others",
+    ),
+    ReportCheck(
+        "enumerator",
+        "Work and answer patterns of each enumerator",
+        "--enumerator and --date",
+    ),
+    ReportCheck(
+        "backchecks",
+        "Answers that differ between the survey and the backcheck",
+        "--backcheck, and columns chosen in the check's settings",
+        "answers that differ, with no cause recorded yet",
+    ),
+    ReportCheck(
+        "descriptive",
+        "Summary of the values in each column",
+        "Nothing",
+    ),
+)

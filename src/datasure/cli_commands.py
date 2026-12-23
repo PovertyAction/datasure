@@ -28,7 +28,7 @@ from datasure.utils import app_server, projects
 from datasure.utils.cache_utils import get_cache_base_dir, get_cache_path
 from datasure.utils.project_registry import file_lock
 from datasure.utils.projects import ProjectError
-from datasure.utils.report_fields import REPORT_FIELDS
+from datasure.utils.report_fields import REPORT_CHECKS, REPORT_FIELDS
 
 CURRENT_FILE = "cli.json"
 ISSUES_URL = "https://github.com/PovertyAction/datasure/issues"
@@ -74,6 +74,7 @@ With none of these set, the command stops and lists your projects.
 
 More help:
   datasure help project create   one command in full
+  datasure help checks           what each check of a report does and needs
   datasure commands --json       every command, for scripts and agents
   https://github.com/PovertyAction/datasure/issues   questions and problems
 
@@ -621,7 +622,55 @@ def _report_show(args: argparse.Namespace) -> dict:
     from datasure.utils import report_setup
 
     project_id, project = _connect_project(args, change=False)
-    return project | report_setup.show_report(project_id, args.name)
+    setup = report_setup.show_report(project_id, args.name)
+    _progress(args, f"Running the checks of '{setup['report']}'...")
+    from datasure.utils import report_results
+
+    if args.check:
+        one = report_results.check_records(project_id, setup["report"], args.check)
+        return project | {"report": setup["report"]} | one
+    checks = report_results.check_results(project_id, setup["report"])
+    return project | setup | {"checks": checks}
+
+
+def _show_report(row: dict) -> str:
+    if "records" in row:
+        return _check_text(row)
+    text = (
+        f"{row['report']} (in '{row['name']}')\n{_report_fields_text(row)}\n\n"
+        f"{_results_table(row['checks'])}"
+    )
+    lists = [c.name for c in REPORT_CHECKS if c.lists]
+    flagged = [
+        c["check"]
+        for c in row["checks"]
+        if c["state"] == "flagged" and c["check"] in lists
+    ]
+    if flagged:
+        text += (
+            f"\n\nTo list what a check flags:\n  datasure report show "
+            f'"{row["report"]}" -p "{row["name"]}" --check {flagged[0]}'
+        )
+    return f"{text}\n\nWhat each check does and needs: datasure help checks"
+
+
+def _results_table(checks: list[dict]) -> str:
+    rows = [c | {"state": c["state"].replace("_", " ")} for c in checks]
+    return _table(rows, ("check", "state", "value", "detail"))
+
+
+def _check_text(row: dict) -> str:
+    """Show one check's result and the records it flags."""
+    title = f"{row['report']} (in '{row['name']}')\n\n{_results_table([row])}"
+    if not row["records"]:
+        return title
+    names = ("key", "id", "enumerator", "column", "value", "reason")
+    # A column with nothing in it, such as value for GPS, only takes up room
+    used = tuple(n for n in names if any(r[n] is not None for r in row["records"]))
+    return (
+        f"{title}\n\n{_table(row['records'], used)}\n\nA flag is a question for "
+        "the field team, not an error. To review these, open the check in the app."
+    )
 
 
 def _report_add(args: argparse.Namespace) -> dict:
@@ -832,7 +881,27 @@ def _commands(args: argparse.Namespace) -> list:
     ]
 
 
+def _checks_help() -> str:
+    lines = [
+        f"  {c.name}\n      {c.covers}\n      Needs: {c.needs}" for c in REPORT_CHECKS
+    ]
+    lists = [f"  {c.name:<12}{c.lists}" for c in REPORT_CHECKS if c.lists]
+    return "\n".join(
+        (
+            "The checks in every report. An option, such as --id, is one of "
+            "'datasure report add'.",
+            "",
+            *lines,
+            "",
+            "'datasure report show REPORT --check NAME' lists:",
+            *lists,
+        )
+    )
+
+
 def _help(args: argparse.Namespace) -> dict:
+    if args.command_words == ["checks"]:
+        return {"help": _checks_help()}
     parser = args.root_parser
     for word in args.command_words:
         children = _children(parser)
@@ -1212,17 +1281,29 @@ COMMANDS: tuple[Command, ...] = (
     ),
     Command(
         ("report", "show"),
-        "Show how a report is set up",
-        "Show the datasets and columns a report uses. It also lists the checks "
-        "that use another column or target, chosen in the check's own settings.",
+        "Show how a report is set up, and its results",
+        "Show the datasets and columns a report uses, then run every check and "
+        "show its result, as the report's Summary in the app does. It also lists "
+        "the checks that use another column or target, chosen in the check's own "
+        "settings. This shows totals only; --check also shows survey answers.",
         (
             'datasure report show "Baseline HFC"',
             'datasure report show "Baseline HFC" -p "Endline" --json',
+            'datasure report show "Baseline HFC" --check outliers',
         ),
         "reads",
         _report_show,
-        lambda row: f"{row['report']} (in '{row['name']}')\n{_report_fields_text(row)}",
-        (_REPORT_ARG,),
+        _show_report,
+        (
+            _REPORT_ARG,
+            _arg(
+                "--check",
+                metavar="CHECK",
+                choices=tuple(c.name for c in REPORT_CHECKS if c.lists),
+                help="List what one check flags, with the answers: "
+                + ", ".join(c.name for c in REPORT_CHECKS if c.lists),
+            ),
+        ),
         uses_project=True,
     ),
     Command(
@@ -1331,8 +1412,14 @@ COMMANDS: tuple[Command, ...] = (
     Command(
         ("help",),
         "Explain a command",
-        "Show help for DataSure, a group of commands, or one command.",
-        ("datasure help", "datasure help project", "datasure help project create"),
+        "Show help for DataSure, a group of commands, or one command. 'help "
+        "checks' says what each check of a report does and needs.",
+        (
+            "datasure help",
+            "datasure help project",
+            "datasure help project create",
+            "datasure help checks",
+        ),
         "reads",
         _help,
         lambda row: row["help"],
@@ -1353,7 +1440,7 @@ GROUPS = {
     "connection": "Connect a project to SurveyCTO servers",
     "dataset": "Work with a project's datasets",
     "dataset add": "Add a dataset to a project",
-    "report": "Set up the reports that check a project's data",
+    "report": "Set up the reports that check a project's data, and see results",
 }
 
 _PROJECT_ARG = _arg(

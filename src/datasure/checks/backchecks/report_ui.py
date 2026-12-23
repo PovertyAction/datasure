@@ -859,6 +859,45 @@ def _total_errors(
     )
 
 
+def _marked_errors(
+    project_id: str, page_name_id: str, total: _TotalErrors
+) -> pl.DataFrame:
+    """Add each mismatch's attributed error source to the comparisons."""
+    return mark_error_sources(
+        total.comparisons,
+        load_attribution_log(project_id, page_name_id),
+        total.survey_key,
+    )
+
+
+def unattributed_mismatches(
+    project_id: str,
+    page_name_id: str,
+    survey_data: pl.DataFrame,
+    backcheck_data: pl.DataFrame,
+    setting_file: str,
+    config: dict,
+) -> pl.DataFrame:
+    """Return the mismatches `backchecks_headline` counts as outstanding.
+
+    Takes its parameters. One row per value, with the columns ``survey_key``
+    (as text), ``column_name``, ``survey_value`` and ``backcheck_value``.
+    """
+    total = _total_errors(
+        project_id, page_name_id, survey_data, backcheck_data, setting_file, config
+    )
+    names = ("survey_key", "column_name", "survey_value", "backcheck_value")
+    if total is None:
+        return pl.DataFrame(schema=dict.fromkeys(names, pl.String))
+    marked = _marked_errors(project_id, page_name_id, total)
+    return marked.filter(
+        pl.col(ERROR_SOURCE_COL) == ErrorSource.UNATTRIBUTED.value
+    ).select(
+        pl.col(total.survey_key).cast(pl.String).alias("survey_key"),
+        *(pl.col(name).cast(pl.String) for name in names[1:]),
+    )
+
+
 def backchecks_headline(
     project_id: str,
     page_name_id: str,
@@ -895,12 +934,7 @@ def backchecks_headline(
     )
     if total is None:
         return None
-    marked = mark_error_sources(
-        total.comparisons,
-        load_attribution_log(project_id, page_name_id),
-        total.survey_key,
-    )
-    sources = count_error_sources(marked)
+    sources = count_error_sources(_marked_errors(project_id, page_name_id, total))
     unattributed = sources[ErrorSource.UNATTRIBUTED]
     return CheckHeadline(
         f"{unattributed:,}",

@@ -1374,7 +1374,7 @@ def enumerator_status(setting_file: str, config: dict) -> StatusResult:
     if missing:
         return StatusResult(
             CheckStatus.NOT_SET_UP,
-            f"Select {' and '.join(missing)} in the settings below.",
+            f"Select {' and '.join(missing)} in the check's settings.",
         )
     return READY
 
