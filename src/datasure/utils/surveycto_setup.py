@@ -186,7 +186,9 @@ def _check_key(
     project_config._check_keys(project_id, [dataset], setups, result)
     if result.key_failures:
         raise ProjectError(result.key_failures[0].reason)
-    return result.key_notes[0].reason if result.key_notes else None
+    if result.key_notes:
+        return "The form has no submissions yet, so its private key couldn't be tested."
+    return None
 
 
 def add_form(
@@ -209,7 +211,7 @@ def add_form(
         )
     except ValidationError as e:
         raise ProjectError(
-            f"{validation_message(e)} Choose a name with --alias."
+            f"{validation_message(e)}. Choose a name with --alias."
         ) from e
     if clash := alias_clash_message(project_id, config.alias):
         raise ProjectError(clash)

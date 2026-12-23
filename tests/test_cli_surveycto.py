@@ -217,6 +217,7 @@ class TestAddForm:
         assert _datasets() == ([] if code else ["secret"])
         if outcome == KeyCheck.UNTESTED:
             assert "couldn't be tested" in result["warning"]
+            assert "saved" not in result["warning"]  # untrue after a --dry-run
 
     @pytest.mark.parametrize("error", [ConnectionError("down"), KeyboardInterrupt()])
     def test_a_failed_download_leaves_nothing(self, error, run, connected, monkeypatch):
